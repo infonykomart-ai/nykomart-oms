@@ -5,6 +5,30 @@
 import type { InventoryDb } from "./service";
 import type { InventoryStage } from "./stages";
 
+// 2026-11-30 — every helper below read only `data` from its Supabase result, so
+// a failed query (missing column, RLS, bad filter) looked exactly like "there is
+// no inventory". Each helper now records the failure on the lookups object it
+// already receives, and the page renders it through <QueryErrorBanner>.
+export type InventoryQueryIssue = { what: string; message: string; code: string | null };
+
+type DbErrorLike = { message: string; code?: string | null } | null | undefined;
+
+function capture(lookups: InventoryLookups, what: string, error: DbErrorLike) {
+  if (!error) return;
+  lookups.issues.push({ what, message: error.message, code: error.code ?? null });
+}
+
+/** Collapses every recorded query failure into one message for the banner. */
+export function inventoryQueryError(
+  lookups: InventoryLookups
+): { message: string; code: string | null } | null {
+  if (lookups.issues.length === 0) return null;
+  return {
+    message: lookups.issues.map((issue) => `${issue.what}: ${issue.message}`).join(" · "),
+    code: lookups.issues[0].code,
+  };
+}
+
 export type ProductRow = {
   id: string;
   name: string;
@@ -43,6 +67,8 @@ export type BalanceRow = {
 };
 
 export type InventoryLookups = {
+  /** Query failures recorded while loading this page — see inventoryQueryError. */
+  issues: InventoryQueryIssue[];
   products: ProductRow[];
   variants: VariantRow[];
   categories: { id: string; name: string }[];
@@ -59,8 +85,22 @@ export type InventoryLookups = {
 };
 
 export async function getLookups(db: InventoryDb, companyId: string): Promise<InventoryLookups> {
-  const [{ data: products }, { data: warehouses }, { data: categories }, { data: parties }, { data: settings }] =
-    await Promise.all([
+  const lookups: InventoryLookups = {
+    issues: [],
+    products: [],
+    variants: [],
+    categories: [],
+    warehouses: [],
+    parties: [],
+    categorySettings: [],
+  };
+  const [
+    { data: products, error: productsError },
+    { data: warehouses, error: warehousesError },
+    { data: categories, error: categoriesError },
+    { data: parties, error: partiesError },
+    { data: settings, error: settingsError },
+  ] = await Promise.all([
       db
         .from("inventory_products")
         .select(
@@ -81,17 +121,25 @@ export async function getLookups(db: InventoryDb, companyId: string): Promise<In
         .eq("company_id", companyId),
     ]);
 
+  capture(lookups, "products", productsError);
+  capture(lookups, "warehouses", warehousesError);
+  capture(lookups, "item categories", categoriesError);
+  capture(lookups, "parties", partiesError);
+  capture(lookups, "category settings", settingsError);
+
   const productRows = (products ?? []) as ProductRow[];
   const productIds = productRows.map((p) => p.id);
-  const { data: variants } = productIds.length
+  const { data: variants, error: variantsError } = productIds.length
     ? await db
         .from("inventory_product_variants")
         .select("id, product_id, sku, size_label, colour, length_ft, width_ft, sqft_per_piece, active")
         .in("product_id", productIds)
         .order("sku")
-    : { data: [] };
+    : { data: [], error: null };
+  capture(lookups, "product variants", variantsError);
 
   return {
+    ...lookups,
     products: productRows,
     variants: (variants ?? []) as VariantRow[],
     categories: categories ?? [],
@@ -171,7 +219,8 @@ export async function listStock(
   if (filters.stage) query = query.eq("stage", filters.stage);
   if (filters.variantId) query = query.eq("variant_id", filters.variantId);
 
-  const { data } = await query;
+  const { data, error } = await query;
+  capture(lookups, "stock balances", error);
   const meta = variantMetaMap(lookups);
   const search = (filters.search ?? "").trim().toLowerCase();
 
@@ -230,8 +279,12 @@ export async function getDashboard(
   const stockLines = await listStock(db, companyId, lookups, filters);
   const allLines = await listStock(db, companyId, lookups, {});
 
-  const [{ data: reservations }, { data: processingJobs }, { data: manufacturingJobs }, { data: reconcile }] =
-    await Promise.all([
+  const [
+    { data: reservations, error: reservationsError },
+    { data: processingJobs, error: processingJobsError },
+    { data: manufacturingJobs, error: manufacturingJobsError },
+    { data: reconcile, error: reconcileError },
+  ] = await Promise.all([
       db
         .from("inventory_reservations")
         .select("variant_id, pcs, sqft, fulfilled_pcs, fulfilled_sqft")
@@ -249,6 +302,10 @@ export async function getDashboard(
         .in("status", ["OPEN", "PARTIAL"]),
       db.rpc("inventory_reconcile"),
     ]);
+  capture(lookups, "active reservations", reservationsError);
+  capture(lookups, "processing jobs", processingJobsError);
+  capture(lookups, "manufacturing jobs", manufacturingJobsError);
+  capture(lookups, "reconciliation check", reconcileError);
 
   const sum = (rows: { pcs: number; sqft: number }[]) => ({
     pcs: rows.reduce((a, r) => a + Number(r.pcs), 0),
@@ -303,15 +360,17 @@ export async function getDashboard(
 
   // Dispatched total is the sum of issued challan lines — the actual goods that
   // left, not the ledger's DISPATCHED stage (challan issue deducts READY).
-  const { data: issuedChallans } = await db
+  const { data: issuedChallans, error: issuedChallansError } = await db
     .from("inventory_challans")
     .select("id")
     .eq("company_id", companyId)
     .eq("status", "ISSUED");
+  capture(lookups, "issued challans", issuedChallansError);
   const issuedIds = (issuedChallans ?? []).map((c: { id: string }) => c.id);
-  const { data: issuedLines } = issuedIds.length
+  const { data: issuedLines, error: issuedLinesError } = issuedIds.length
     ? await db.from("inventory_challan_lines").select("pcs, sqft").in("chalan_id", issuedIds)
-    : { data: [] };
+    : { data: [], error: null };
+  capture(lookups, "challan lines", issuedLinesError);
   const dispatched = sum((issuedLines ?? []) as { pcs: number; sqft: number }[]);
 
   return {
@@ -364,13 +423,14 @@ export async function listPurchaseRequirements(
   lookups: InventoryLookups,
   limit = 50
 ): Promise<RequirementLine[]> {
-  const { data } = await db
+  const { data, error } = await db
     .from("inventory_purchase_requirements")
     .select("id, order_id, variant_id, required_pcs, status, needed_by, remarks, created_at")
     .eq("company_id", companyId)
     .eq("status", "OPEN")
     .order("created_at", { ascending: false })
     .limit(limit);
+  capture(lookups, "purchase requirements", error);
 
   const rows = (data ?? []) as {
     id: string;
@@ -386,9 +446,10 @@ export async function listPurchaseRequirements(
 
   const meta = variantMetaMap(lookups);
   const orderIds = [...new Set(rows.map((r) => r.order_id).filter((id): id is string => !!id))];
-  const { data: orders } = orderIds.length
+  const { data: orders, error: ordersError } = orderIds.length
     ? await db.from("orders").select("id, ref_no").in("id", orderIds)
-    : { data: [] };
+    : { data: [], error: null };
+  capture(lookups, "orders", ordersError);
   const refByOrder = new Map(((orders ?? []) as { id: string; ref_no: string }[]).map((o) => [o.id, o.ref_no]));
 
   return rows
@@ -441,7 +502,8 @@ export async function listLedger(
   if (filters.from) query = query.gte("created_at", `${filters.from}T00:00:00`);
   if (filters.to) query = query.lte("created_at", `${filters.to}T23:59:59`);
 
-  const { data } = await query;
+  const { data, error } = await query;
+  capture(lookups, "stock ledger", error);
   const meta = variantMetaMap(lookups);
   const warehouseName = new Map(lookups.warehouses.map((w) => [w.id, w.name]));
   return ((data ?? []) as {
@@ -502,7 +564,8 @@ export async function listReservations(
     .order("created_at", { ascending: false })
     .limit(300);
   if (status !== "ALL") query = query.eq("status", status);
-  const { data } = await query;
+  const { data, error } = await query;
+  capture(lookups, "reservations", error);
   const rows = (data ?? []) as {
     id: string;
     order_id: string;
@@ -515,9 +578,10 @@ export async function listReservations(
     created_at: string;
   }[];
   const orderIds = [...new Set(rows.map((r) => r.order_id))];
-  const { data: orders } = orderIds.length
+  const { data: orders, error: ordersError } = orderIds.length
     ? await db.from("orders").select("id, ref_no").in("id", orderIds)
-    : { data: [] };
+    : { data: [], error: null };
+  capture(lookups, "orders", ordersError);
   const orderRef = new Map((orders ?? []).map((o: { id: string; ref_no: string }) => [o.id, o.ref_no]));
   const meta = variantMetaMap(lookups);
   const warehouseName = new Map(lookups.warehouses.map((w) => [w.id, w.name]));
@@ -556,12 +620,13 @@ export type ChallanLine = {
 };
 
 export async function listChallans(db: InventoryDb, companyId: string, lookups: InventoryLookups, limit = 100): Promise<ChallanLine[]> {
-  const { data: challans } = await db
+  const { data: challans, error: challansError } = await db
     .from("inventory_challans")
     .select("id, chalan_no, chalan_date, status, party_id, issue_date, dispatched_at, remarks")
     .eq("company_id", companyId)
     .order("created_at", { ascending: false })
     .limit(limit);
+  capture(lookups, "challans", challansError);
   const rows = (challans ?? []) as {
     id: string;
     chalan_no: string;
@@ -573,16 +638,18 @@ export async function listChallans(db: InventoryDb, companyId: string, lookups: 
     remarks: string | null;
   }[];
   const ids = rows.map((r) => r.id);
-  const { data: lines } = ids.length
+  const { data: lines, error: linesError } = ids.length
     ? await db
         .from("inventory_challan_lines")
         .select("id, chalan_id, order_id, variant_id, pcs, sqft")
         .in("chalan_id", ids)
-    : { data: [] };
+    : { data: [], error: null };
+  capture(lookups, "challan lines", linesError);
   const orderIds = [...new Set(((lines ?? []) as { order_id: string | null }[]).map((l) => l.order_id).filter((id): id is string => !!id))];
-  const { data: orders } = orderIds.length
+  const { data: orders, error: ordersError } = orderIds.length
     ? await db.from("orders").select("id, ref_no").in("id", orderIds)
-    : { data: [] };
+    : { data: [], error: null };
+  capture(lookups, "orders", ordersError);
   const orderRef = new Map((orders ?? []).map((o: { id: string; ref_no: string }) => [o.id, o.ref_no]));
   const partyName = new Map(lookups.parties.map((p) => [p.id, p.name]));
   const meta = variantMetaMap(lookups);
@@ -635,7 +702,7 @@ export type ProcessingJob = {
 };
 
 export async function listProcessingJobs(db: InventoryDb, companyId: string, lookups: InventoryLookups): Promise<ProcessingJob[]> {
-  const { data } = await db
+  const { data, error } = await db
     .from("inventory_processing_jobs")
     .select(
       "id, job_no, process, status, variant_id, vendor_party_id, pcs_sent, sqft_sent, pcs_accepted, pcs_rejected, sent_date, expected_date, remarks"
@@ -643,6 +710,7 @@ export async function listProcessingJobs(db: InventoryDb, companyId: string, loo
     .eq("company_id", companyId)
     .order("created_at", { ascending: false })
     .limit(300);
+  capture(lookups, "processing jobs", error);
   const meta = variantMetaMap(lookups);
   const parties = new Map(lookups.parties.map((p) => [p.id, p.name]));
   return ((data ?? []) as {
@@ -701,7 +769,7 @@ export async function listManufacturingJobs(
   companyId: string,
   lookups: InventoryLookups
 ): Promise<ManufacturingJob[]> {
-  const { data } = await db
+  const { data, error } = await db
     .from("inventory_manufacturing_jobs")
     .select(
       "id, job_no, status, variant_id, planned_pcs, produced_pcs, accepted_pcs, rejected_pcs, start_date, completed_at, remarks"
@@ -709,6 +777,7 @@ export async function listManufacturingJobs(
     .eq("company_id", companyId)
     .order("created_at", { ascending: false })
     .limit(200);
+  capture(lookups, "manufacturing jobs", error);
   const meta = variantMetaMap(lookups);
   return ((data ?? []) as {
     id: string;

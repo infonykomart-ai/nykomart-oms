@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
-import { getDashboard, getLookups, listChallans, listPurchaseRequirements } from "@/lib/inventory/queries";
+import { getDashboard, getLookups, inventoryQueryError, listChallans, listPurchaseRequirements } from "@/lib/inventory/queries";
 import { closeRequirementAction } from "./actions";
 import { stageLabel, txTypeLabel } from "@/lib/inventory/stages";
 import { EmptyRow, InventoryTabs, MessageBanner, PageHeading, Stat, cardClass, inputClass, labelClass, td, th } from "./ui";
@@ -26,21 +26,15 @@ export default async function InventoryDashboardPage({
 
   const db = createServiceRoleClientUnchecked();
   const employee = await requireCapability("inventory_view");
-  // 2026-11-30 — the inventory query helpers only read `data`, so a failed
-  // read rendered a dashboard full of zeros ("no stock") instead of an error.
-  // Probe the two base tables everything below is built from and surface the
-  // failure in the banner instead of pretending the stock is zero.
-  const [{ error: inventoryProductsError }, { error: inventoryBalancesError }] = await Promise.all([
-    db.from("inventory_products").select("id").limit(1),
-    db.from("inventory_balances").select("id").limit(1),
-  ]);
-  const inventoryLoadError = inventoryProductsError ?? inventoryBalancesError;
   const lookups = await getLookups(db, employee.currentCompanyId);
   const [dash, challans, requirements] = await Promise.all([
     getDashboard(db, employee.currentCompanyId, lookups, { categoryId, warehouseId, stage, search }),
     listChallans(db, employee.currentCompanyId, lookups, 200),
     listPurchaseRequirements(db, employee.currentCompanyId, lookups),
   ]);
+  // 2026-11-30 — the read helpers record their own query failures on `lookups`,
+  // so a broken query shows the real error instead of an all-zero dashboard.
+  const inventoryLoadError = inventoryQueryError(lookups);
 
   const t = dash.totals;
   const issuedInRange = challans.filter(

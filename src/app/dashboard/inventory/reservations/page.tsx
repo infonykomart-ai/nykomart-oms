@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
-import { getLookups, listReservations } from "@/lib/inventory/queries";
+import { getLookups, inventoryQueryError, listReservations } from "@/lib/inventory/queries";
 import { releaseAction, reserveAction } from "../actions";
 import { EmptyRow, InventoryTabs, MessageBanner, PageHeading, cardClass, inputClass, labelClass, td, th } from "../ui";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 export default async function ReservationsPage({
   searchParams,
@@ -16,6 +17,7 @@ export default async function ReservationsPage({
   const db = createServiceRoleClientUnchecked();
   const lookups = await getLookups(db, employee.currentCompanyId);
   const reservations = await listReservations(db, employee.currentCompanyId, lookups, status);
+  const queryError = inventoryQueryError(lookups);
   const canManage = employee.capabilities.includes("inventory_manage");
 
   return (
@@ -25,6 +27,7 @@ export default async function ReservationsPage({
         subtitle="A reservation promises READY stock to one order. The same pieces can never be reserved twice."
       />
       <MessageBanner ok={typeof sp.ok === "string" ? sp.ok : undefined} error={typeof sp.error === "string" ? sp.error : undefined} />
+      <QueryErrorBanner error={queryError} what="Stock reservations" />
       <InventoryTabs active="/dashboard/inventory/reservations" />
 
       <div className="mb-4 flex gap-1.5 text-xs">
