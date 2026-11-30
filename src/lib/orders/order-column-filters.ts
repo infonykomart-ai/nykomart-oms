@@ -9,13 +9,20 @@
 // locally for instant feedback, and both use the same "contains, ignore case"
 // rule.
 //
-// Two deliberate limits, both visible in the table itself:
-//   - dates / qty are compared as text locally only — filtering a `date` or
-//     `int` column with `ilike` needs a cast that PostgREST may reject, and a
-//     rejected filter would blank the whole list;
-//   - columns that are computed from other tables (Purchase Bill, Delivered,
-//     Tracking, Freight, Marketplace Fee, Late Order) have no single `orders`
-//     column behind them and stay local to the loaded rows.
+// 2026-11-30 — "date columns aur Qty ke filter bhi database-side karo": those
+// boxes were still browser-only, so they missed anything outside the newest
+// 300 rows. They are now applied to the query too, but NOT with `ilike`:
+// PostgREST refuses a cast on a filter column (`order_date::text.ilike.…`
+// fails to parse the logic tree, which blanks the whole list). Instead:
+//   - a date typed as YYYY / YYYY-MM / YYYY-MM-DD becomes a half-open range
+//     (`gte` the first day, `lt` the day after the last), which is exactly the
+//     prefix match the browser filter performs on the ISO string;
+//   - Qty becomes an exact `eq` — an integer has no substring semantics;
+//   - a date typed in any other shape ("11-28", "28/11") stays local-only,
+//     as before, since it cannot be expressed as a range;
+//   - columns computed from other tables (Purchase Bill, Delivered, Tracking,
+//     Freight, Marketplace Fee, Late Order) have no single `orders` column
+//     behind them and stay local to the loaded rows.
 import { sanitizeSearchTerm } from "@/lib/orders/find-order";
 
 export type NamedRow = { id: string; name: string };
@@ -77,6 +84,57 @@ function idsByName(rows: NamedRow[], value: string): string[] {
   return rows.filter((r) => (r.name ?? "").toLowerCase().includes(needle)).map((r) => r.id);
 }
 
+// Column-filter key -> the `orders` date / timestamptz column behind it. Those
+// columns cannot be `ilike`d in a PostgREST filter (see the note at the top),
+// so they are matched as a prefix range instead.
+const DATE_COLUMNS: Record<string, string> = {
+  orderDate: "order_date",
+  poDate: "po_date",
+  deliveryDate: "delivery_date",
+  dispatchDate: "dispatch_date",
+  estimatedDispatchDate: "estimated_dispatch_date",
+  entered: "entry_timestamp",
+};
+
+const NUMERIC_COLUMNS: Record<string, string> = {
+  qty: "qty",
+};
+
+const DATE_PREFIX = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/;
+
+function isoDate(year: number, month: number, day: number): string {
+  // Date.UTC rolls month 13 / day 32 over correctly, so no special-casing.
+  return new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10);
+}
+
+/**
+ * The half-open [gte, lt) window a typed date prefix covers, or null when the
+ * value is not a YYYY / YYYY-MM / YYYY-MM-DD prefix (the browser filter keeps
+ * handling those, so nothing is silently dropped from the result).
+ */
+export function datePrefixBounds(value: string): { gte: string; lt: string } | null {
+  const match = DATE_PREFIX.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = match[2] ? Number(match[2]) : null;
+  const day = match[3] ? Number(match[3]) : null;
+  if (month !== null && (month < 1 || month > 12)) return null;
+  if (month !== null && day !== null) {
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    if (day < 1 || day > lastDay) return null;
+    return { gte: isoDate(year, month, day), lt: isoDate(year, month, day + 1) };
+  }
+  if (month !== null) return { gte: isoDate(year, month, 1), lt: isoDate(year, month + 1, 1) };
+  return { gte: isoDate(year, 1, 1), lt: isoDate(year + 1, 1, 1) };
+}
+
+/** A typed quantity as the integer to compare against, or null if it is not one. */
+export function numericFilterValue(value: string): string | null {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  return String(Number(trimmed));
+}
+
 /**
  * Builds the single `or=`/`and=` expression the Orders query passes to
  * `.or()`. Returns `matchesNothing` when a filter names a store/item/vendor
@@ -103,6 +161,22 @@ export function buildOrderFilterExpression(
     const textColumn = TEXT_COLUMNS[key];
     if (textColumn) {
       pieces.push(`${textColumn}.ilike.%${safe}%`);
+      continue;
+    }
+
+    const dateColumn = DATE_COLUMNS[key];
+    if (dateColumn) {
+      const bounds = datePrefixBounds(safe);
+      if (!bounds) continue;
+      pieces.push(`${dateColumn}.gte.${bounds.gte}`, `${dateColumn}.lt.${bounds.lt}`);
+      continue;
+    }
+
+    const numericColumn = NUMERIC_COLUMNS[key];
+    if (numericColumn) {
+      const quantity = numericFilterValue(safe);
+      if (quantity === null) continue;
+      pieces.push(`${numericColumn}.eq.${quantity}`);
       continue;
     }
 
