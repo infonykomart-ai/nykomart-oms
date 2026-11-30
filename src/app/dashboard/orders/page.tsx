@@ -132,7 +132,12 @@ export default async function OrdersPage({
       .not("status", "in", "(Dispatched,Delivered,Cancelled,Returned)");
   }
 
-  const { data: orders } = await query;
+  // 2026-11-30 — "current year ke order nahi dikh raha": the query's error was
+  // never read, so a failed request (missing Supabase key, RLS/auth problem,
+  // a bad PostgREST filter) rendered an ordinary empty table — indistinguishable
+  // from "there are no orders". Surface it instead of silently showing zero
+  // rows.
+  const { data: orders, error: ordersError } = await query;
 
   // 2026-11-23 — "add a recent-invoices list on the Orders page so older
   // invoices can be opened directly": with the separate Invoices list gone,
@@ -428,6 +433,13 @@ export default async function OrdersPage({
               WhatsApp settings →
             </Link>
           )}
+        </div>
+      )}
+
+      {ordersError && (
+        <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+          <strong>Orders could not be loaded from the database.</strong> {ordersError.message}
+          {ordersError.code ? ` (${ordersError.code})` : ""}
         </div>
       )}
 
