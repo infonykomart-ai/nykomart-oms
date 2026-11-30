@@ -5,6 +5,7 @@ import { getDashboard, getLookups, listChallans, listPurchaseRequirements } from
 import { closeRequirementAction } from "./actions";
 import { stageLabel, txTypeLabel } from "@/lib/inventory/stages";
 import { EmptyRow, InventoryTabs, MessageBanner, PageHeading, Stat, cardClass, inputClass, labelClass, td, th } from "./ui";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 // Inventory dashboard — every number is a live query (no demo figures). The
 // available figure is READY minus live reservations; WIP stages are shown so
@@ -25,6 +26,15 @@ export default async function InventoryDashboardPage({
 
   const db = createServiceRoleClientUnchecked();
   const employee = await requireCapability("inventory_view");
+  // 2026-11-30 — the inventory query helpers only read `data`, so a failed
+  // read rendered a dashboard full of zeros ("no stock") instead of an error.
+  // Probe the two base tables everything below is built from and surface the
+  // failure in the banner instead of pretending the stock is zero.
+  const [{ error: inventoryProductsError }, { error: inventoryBalancesError }] = await Promise.all([
+    db.from("inventory_products").select("id").limit(1),
+    db.from("inventory_balances").select("id").limit(1),
+  ]);
+  const inventoryLoadError = inventoryProductsError ?? inventoryBalancesError;
   const lookups = await getLookups(db, employee.currentCompanyId);
   const [dash, challans, requirements] = await Promise.all([
     getDashboard(db, employee.currentCompanyId, lookups, { categoryId, warehouseId, stage, search }),
@@ -57,6 +67,7 @@ export default async function InventoryDashboardPage({
         subtitle="Live stock by stage, PCS and SQ FT — ready stock less active reservations is what can actually be promised."
       />
       <MessageBanner ok={typeof sp.ok === "string" ? sp.ok : undefined} error={typeof sp.error === "string" ? sp.error : undefined} />
+      <QueryErrorBanner error={inventoryLoadError} what="Inventory" />
       <InventoryTabs active="/dashboard/inventory" />
 
       <form method="get" className={`${cardClass} mb-4 flex flex-wrap items-end gap-3 p-3`}>

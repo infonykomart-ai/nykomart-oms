@@ -2,6 +2,7 @@ import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient } from "@/lib/supabase/server";
 import { PurchaseBillReportTable, type PurchaseBillRow } from "./purchase-bill-report-table";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 // Purchase Bill report (2026-08-22) — one of the 3 new report pages added
 // alongside the generic column picker, following the Orders report's
@@ -50,7 +51,7 @@ export default async function PurchaseBillReportPage({
   if (fromDate) query = query.gte("vendor_invoice_date", fromDate);
   if (toDate) query = query.lte("vendor_invoice_date", toDate);
 
-  const { data: bills } = await query;
+  const { data: bills, error: billsError } = await query;
 
   const billIds = (bills ?? []).map((b) => b.id);
   const { data: bprRows } = billIds.length
@@ -96,6 +97,7 @@ export default async function PurchaseBillReportPage({
 
   return (
     <div>
+      <QueryErrorBanner error={billsError} what="Purchase bills" />
       <div className="mb-6 flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">🧾 Purchase Bill Report</h1>
