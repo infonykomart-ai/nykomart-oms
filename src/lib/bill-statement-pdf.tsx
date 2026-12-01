@@ -28,6 +28,9 @@ const styles = StyleSheet.create({
   tableRow: { flexDirection: "row", borderBottomWidth: 0.5, borderBottomColor: "#e5e7eb", paddingVertical: 2 },
   col: { flex: 1 },
   colNarrow: { flex: 0.7 },
+  /** Sub-line under a line item's amount: the "+GST ... = total" equation. */
+  lineMath: { fontSize: 6, color: "#6b7280", textAlign: "right" },
+  lineNote: { fontSize: 6.5, color: "#6b7280", marginTop: 2 },
   right: { textAlign: "right" },
   bold: { fontWeight: 700 },
   summaryRow: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 1.5 },
@@ -42,6 +45,11 @@ const dash = (v: string | null | undefined) => (v && v.trim() ? v : "-");
 
 function StatementPdfDocument({ data }: { data: BillStatementData }) {
   const { bill, party, company, profile, companyName } = data;
+  // 2026-12-01b — same rule as the on-screen document: a line's printed
+  // equation is amount + GST + its own R.O. = total, so it ties out on every
+  // row where a round-off was entered.
+  const hasRoundOff = (l: BillStatementData["poLines"][number]) => Math.abs(l.roundOff) > 0.005;
+  const anyLineRoundOff = data.poLines.some(hasRoundOff);
   return (
     <Document title={`Bill Statement ${data.invoiceRef} — ${party.name}`} author={companyName}>
       <Page size="A4" style={styles.page}>
@@ -98,7 +106,7 @@ function StatementPdfDocument({ data }: { data: BillStatementData }) {
               <Text style={{ ...styles.colNarrow, ...styles.right }}>Qty</Text>
               <Text style={styles.colNarrow}>Unit</Text>
               <Text style={{ ...styles.colNarrow, ...styles.right }}>Rate</Text>
-              <Text style={{ ...styles.colNarrow, ...styles.right }}>Amount</Text>
+              <Text style={{ ...styles.colNarrow, ...styles.right }}>Amount / GST / Total</Text>
             </View>
             {data.poLines.map((l, i) => (
               <View key={i} style={styles.tableRow}>
@@ -107,9 +115,31 @@ function StatementPdfDocument({ data }: { data: BillStatementData }) {
                 <Text style={{ ...styles.colNarrow, ...styles.right }}>{l.qty}</Text>
                 <Text style={styles.colNarrow}>{l.unit}</Text>
                 <Text style={{ ...styles.colNarrow, ...styles.right }}>{inr(l.rate)}</Text>
-                <Text style={{ ...styles.colNarrow, ...styles.right }}>{inr(l.amount)}</Text>
+                <View style={styles.colNarrow}>
+                  <Text style={styles.right}>{inr(l.amount)}</Text>
+                  {(l.gstRatePct != null || hasRoundOff(l)) && (
+                    <Text style={styles.lineMath}>
+                      {l.gstRatePct != null ? `+GST ${inr(l.gstAmount)}` : "incl. round off"}
+                      {hasRoundOff(l) ? ` ${l.roundOff > 0 ? "+" : "-"}RO ${inr(Math.abs(l.roundOff))}` : ""}
+                      {` = ${inr(l.amountWithGst)}`}
+                    </Text>
+                  )}
+                </View>
               </View>
             ))}
+            {data.poLines.length > 1 && (
+              <View style={styles.tableRow}>
+                <Text style={{ ...styles.col, flex: 3.6, fontWeight: 700 }}>Total (all entries, incl. GST)</Text>
+                <Text style={{ ...styles.colNarrow, ...styles.right, fontWeight: 700 }}>
+                  {inr(data.poSubtotal)}
+                </Text>
+              </View>
+            )}
+            {anyLineRoundOff && (
+              <Text style={styles.lineNote}>
+                R.O. = round off entered on that line - already included in the line total, not added again.
+              </Text>
+            )}
           </View>
         )}
 

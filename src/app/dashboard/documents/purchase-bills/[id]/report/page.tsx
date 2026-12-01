@@ -50,6 +50,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireCapability, ForbiddenError, UnauthorizedError } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { PrintArea, PrintButton } from "@/components/print-view";
+import { AutoPrint } from "@/components/auto-print";
 import { loadOrderShippingFigures } from "@/lib/orders/shipping-figures";
 import { purchaseAreaSqFt } from "@/lib/length-units";
 import {
@@ -78,9 +79,18 @@ const normText = (v: string | null | undefined) => (v ?? "").trim().replace(/\s+
  */
 const escapeLike = (v: string) => v.replace(/[\\%_]/g, (m) => `\\${m}`);
 
-export default async function PurchaseBillReportPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function PurchaseBillReportPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  // 2026-12-02 — ?embed=1 hides the Back/Download bar when the statement
+  // dialog frames this sheet; ?print=1 fires the print dialog once laid out
+  // (the statement's Print / PDF buttons open this exact page).
+  searchParams: Promise<{ embed?: string; print?: string }>;
+}) {
   try {
-    return await PurchaseBillReportInner(await params);
+    return await PurchaseBillReportInner({ id: (await params).id, searchParams: await searchParams });
   } catch (err) {
     if (err instanceof ForbiddenError || err instanceof UnauthorizedError) {
       return (
@@ -160,7 +170,7 @@ async function loadInvoiceRows(supabase: Client, seed: PurchaseBillRow): Promise
   return rows;
 }
 
-async function PurchaseBillReportInner({ id }: { id: string }) {
+async function PurchaseBillReportInner({ id, searchParams }: { id: string; searchParams: { embed?: string; print?: string } }) {
   await requireCapability("doc_entry");
   const supabase = createServiceRoleClient();
 
@@ -456,10 +466,11 @@ async function PurchaseBillReportInner({ id }: { id: string }) {
   // Inside the A4 preview dialog this page is embedded with ?embed=1
   // (src/components/print-dialog.tsx) → x-embed; the dialog supplies its own
   // Print/Close footer, so the page's own Back/Download bar is dropped there.
-  const embedded = (await headers()).get("x-embed") === "1";
+  const embedded = (await headers()).get("x-embed") === "1" || searchParams.embed === "1";
 
   return (
     <div>
+      {searchParams.print === "1" && <AutoPrint />}
       {!embedded && (
         <div className="mb-4 flex items-center justify-between print:hidden">
           <Link href="/dashboard/documents" className="text-sm text-slate-500 hover:underline">

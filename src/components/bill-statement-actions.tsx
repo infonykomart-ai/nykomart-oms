@@ -33,9 +33,9 @@
 import { useState } from "react";
 import type { BillStatementData } from "@/lib/bill-statement";
 
-async function fetchStatementPdf(billId: string): Promise<Blob | null> {
+async function fetchStatementPdf(url: string): Promise<Blob | null> {
   try {
-    const res = await fetch(`/api/bill-statement/${billId}?format=pdf`);
+    const res = await fetch(url);
     if (!res.ok) return null;
     return await res.blob();
   } catch {
@@ -63,7 +63,19 @@ export function BillStatementActions({ data }: { data: BillStatementData }) {
     `Rs. ${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const num = (n: number) =>
     n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const pdfName = `bill-statement-${data.invoiceRef.replace(/[^a-zA-Z0-9._-]+/g, "_")}.pdf`;
+  // 2026-12-02 — "jo invoice no ke upar link sheet generate hoti hai vahi
+  // print, whatsaap, telegram, email, pdf, save pdf par aani chahiye": for a
+  // Purchase / Printing bill every output is now the invoice SHEET — the same
+  // document the invoice number opens — instead of the separate statement
+  // layout. Courier / duty bills keep their own statement document.
+  const sheetHref =
+    data.bill.source === "purchase_bill" && data.bill.source_id
+      ? `/dashboard/documents/purchase-bills/${data.bill.source_id}/report`
+      : null;
+  const pdfUrl = sheetHref
+    ? `/api/purchase-bill-sheet/${data.bill.id}?format=pdf`
+    : `/api/bill-statement/${data.bill.id}?format=pdf`;
+  const pdfName = `${sheetHref ? "purchase-bill" : "bill-statement"}-${data.invoiceRef.replace(/[^a-zA-Z0-9._-]+/g, "_")}.pdf`;
 
   const lastPayment = data.payments.length ? data.payments[data.payments.length - 1] : null;
   const paymentMode = lastPayment?.payment_mode ?? (data.walletPaid > 0 ? "Courier Wallet" : "");
@@ -93,7 +105,7 @@ export function BillStatementActions({ data }: { data: BillStatementData }) {
   async function sharePdf(prefer: "whatsapp" | "telegram" | "download") {
     setBusy(prefer);
     setNotice(null);
-    const blob = await fetchStatementPdf(data.bill.id);
+    const blob = await fetchStatementPdf(pdfUrl);
     if (!blob) {
       setBusy(null);
       setNotice("Could not generate the PDF — try again.");
@@ -142,7 +154,7 @@ export function BillStatementActions({ data }: { data: BillStatementData }) {
     setNotice(null);
     // mailto can't attach files, so the PDF downloads alongside — the user
     // attaches it in the compose window that opens.
-    const blob = await fetchStatementPdf(data.bill.id);
+    const blob = await fetchStatementPdf(pdfUrl);
     if (blob) downloadBlob(blob, pdfName);
     const subject = `${data.companyName} — Payment update — Invoice ${data.invoiceRef}`;
     const mailto = data.party.email
@@ -175,7 +187,14 @@ export function BillStatementActions({ data }: { data: BillStatementData }) {
         >
           {data.fullyPaid ? "PAID IN FULL" : `BALANCE ₹${num(data.outstanding)}`}
         </span>
-        <button type="button" onClick={() => window.print()} className={`${btn} bg-slate-800 text-white hover:bg-slate-700`}>
+        <button
+          type="button"
+          // A purchase bill prints its SHEET (the invoice-number document), in
+          // the browser's own A4 portrait layout — the same page its
+          // "Download PDF" button prints. Anything else prints this dialog.
+          onClick={() => (sheetHref ? window.open(`${sheetHref}?print=1`, "_blank", "noopener,noreferrer") : window.print())}
+          className={`${btn} bg-slate-800 text-white hover:bg-slate-700`}
+        >
           🖨 Print / PDF
         </button>
         <button type="button" disabled={busy !== null} onClick={() => sharePdf("whatsapp")} className={`${btn} bg-emerald-600 text-white hover:bg-emerald-500`}>

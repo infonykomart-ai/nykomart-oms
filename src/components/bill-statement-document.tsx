@@ -30,6 +30,11 @@ export function BillStatementDocument({
   // as-entered figure underneath so it still ties back to the vendor's bill.
   // PCS lines carry sq_feet = 1 as a formula placeholder → no area to show.
   const SQ_UNIT_WORD: Record<string, string> = { FT: "ft", MTR: "mtr", INCH: "in", YARD: "yd", CM: "cm" };
+  // 2026-12-01b — "line items table me amount + GST = total equation un rows par
+  // match nahi karti jahan round-off saved hai": every line now prints its own
+  // round-off as part of that equation, so amount + GST + R.O. = total always.
+  const hasRoundOff = (l: BillStatementData["poLines"][number]) => Math.abs(l.roundOff) > 0.005;
+  const anyLineRoundOff = data.poLines.some(hasRoundOff);
 
   return (
     <PrintArea id="bill-statement-print" companyName={companyName} companyLogoUrl={company?.logo_url}>
@@ -103,7 +108,7 @@ export function BillStatementDocument({
                   <th className="py-1 pr-2">Unit</th>
                   <th className="py-1 pr-2 text-right">Rate</th>
                   <th className="py-1 pr-2 text-right">GST%</th>
-                  <th className="py-1 pr-2 text-right">Amount</th>
+                  <th className="py-1 pr-2 text-right">Amount / GST / Total</th>
                   {lineActions && <th className="py-1 pr-2 text-right">Action</th>}
                 </tr>
               </thead>
@@ -141,7 +146,14 @@ export function BillStatementDocument({
                     </td>
                     <td className="py-1 pr-2 text-right">
                       {inr(l.amount)}
-                      {l.gstRatePct != null && <div className="text-[9px] text-slate-400">+ GST {inr(l.gstAmount)} = {inr(l.amountWithGst)}</div>}
+                      {(l.gstRatePct != null || hasRoundOff(l)) && (
+                        <div className="whitespace-nowrap text-[9px] text-slate-400">
+                          {l.gstRatePct != null ? `+ GST ${inr(l.gstAmount)}` : "incl. round off"}
+                          {hasRoundOff(l) &&
+                            ` ${l.roundOff > 0 ? "+" : "−"} R.O. ${inr(Math.abs(l.roundOff))}`}
+                          {` = ${inr(l.amountWithGst)}`}
+                        </div>
+                      )}
                     </td>
                     {lineActions && <td className="py-1 pr-2">{lineActions(l)}</td>}
                   </tr>
@@ -371,8 +383,13 @@ export function BillStatementDocument({
                     {inr(data.adjustments.reduce((s, a) => s + a.amount, 0))}
                   </td>
                 </tr>
-              </tfoot>
+                              </tfoot>
             </table>
+            {anyLineRoundOff && (
+              <div className="mt-1 text-[9px] text-slate-500">
+                R.O. = round off entered on that line — already included in the line total, not added again.
+              </div>
+            )}
           </div>
         )}
 

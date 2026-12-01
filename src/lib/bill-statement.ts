@@ -45,6 +45,12 @@ export type BillStatementPoLine = {
   /** Total GST on this line (rate × 2 when CGST+SGST, else the single IGST rate). */
   gstAmount: number;
   /**
+   * 2026-12-01b — the round-off entered on THIS row (stored purchase_bills.round_off_amt).
+   * amount + gstAmount + roundOff = amountWithGst, so the line's printed equation
+   * always ties out instead of looking wrong wherever a round-off was saved.
+   */
+  roundOff: number;
+  /**
    * 2026-12-01 — the SAME figure every other screen uses for this row: the
    * stored generated column purchase_bills.g_total_plus_gst (amount + GST +
    * this row's round_off_amt). Before this, the statement re-derived it as
@@ -90,6 +96,9 @@ export type BillStatementData = {
     approval_status: string | null;
     remark: string | null;
     source: string | null;
+    // 2026-12-02 — the purchase_bills / freight_bills / duty_tax_bills row this
+    // entry was posted from, so the statement can open that document's own sheet.
+    source_id: string | null;
   };
   party: {
     id: string;
@@ -353,6 +362,7 @@ export async function loadBillStatement(billId: string): Promise<BillStatementRe
       // trusting the stored generated total (which already carries this row's
       // round-off) rather than re-adding GST alone here.
       const storedGrandTotal = pb.g_total_plus_gst != null ? Number(pb.g_total_plus_gst) : null;
+      const lineRoundOff = Math.round(Number(pb.round_off_amt ?? 0) * 100) / 100;
       return {
         purchaseBillId: pb.id,
         refNo: pb.order_id ? refById.get(pb.order_id) ?? null : null,
@@ -366,7 +376,8 @@ export async function loadBillStatement(billId: string): Promise<BillStatementRe
         gstRatePct: storedRatePct && storedRatePct > 0 ? storedRatePct : null,
         gstType: storedRatePct && storedRatePct > 0 ? pb.gst_type : null,
         gstAmount,
-        amountWithGst: storedGrandTotal ?? amount + gstAmount,
+        roundOff: lineRoundOff,
+        amountWithGst: storedGrandTotal ?? amount + gstAmount + lineRoundOff,
       };
     });
   } else if (bill.source === "freight_bill" && bill.source_id) {
@@ -509,6 +520,7 @@ export async function loadBillStatement(billId: string): Promise<BillStatementRe
         approval_status: bill.approval_status,
         remark: bill.remark,
         source: bill.source,
+        source_id: bill.source_id ?? null,
       },
       party: partyRow,
       company: company ?? null,

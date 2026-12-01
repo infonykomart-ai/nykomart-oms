@@ -107,7 +107,12 @@ export function PurchaseFinanceBox({
   // never reached Finance. Only a fully booked invoice counts as sent; the
   // remaining amount is what its box offers to post, so the ledger can be
   // completed to the real bill total instead of staying short for ever.
-  const fullyPosted = postedCount >= billIds.length;
+  // 2026-12-02 — counts alone were not enough: 13 of 13 items booked with
+  // ₹48,384 against a ₹53,445 bill showed a green "In Finance ledger ✓" while
+  // the ledger was short. Only a fully booked invoice whose AMOUNTS also add up
+  // counts as sent; anything else stays in the amber "short by ₹…" state and
+  // can be completed.
+  const fullyPosted = postedCount >= billIds.length && Math.abs(postedTotal - total) <= 0.01;
   const partiallyPosted = postedCount > 0 && !fullyPosted;
   const remaining = Math.max(0, Math.round((total - postedTotal) * 100) / 100);
   const amountToPost = partiallyPosted ? remaining : total;
@@ -115,6 +120,7 @@ export function PurchaseFinanceBox({
   const [open, setOpen] = useState(false);
   const [companyId, setCompanyId] = useState(sent?.companyId || defaultCompanyId || companies[0]?.id || "");
   const [amount, setAmount] = useState(amountToPost.toFixed(2));
+  const [reviewed, setReviewed] = useState(false);
 
   // Keep the amount in step with the invoice (or with what is still unbooked)
   // until the server data changes — after a post the figure updates itself.
@@ -206,6 +212,7 @@ export function PurchaseFinanceBox({
       {open && (
         <form action={postAction} className="mt-1.5 space-y-1.5">
           <input type="hidden" name="purchase_bill_ids" value={JSON.stringify(billIds)} />
+          <input type="hidden" name="confirm_reviewed_amount" value={reviewed ? "1" : "0"} />
           <div className="flex flex-wrap items-end gap-2">
             <div>
               <label className="mb-0.5 block text-[10px] font-medium text-slate-500" htmlFor={`post_co_${billIds[0] ?? "x"}`}>
@@ -263,6 +270,26 @@ export function PurchaseFinanceBox({
             label="Round Off at Bill Pass"
             hint="Applied to the amount posted to the Finance ledger — + rounds up, − rounds down."
           />
+          {/* 2026-12-02 — the Amount above starts at the invoice total, but it
+              was editable and the form posted whatever was on screen: when the
+              list had not refreshed after the last item was saved, a stale
+              partial figure went to the ledger (invoices 334 / 337 / 343 came
+              out short by ₹5,061 / ₹6,552 / ₹19,931.79). The server now refuses
+              any amount the bill does not support; this is where the admin
+              approves a genuinely different (reviewed) figure. */}
+          {Math.abs((Number(amount) || 0) - (partiallyPosted ? remaining : total)) > 0.01 && (
+            <div className="rounded border border-red-200 bg-red-50 px-2 py-1.5 text-[11px] text-red-800">
+              <p>
+                ⚠ This invoice&apos;s items total ₹{(partiallyPosted ? remaining : total).toFixed(2)} — the amount above is
+                ₹{((Number(amount) || 0) - (partiallyPosted ? remaining : total)).toFixed(2)} different. Nothing has been
+                adjusted on this bill, so it will be refused unless you confirm.
+              </p>
+              <label className="mt-1 flex items-center gap-1.5 font-medium">
+                <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} />
+                Post this reviewed amount (discount / short supply — recorded in the audit log)
+              </label>
+            </div>
+          )}
           <p className="text-[10px] text-slate-500">
             One ledger entry is created for this whole vendor invoice ({billIds.length} item{billIds.length === 1 ? "" : "s"}), in the
             company picked above.

@@ -140,7 +140,17 @@ function Sheet({
   /** Refetches the statement — fired after a per-entry edit/delete so the sheet stays in sync. */
   reload: () => void;
 }) {
+  // 2026-12-02 — "jo invoice no ke upar link sheet generate hoti hai vahi ...
+  // par aani chahiye": a purchase/printing bill now opens on its SHEET (the
+  // same page the invoice number opens, framed here), with the editable
+  // entries one click away. Everything the action bar prints/shares is that
+  // sheet too (see bill-statement-actions.tsx).
+  const [view, setView] = useState<"sheet" | "entries">("sheet");
   if (!open) return null;
+  const sheetHref =
+    data && data.bill.source === "purchase_bill" && data.bill.source_id
+      ? `/dashboard/documents/purchase-bills/${data.bill.source_id}/report`
+      : null;
   // 2026-10-17 — print:static/print:h-auto: a fixed-position (or clipped)
   // ancestor pins the statement to one viewport-height page, which is the
   // same single-page clipping bug print-view.tsx documents for the dashboard
@@ -157,9 +167,27 @@ function Sheet({
       >
         {/* Sheet header — sticky action bar, close button hidden in print. */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 print:hidden">
-          <div className="text-sm font-semibold text-slate-800">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
             Bill Statement — {data?.invoiceRef ?? "…"}
-            {data ? <span className="ml-2 text-xs font-normal text-slate-500">{data.party.name}</span> : null}
+            {data ? <span className="text-xs font-normal text-slate-500">{data.party.name}</span> : null}
+            {sheetHref && (
+              <span className="ml-2 inline-flex overflow-hidden rounded-lg border border-slate-300 text-[11px] font-medium">
+                <button
+                  type="button"
+                  onClick={() => setView("sheet")}
+                  className={view === "sheet" ? "bg-slate-800 px-2 py-0.5 text-white" : "bg-white px-2 py-0.5 text-slate-600 hover:bg-slate-50"}
+                >
+                  🧾 Sheet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView("entries")}
+                  className={view === "entries" ? "bg-slate-800 px-2 py-0.5 text-white" : "bg-white px-2 py-0.5 text-slate-600 hover:bg-slate-50"}
+                >
+                  ✏️ Entries
+                </button>
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -179,7 +207,14 @@ function Sheet({
           {data && <BillStatementActions data={data} />}
         </div>
         <div className="flex-1 overflow-y-auto print:overflow-visible">
-          {data && (
+          {data && sheetHref && view === "sheet" && (
+            <iframe
+              src={`${sheetHref}?embed=1`}
+              title={`${data.docTitle} ${data.invoiceRef}`}
+              className="h-full min-h-[70vh] w-full border-0"
+            />
+          )}
+          {data && (!sheetHref || view === "entries") && (
             <BillStatementDocument
               data={data}
               // Per-entry Edit/Delete only for Purchase Bill statements (the one

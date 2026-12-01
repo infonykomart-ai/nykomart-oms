@@ -2142,7 +2142,7 @@ export async function sendPurchaseBillInvoiceToFinance(
 
   const { data: postedRowsRaw } = await supabase
     .from("bill_pass_register")
-    .select("id, source_id, company_id, total_amt, merged_into_bill_id")
+    .select("id, source_id, company_id, total_amt, balance_due, merged_into_bill_id")
     .eq("source", "purchase_bill")
     .in("source_id", invoiceItemIds);
   // A merged duplicate is audit-only: its amount was zeroed, so it does NOT
@@ -2150,7 +2150,6 @@ export async function sendPurchaseBillInvoiceToFinance(
   const postedRows = (postedRowsRaw ?? []).filter((p) => !p.merged_into_bill_id);
   const postedIds = new Set(postedRows.map((p) => p.source_id).filter((v): v is string => !!v));
   const unpostedRows = invoiceRows.filter((r) => !postedIds.has(r.id));
-  if (unpostedRows.length === 0) return { error: "This invoice is already in the Finance ledger.", success: null };
   const postedSum = Math.round(postedRows.reduce((s, p) => s + Number(p.total_amt ?? 0), 0) * 100) / 100;
   // One invoice stays in ONE company: the company that already holds part of
   // it wins, so finishing the posting can never split it again. The bill and
@@ -2158,6 +2157,83 @@ export async function sendPurchaseBillInvoiceToFinance(
   const existingCompanyId = (postedRows ?? [])[0]?.company_id ?? null;
   const bookingCompanyId = existingCompanyId ?? companyId;
   const remainingTotal = Math.round((totalAmt - postedSum) * 100) / 100;
+
+  // 2026-12-02 — "galt entry kyu aari hai jab bill me entry 53445.00 ki ban
+  // rahi or jab koi adjustment nahi kiya to phir kese hora hai".
+  //
+  // The Amount field is PRE-FILLED with the invoice total but it is editable,
+  // and the form posts whatever is on screen. Invoices 334, 337 and 343 reached
+  // the Bill Pass Register short by ₹5,061.00 / ₹6,552.00 / ₹19,931.79 with no
+  // credit note and no adjustment anywhere: the figure was a STALE partial
+  // total (the items were still being saved when the box first rendered), so
+  // the ledger held a number the bill never supported and every later screen
+  // (Bill Payment, Party Ledger, the sheet's BILLED line) showed that wrong
+  // figure.
+  //
+  // Nothing reaches the ledger that the invoice does not support. The check is
+  // on the CUMULATIVE target (already booked + what this form posts), so
+  // completing a half-booked invoice keeps working, and a genuinely reviewed
+  // figure (discount, short supply) is still allowed — but only when the admin
+  // ticks the confirmation, which is then recorded in the audit log.
+  const invoiceGross = Math.round(
+    invoiceRows.reduce((s, r) => s + Number(r.g_total_plus_gst ?? r.total_amount ?? 0), 0) * 100
+  ) / 100;
+  const enteredAmount = Math.round(numOrZero(formData, "total_amt") * 100) / 100;
+  const reviewedAmount = str(formData, "confirm_reviewed_amount") === "1";
+  const cumulativeTarget = Math.round((postedSum + enteredAmount) * 100) / 100;
+  const amountGap = Math.round((invoiceGross - cumulativeTarget) * 100) / 100;
+  if (Math.abs(amountGap) > 0.01 && !reviewedAmount) {
+    const alreadyNote =
+      postedSum > 0 ? ` ₹${postedSum.toFixed(2)} of this invoice is already booked, so this form should carry ₹${(invoiceGross - postedSum).toFixed(2)}.` : "";
+    return {
+      error:
+        `This invoice's ${invoiceRows.length} item${invoiceRows.length === 1 ? "" : "s"} add up to ₹${invoiceGross.toFixed(2)}, but ₹${cumulativeTarget.toFixed(2)} is being posted ` +
+        `(${amountGap > 0 ? "short by" : "more by"} ₹${Math.abs(amountGap).toFixed(2)}).` +
+        alreadyNote +
+        ` Nothing on this bill was adjusted, so the Finance ledger would hold a figure the bill does not support.` +
+        ` Post ₹${invoiceGross.toFixed(2)} in total, or tick “Post this reviewed amount” if the difference is agreed (discount / short supply).`,
+      success: null,
+    };
+  }
+
+  if (unpostedRows.length === 0) {
+    // Every item already has a ledger row. If the group is short of the bill
+    // (exactly the 334 / 337 / 343 case), the missing money is spread over the
+    // SAME rows proportionally — nothing is posted twice, no duplicate entry is
+    // created, and each row's balance moves by its own share.
+    if (!(remainingTotal > 0.005)) {
+      return { error: "This invoice is already in the Finance ledger.", success: null };
+    }
+    const weights = invoiceRows.map((r) => Number(r.g_total_plus_gst ?? r.total_amount ?? 0));
+    const targets = apportionByWeight(weights, totalAmt);
+    for (let i = 0; i < invoiceRows.length; i++) {
+      const mirror = postedRows.find((p) => p.source_id === invoiceRows[i].id);
+      if (!mirror) continue;
+      const delta = Math.round((targets[i] - Number(mirror.total_amt ?? 0)) * 100) / 100;
+      if (Math.abs(delta) < 0.005) continue;
+      // balance_due is a GENERATED column — it follows total_amt (and any
+      // payments/notes) by itself, so only the share is written here.
+      await supabase.from("bill_pass_register").update({ total_amt: targets[i] }).eq("id", mirror.id);
+    }
+    await logAudit(supabase, {
+      companyId: bookingCompanyId,
+      employeeId: employee.id,
+      employeeName: employee.name,
+      action: "purchase_bill.ledger_topped_up",
+      entityType: "purchase_bill",
+      entityId: billRows[0].id,
+      entityLabel: invoiceNo,
+      changes: { total_amt: remainingTotal, already_booked: postedSum, invoice_total: invoiceGross, reviewed_amount: reviewedAmount },
+    });
+    revalidatePath("/dashboard/documents");
+    revalidatePath("/dashboard/bill-payment");
+    revalidatePath("/dashboard/parties");
+    return {
+      error: null,
+      success: `Invoice ${invoiceNo} corrected — the Finance ledger was ₹${remainingTotal.toFixed(2)} short of the bill, now booked at ₹${totalAmt.toFixed(2)} across the same ${invoiceRows.length} ledger rows.`,
+    };
+  }
+
   if (!(remainingTotal > 0)) {
     return {
       error: `₹${postedSum.toFixed(2)} of this invoice is already in the Finance ledger — that is the whole ₹${totalAmt.toFixed(2)} you entered, so there is nothing left to post. Raise the approved amount if the bill is bigger.`,
@@ -2249,7 +2325,13 @@ export async function sendPurchaseBillInvoiceToFinance(
     entityType: "purchase_bill",
     entityId: billRows[0].id,
     entityLabel: invoiceNo,
-    changes: { company_id: bookingCompanyId, total_amt: remainingTotal, already_booked: postedSum },
+    changes: {
+      company_id: bookingCompanyId,
+      total_amt: remainingTotal,
+      already_booked: postedSum,
+      invoice_total: invoiceGross,
+      reviewed_amount: reviewedAmount,
+    },
   });
 
   revalidatePath("/dashboard/documents");
