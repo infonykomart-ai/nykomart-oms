@@ -1521,6 +1521,20 @@ export async function probeMigrations(
         { name: "purchase_orders.po_no", promise: hasColumn(client, "purchase_orders", "po_no") },
         { name: "purchase_order_items.qty", promise: hasColumn(client, "purchase_order_items", "qty") },
       ]),
+
+    probe("db/2026-12-02a-activity-events.sql", "Employee activity tracking — event log + delivery queue (Phase 2)",
+      "Nothing breaks (every write is unaffected), but no employee action is recorded: /dashboard/admin/activity stays empty and the daily report / productivity phases have no event data to build on.",
+      [
+        { name: "employee_activity_events.action_code", promise: hasColumn(client, "employee_activity_events", "action_code") },
+        { name: "activity_event_queue.status", promise: hasColumn(client, "activity_event_queue", "status") },
+      ]),
+
+    probe("db/2026-12-02b-daily-reports.sql", "Employee daily reports — derived per-day rollup (Phase 3)",
+      "The Activity Log still lists every event, but its Daily reports table stays empty and no per-employee day totals exist for the productivity screens.",
+      [
+        { name: "employee_daily_reports.events_total", promise: hasColumn(client, "employee_daily_reports", "events_total") },
+        { name: "employee_daily_reports.active_minutes", promise: hasColumn(client, "employee_daily_reports", "active_minutes") },
+      ]),
   ]);
 }
 

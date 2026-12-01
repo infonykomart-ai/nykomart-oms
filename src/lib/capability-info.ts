@@ -247,6 +247,11 @@ export const CAPABILITY_INFO: CapabilityInfo[] = [
   // db/2026-08-24-automation-rules.sql.
   { code: "audit_log_view", label: "Audit Log", icon: "🕵️", href: "/dashboard/admin/audit-log",
     description: "Who changed or deleted what, and when — order status changes, bill/expense/shipment deletions." },
+  // 2026-12-02 — live activity stream (Phase 2 of the employee activity
+  // system). Same capability as the Audit Log (same audience: MD/Admin), a
+  // second destination — the precedent already used by order_entry/doc_entry.
+  { code: "audit_log_view", label: "Activity Log", icon: "📡", href: "/dashboard/admin/activity",
+    description: "Live stream of every employee action across the OMS — module, page, action, record, status — plus the activity-event delivery queue health." },
   { code: "automation_admin", label: "Automation Rules", icon: "🤖", href: "/dashboard/admin/automation",
     description: "Trigger → condition → action rules that run automatically on order status changes (internal-only actions, no customer messaging)." },
   // 2026-09-05: AI Companion — finalized from the companion-preview mockup.

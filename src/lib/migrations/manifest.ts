@@ -190,6 +190,8 @@ export const MIGRATION_FILES: MigrationManifestEntry[] = [
   { file: "db/2026-11-27-company-scoped-rls.sql", sha256: "a7cf0a0ac3fcc2a320da87d3301a1c1f6a020a593147136f62a04850243034a2", seq: 179 },
   { file: "db/2026-11-27-orders-whatsapp-sent-at-deprecated.sql", sha256: "66dd3e2ddd6c6e5f1cafcc27e212c3c77cda6ed359f52cea3ba817ff011f678a", seq: 180 },
   { file: "db/2026-11-27-schema-migrations-sequence.sql", sha256: "a2c5f39dc8250492a30574dab47c09346486ffaeb5290fcdc50f9b826d786efe", seq: 181 },
+  { file: "db/2026-12-02a-activity-events.sql", sha256: "614e1ad5ed7ef3ebac49710e82f81da80a2507e07ca3ef75ced4aee5a5dbe106", seq: 182 },
+  { file: "db/2026-12-02b-daily-reports.sql", sha256: "a20e54de317c2cccde6c6384c2c48b71835748bef5353cc3478f2a71821080d0", seq: 183 },
 ];
 
 /** Lookup for the ledger comparison; null when the file is not in the manifest. */
