@@ -44,7 +44,16 @@ export type BillStatementPoLine = {
   gstType: string | null;
   /** Total GST on this line (rate × 2 when CGST+SGST, else the single IGST rate). */
   gstAmount: number;
-  /** amount + gstAmount (excludes round-off, which is per-invoice not per-line). */
+  /**
+   * 2026-12-01 — the SAME figure every other screen uses for this row: the
+   * stored generated column purchase_bills.g_total_plus_gst (amount + GST +
+   * this row's round_off_amt). Before this, the statement re-derived it as
+   * amount + gstAmount in JS and dropped the line's round-off, so its item
+   * total disagreed with the Documents list / Bill Payment and the summary's
+   * "round-off" became that whole difference (invoice 343: −19,935.52 shown
+   * against a real −3.73). Falls back to amount + gstAmount only for a row
+   * saved before the generated column existed.
+   */
   amountWithGst: number;
 };
 
@@ -110,8 +119,14 @@ export type BillStatementData = {
   docTitle: string;
   invoiceRef: string;
   poLines: BillStatementPoLine[];
-  /** Sum of every poLine's amountWithGst — the combined value of ALL entries on this invoice. */
+  /** Sum of every poLine's amountWithGst — the combined value of ALL entries on this invoice (round-off included, so it equals the Documents list's invoice total). */
   poSubtotal: number;
+  /**
+   * 2026-12-01 — the round-off actually entered on this invoice (sum of each
+   * item row's stored round_off_amt) — one shared value, never re-derived from
+   * "posted amount − line items".
+   */
+  roundOffTotal: number;
   awbLines: BillStatementAwbLine[];
   payments: BillStatementPayment[];
   walletConsumes: { id: string; txn_date: string; payment_mode: string | null; reference_no: string | null; remark: string | null; amount: number }[];
@@ -281,6 +296,9 @@ export async function loadBillStatement(billId: string): Promise<BillStatementRe
   // runtime, not just in tsc.
   let poLines: BillStatementPoLine[] = [];
   let awbLines: BillStatementAwbLine[] = [];
+  // 2026-12-01 — the invoice's real round-off, read off the rows instead of
+  // being inferred from the difference with the posted amount.
+  let roundOffTotal = 0;
   if (bill.source === "purchase_bill" && bill.source_id) {
     // 2026-10-13 — "COTTON RUG PRINTING BILL ... A4 DILOG BOX ME DIKHNA
     // CHAHIYE NA KI KONKONSA PO KI ENTRY HUI HAI KYA KYA SIZE AMMOUNT RATE
@@ -310,6 +328,7 @@ export async function loadBillStatement(billId: string): Promise<BillStatementRe
       .eq("vendor_invoice_no", bill.vendor_invoice_no ?? "")
       .order("created_at", { ascending: true });
     const rows = pbRows ?? [];
+    roundOffTotal = Math.round(rows.reduce((s, r) => s + Number(r.round_off_amt ?? 0), 0) * 100) / 100;
     const orderIds = Array.from(new Set(rows.map((r) => r.order_id).filter((v): v is string => !!v)));
     const { data: ords } = orderIds.length
       ? await supabase.from("orders").select("id, ref_no").in("id", orderIds)
@@ -330,6 +349,10 @@ export async function loadBillStatement(billId: string): Promise<BillStatementRe
       const storedRatePct = pb.gst_rate_pct != null ? Number(pb.gst_rate_pct) : null;
       const totalRatePct = storedRatePct != null ? (pb.gst_type === "IGST" ? storedRatePct : storedRatePct * 2) : 5;
       const gstAmount = Math.round(amount * totalRatePct) / 100;
+      // 2026-12-01 — keep the line total in step with every other surface by
+      // trusting the stored generated total (which already carries this row's
+      // round-off) rather than re-adding GST alone here.
+      const storedGrandTotal = pb.g_total_plus_gst != null ? Number(pb.g_total_plus_gst) : null;
       return {
         purchaseBillId: pb.id,
         refNo: pb.order_id ? refById.get(pb.order_id) ?? null : null,
@@ -343,7 +366,7 @@ export async function loadBillStatement(billId: string): Promise<BillStatementRe
         gstRatePct: storedRatePct && storedRatePct > 0 ? storedRatePct : null,
         gstType: storedRatePct && storedRatePct > 0 ? pb.gst_type : null,
         gstAmount,
-        amountWithGst: amount + gstAmount,
+        amountWithGst: storedGrandTotal ?? amount + gstAmount,
       };
     });
   } else if (bill.source === "freight_bill" && bill.source_id) {
@@ -495,6 +518,7 @@ export async function loadBillStatement(billId: string): Promise<BillStatementRe
       invoiceRef: invoiceRef || bill.invoice_no || "—",
       poLines,
       poSubtotal: poLines.reduce((s, l) => s + l.amountWithGst, 0),
+      roundOffTotal,
       awbLines,
       payments,
       walletConsumes: walletTxns

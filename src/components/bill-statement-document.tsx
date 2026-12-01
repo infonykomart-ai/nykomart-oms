@@ -194,14 +194,28 @@ export function BillStatementDocument({
                 <td className="py-0.5">Bill Amount</td>
                 <td className="py-0.5 text-right">{inr(bill.total_amt)}</td>
               </tr>
-              {/* 2026-10-29e — round-off entered at Bill Pass (or a reviewed
-                  payable edited before sending) sits between the line items and
-                  what Finance was actually posted with. Without this row the
-                  summary total and the item table above simply disagreed with
-                  no way to see why. */}
+              {/* 2026-12-01 — "jaha jaha bills me round figure ka option hai vo
+                  ek saman rakho, do alag formula kaam kar rahe hai": the
+                  round-off is read from what was ENTERED (the item rows' stored
+                  round_off_amt, the same figure the entry form saved and the
+                  Documents list shows), never re-derived as "posted amount −
+                  line items" — which is what put an impossible −19,935.52 on
+                  invoice 343 against a real −3.73. The first row is a memo only
+                  (it is already inside the line items total above). */}
+              {data.poLines.length > 0 && Math.abs(data.roundOffTotal) > 0.005 && (
+                <tr>
+                  <td className="py-0.5">Round off entered (included in line items)</td>
+                  <td className="py-0.5 text-right">
+                    {data.roundOffTotal > 0 ? "+" : "−"} {inr(Math.abs(data.roundOffTotal))}
+                  </td>
+                </tr>
+              )}
+              {/* A genuinely different posted amount (someone edited the Amount
+                  at Bill Pass) is its OWN row, clearly labelled — never mixed
+                  into the round-off. */}
               {data.poLines.length > 0 && Math.abs(bill.total_amt - data.poSubtotal) > 0.005 && (
                 <tr>
-                  <td className="py-0.5">Round-off / reviewed adjustment vs line items</td>
+                  <td className="py-0.5">Reviewed adjustment at Bill Pass (posted vs line items)</td>
                   <td className="py-0.5 text-right">
                     {bill.total_amt - data.poSubtotal >= 0 ? "+" : "−"} {inr(Math.abs(bill.total_amt - data.poSubtotal))}
                   </td>

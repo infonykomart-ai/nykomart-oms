@@ -139,6 +139,20 @@ function StatementPdfDocument({ data }: { data: BillStatementData }) {
             <Text>Bill Amount</Text>
             <Text>{inr(bill.total_amt)}</Text>
           </View>
+          {/* 2026-12-01 — same rule as the on-screen statement: print the
+              round-off that was actually entered, never a derived difference. */}
+          {data.poLines.length > 0 && Math.abs(data.roundOffTotal) > 0.005 && (
+            <View style={styles.summaryRow}>
+              <Text>Round off entered (included in line items)</Text>
+              <Text>{data.roundOffTotal > 0 ? "+ " : "- "}{inr(Math.abs(data.roundOffTotal))}</Text>
+            </View>
+          )}
+          {data.poLines.length > 0 && Math.abs(bill.total_amt - data.poSubtotal) > 0.005 && (
+            <View style={styles.summaryRow}>
+              <Text>Reviewed adjustment at Bill Pass (posted vs line items)</Text>
+              <Text>{bill.total_amt - data.poSubtotal >= 0 ? "+ " : "- "}{inr(Math.abs(bill.total_amt - data.poSubtotal))}</Text>
+            </View>
+          )}
           {bill.credit_note_amt > 0 && (
             <View style={styles.summaryRow}>
               <Text>Credit Note</Text>
