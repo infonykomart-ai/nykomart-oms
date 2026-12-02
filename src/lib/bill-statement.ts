@@ -25,6 +25,13 @@ export type BillStatementPoLine = {
   /** The purchase_bills row this line came from — the key per-entry Edit/Delete acts on. */
   purchaseBillId: string;
   refNo: string | null;
+  /**
+   * 2026-12-02 — "size bhi nahi aari isme": the Entries tab had no Type / Size
+   * column at all (only the Sq Ft area), so the vendor could not see the size
+   * they sold. The order's own size label (9X9 FT), or null when the row has no
+   * order — the Sheet tab and the PDF print the same value.
+   */
+  sizeLabel: string | null;
   description: string | null;
   qty: number;
   unit: string;
@@ -340,9 +347,10 @@ export async function loadBillStatement(billId: string): Promise<BillStatementRe
     roundOffTotal = Math.round(rows.reduce((s, r) => s + Number(r.round_off_amt ?? 0), 0) * 100) / 100;
     const orderIds = Array.from(new Set(rows.map((r) => r.order_id).filter((v): v is string => !!v)));
     const { data: ords } = orderIds.length
-      ? await supabase.from("orders").select("id, ref_no").in("id", orderIds)
-      : { data: [] as { id: string; ref_no: string | null }[] };
+      ? await supabase.from("orders").select("id, ref_no, size_label").in("id", orderIds)
+      : { data: [] as { id: string; ref_no: string | null; size_label: string | null }[] };
     const refById = new Map((ords ?? []).map((o) => [o.id, o.ref_no] as const));
+    const sizeById = new Map((ords ?? []).map((o) => [o.id, o.size_label] as const));
     poLines = rows.map((pb) => {
       const amount = Number(pb.total_amount ?? 0);
       // gst_rate_pct is the CGST/SGST INDIVIDUAL rate — total GST is double
@@ -366,6 +374,7 @@ export async function loadBillStatement(billId: string): Promise<BillStatementRe
       return {
         purchaseBillId: pb.id,
         refNo: pb.order_id ? refById.get(pb.order_id) ?? null : null,
+        sizeLabel: pb.order_id ? sizeById.get(pb.order_id) ?? null : null,
         description: pb.work_description,
         qty: Number(pb.qty),
         unit: pb.qty_unit,

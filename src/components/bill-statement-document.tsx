@@ -97,6 +97,10 @@ export function BillStatementDocument({
                 <tr className="border-b border-slate-300 text-[10px] uppercase text-slate-500">
                   <th className="py-1 pr-2">PO / Order Ref</th>
                   <th className="py-1 pr-2">Description</th>
+                  {/* 2026-12-02 — "size bhi nahi aari isme": this tab had no
+                      Type / Size column, so the size the vendor sold was missing
+                      here even though the Sheet tab showed it. */}
+                  <th className="py-1 pr-2">Type / Size</th>
                   <th className="py-1 pr-2 text-right">
                     {data.poLines.some((l) => l.asBilled)
                       ? data.poLines.some((l) => !l.asBilled)
@@ -117,6 +121,7 @@ export function BillStatementDocument({
                   <tr key={l.purchaseBillId ?? i} className="border-b border-slate-100">
                     <td className="py-1 pr-2">{l.refNo ?? "—"}</td>
                     <td className="py-1 pr-2">{l.description ?? "—"}</td>
+                    <td className="py-1 pr-2">{l.sizeLabel ?? "—"}</td>
                     <td className="py-1 pr-2 text-right">
                       {(() => {
                         // 2026-10-24b — a linear length billed in MTR/CM is
@@ -162,7 +167,7 @@ export function BillStatementDocument({
               {data.poLines.length > 1 && (
                 <tfoot>
                   <tr className="border-t border-slate-800 font-semibold">
-                    <td className="py-1 pr-2" colSpan={7}>Total (all entries, incl. GST)</td>
+                    <td className="py-1 pr-2" colSpan={8}>Total (all entries, incl. GST)</td>
                     <td className="py-1 pr-2 text-right">{inr(data.poSubtotal)}</td>
                     {lineActions && <td />}
                   </tr>

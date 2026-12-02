@@ -51,15 +51,12 @@ import { requireCapability, ForbiddenError, UnauthorizedError } from "@/lib/auth
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { PrintArea, PrintButton } from "@/components/print-view";
 import { AutoPrint } from "@/components/auto-print";
+import { computePurchaseBillSheet, type SheetRow } from "@/lib/purchase-bill-sheet";
 import { loadOrderShippingFigures } from "@/lib/orders/shipping-figures";
-import { purchaseAreaSqFt } from "@/lib/length-units";
-import {
-  AREA_UNIT_LABEL,
-  LENGTH_UNIT_LABEL,
-  convertArea,
-  type AreaUnit,
-  type LengthUnit,
-} from "@/lib/measurement";
+// 2026-12-02 — the sheet maths lives in computePurchaseBillSheet() now, so the
+// helpers it used (purchaseAreaSqFt, convertArea, LengthUnit) are no longer
+// imported here. AreaUnit stays: the report unit comes back typed.
+import type { AreaUnit } from "@/lib/measurement";
 import type { Database } from "@/types/database";
 
 type Client = SupabaseClient<Database>;
@@ -294,174 +291,32 @@ async function PurchaseBillReportInner({ id, searchParams }: { id: string; searc
   }
   const hasLedger = (ledgerRows ?? []).length > 0;
 
-  const lines = rows.map((r, i) => {
-    const qty = Number(r.qty);
-    const size = Number(r.sq_feet ?? 0);
-    const rate = Number(r.unit_rate);
-    // Same formula as the schema's generated total_amount column.
-    const amount = qty * size * rate;
-    const storedRate = r.gst_rate_pct != null ? Number(r.gst_rate_pct) : null;
-    const totalRatePct = storedRate != null ? (r.gst_type === "IGST" ? storedRate : storedRate * 2) : 5;
-    const gstAmount = Math.round(amount * totalRatePct) / 100;
-    const fig = r.order_id ? figures.get(r.order_id) : undefined;
-    const orderValue = fig?.orderValueInr ?? 0;
-    const measured = r.length_value != null && r.width_value != null && r.area_value != null;
-    const areaUnit = (r.area_display_unit as AreaUnit) ?? "SQ_FT";
-    return {
-      sr: i + 1,
-      id: r.id,
-      orderId: r.order_id,
-      companyId: r.company_id,
-      companyName: r.company_id ? companyNameById.get(r.company_id) ?? "—" : "—",
-      refNo: r.order_id ? orderRef.get(r.order_id) ?? "—" : "—",
-      orderSize: r.order_id ? orderSize.get(r.order_id) ?? null : null,
-      description: r.work_description,
-      qty,
-      unit: r.qty_unit,
-      // Raw value as billed, in the bill's own unit — this is what the amount
-      // formula below must keep using (qty × this × rate, rate being per that
-      // same unit). `sizeSqFt` is the same area normalised to square feet for
-      // DISPLAY only.
-      size,
-      // 2026-10-24b — 'as_billed' means the vendor billed a LENGTH in that
-      // unit, so squaring it would be meaningless; the sheet then prints the
-      // figure exactly as entered instead of a Sq Ft conversion. The column
-      // may be absent on a database where that migration hasn't run — the
-      // default keeps the previous (area) behaviour.
-      asBilled: (r.size_mode ?? "area") === "as_billed",
-      sizeSqFt: purchaseAreaSqFt(size, r.qty_unit),
-      sizeUnit: r.qty_unit ?? "FT",
-      // Original entry + the calculated area in the company's report unit.
-      measured,
-      originalSize: measured
-        ? `${Number(r.length_value)} ${LENGTH_UNIT_LABEL[r.length_unit as LengthUnit] ?? r.length_unit} × ${Number(r.width_value)} ${LENGTH_UNIT_LABEL[r.width_unit as LengthUnit] ?? r.width_unit}`
-        : null,
-      reportArea: measured ? convertArea(Number(r.area_value), areaUnit, reportUnit) : null,
-      reportAreaUnit: reportUnit,
-      rate,
-      amount,
-      gstRatePct: storedRate,
-      gstType: r.gst_type,
-      gstAmount,
-      lineTotal: amount + gstAmount,
-      orderValue,
-      ourShipping: fig?.ourShippingInr ?? null,
-      courierShipping: fig?.courierGrossInr ?? null,
-      courierBillSourced: fig?.courierBillSourced ?? false,
-      // 2026-10-24 (c) — "PERSENT ... PURCHASE COST WITHOUT GST VALI VALUE SE
-      // NIKAL RAHA HAI LEKIN MUJHE TOTAL VALUE SE CHAHIYE GST ADD HONE KE BAAD":
-      // purchase % is now measured on the TOTAL line value (amount + GST, i.e.
-      // what the vendor is actually paid), not on the pre-GST base.
-      purchasePct: orderValue > 0 ? ((amount + gstAmount) / orderValue) * 100 : null,
-    };
+  // 2026-12-02 — every number on this sheet comes from computePurchaseBillSheet()
+  // (src/lib/purchase-bill-sheet.ts), the same function the statement dialog and
+  // the shareable PDF call. It used to be computed here AND in the PDF, which is
+  // how the two documents drifted apart.
+  const {
+    lines,
+    subtotal,
+    gstTotal,
+    roundOff,
+    grossTotal,
+    isGst,
+    sizeColumnLabel,
+    totalOrderValue,
+    totalOurShipping,
+    totalCourierShipping,
+    overallPurchasePct,
+    countedPOs,
+    companyTotalsList,
+  } = computePurchaseBillSheet({
+    rows: rows as SheetRow[],
+    figures,
+    orderRef,
+    orderSize,
+    companyNameById,
+    reportUnit,
   });
-
-  const subtotal = lines.reduce((s, l) => s + l.amount, 0);
-  const gstTotal = lines.reduce((s, l) => s + l.gstAmount, 0);
-  // Round off is stored per row (db/2026-10-24b); a not-yet-migrated row has
-  // no such column at all, which must read as 0 rather than NaN.
-  const roundOff = rows.reduce((s, r) => s + Number((r as { round_off_amt?: number | null }).round_off_amt ?? 0), 0);
-  const grossTotal = subtotal + gstTotal + roundOff;
-  const isGst = gstTotal > 0;
-
-  // 2026-10-24 — "YE JO MENE MARK KIYA SS ME VO TO SQ FT ME AAYEGA NA TO SIZE
-  // KYA LIKHA HAI": the old "Size" header was wrong. The values there are
-  // purchase_bills.sq_feet — the billed AREA in the bill's own qty_unit (FT →
-  // sq ft, MTR → sq m, INCH → sq in…), which is why the screenshot shows
-  // 60.00 / 9.00 / 48.00 for rows whose actual 3X20 FT / 3X3 FT size is
-  // already printed in the separate "Type / Size" column. Reading it as a
-  // length made 60.00 look like 60 ft instead of 60 sq ft.
-  //
-  // 2026-10-24 (2) — "CHAHE SIZE INCH ME HO YA CM ME JO AREA HAI VO SQ FT ME
-  // NIKAL KE AAYE": rather than relabelling per unit (Sq Mtr / Sq In / Sq Cm),
-  // every row is now converted to Sq Ft for display (purchaseAreaSqFt), with
-  // the value as entered shown underneath in small grey text whenever the
-  // bill's unit isn't FT — so the figure can still be tied back to the
-  // vendor's own bill and the Rate column's unit stays unambiguous.
-  const SQ_UNIT_WORD: Record<string, string> = { FT: "ft", MTR: "mtr", INCH: "in", YARD: "yd", CM: "cm" };
-  // 2026-10-24b — the column can hold two different things now: a Sq Ft area
-  // (default) or a linear length billed as-is. Name it after what is actually
-  // on THIS invoice.
-  const anyAsBilled = lines.some((l) => l.asBilled);
-  const anyArea = lines.some((l) => !l.asBilled);
-  const sizeColumnLabel = anyAsBilled && anyArea ? "Sq Ft / As billed" : anyAsBilled ? "As billed" : "Sq Ft";
-
-  // Order-level totals are summed ONCE PER ORDER, not once per purchase line:
-  // one vendor invoice commonly covers several lines for the same PO, and
-  // adding that PO's order value/shipping once per line would multiply it.
-  let totalOrderValue = 0;
-  let totalOurShipping = 0;
-  let totalCourierShipping = 0;
-  const countedOrders = new Set<string>();
-  for (const l of lines) {
-    if (!l.orderId || countedOrders.has(l.orderId)) continue;
-    countedOrders.add(l.orderId);
-    totalOrderValue += l.orderValue;
-    totalOurShipping += l.ourShipping ?? 0;
-    totalCourierShipping += l.courierShipping ?? 0;
-  }
-  // 2026-10-24 (c) — same rule for the invoice total: total purchase value
-  // INCLUDING GST as a share of the order value.
-  const overallPurchasePct = totalOrderValue > 0 ? ((subtotal + gstTotal) / totalOrderValue) * 100 : null;
-
-  // 2026-10-24 (2) — per-company split of the same invoice, printed under the
-  // totals whenever the invoice number exists in more than one company.
-  type CompanyTotal = {
-    id: string | null;
-    name: string;
-    entries: number;
-    poCount: number;
-    subtotal: number;
-    gst: number;
-    roundOff: number;
-    total: number;
-  };
-  const companyTotals = new Map<string, CompanyTotal>();
-  for (const r of rows) {
-    const key = r.company_id ?? "none";
-    const current =
-      companyTotals.get(key) ??
-      ({
-        id: r.company_id,
-        name: r.company_id ? companyNameById.get(r.company_id) ?? "—" : "No company linked",
-        entries: 0,
-        poCount: 0,
-        subtotal: 0,
-        gst: 0,
-        roundOff: 0,
-        total: 0,
-      } satisfies CompanyTotal);
-    current.entries += 1;
-    companyTotals.set(key, current);
-  }
-  for (const l of lines) {
-    const bucket = companyTotals.get(l.companyId ?? "none");
-    if (!bucket) continue;
-    bucket.subtotal += l.amount;
-    bucket.gst += l.gstAmount;
-    bucket.total += l.lineTotal;
-  }
-  for (const r of rows) {
-    const bucket = companyTotals.get(r.company_id ?? "none");
-    if (!bucket) continue;
-    const rOff = Number((r as { round_off_amt?: number | null }).round_off_amt ?? 0);
-    bucket.roundOff += rOff;
-    bucket.total += rOff;
-  }
-  // Count POs per company (each PO counted once even with several item rows).
-  const poKeysByCompany = new Map<string, Set<string>>();
-  for (const r of rows) {
-    if (!r.order_id) continue;
-    const key = r.company_id ?? "none";
-    const set = poKeysByCompany.get(key) ?? new Set<string>();
-    set.add(r.order_id);
-    poKeysByCompany.set(key, set);
-  }
-  for (const [key, set] of poKeysByCompany) {
-    const bucket = companyTotals.get(key);
-    if (bucket) bucket.poCount = set.size;
-  }
-  const companyTotalsList = Array.from(companyTotals.values()).sort((a, b) => a.name.localeCompare(b.name));
 
   // Inside the A4 preview dialog this page is embedded with ?embed=1
   // (src/components/print-dialog.tsx) → x-embed; the dialog supplies its own
@@ -518,8 +373,8 @@ async function PurchaseBillReportInner({ id, searchParams }: { id: string; searc
           {multiCompany && (
             <p className="mb-3 rounded border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] text-sky-900 print:border-slate-300 print:bg-transparent">
               This bill is issued by <strong>{headerCompany?.name ?? "—"}</strong>. The same invoice number also exists in the
-              other companies — every entry is included: {rows.length} entries · {countedOrders.size} PO
-              {countedOrders.size === 1 ? "" : "s"} · {companyTotalsList.map((c) => c.name).join(", ")}
+              other companies — every entry is included: {rows.length} entries · {countedPOs} PO
+              {countedPOs === 1 ? "" : "s"} · {companyTotalsList.map((c) => c.name).join(", ")}
             </p>
           )}
 
@@ -551,31 +406,17 @@ async function PurchaseBillReportInner({ id, searchParams }: { id: string; searc
                   {multiCompany && <td className="py-1 pr-2 text-slate-500">{r.companyName}</td>}
                   <td className="py-1 pr-2 font-medium text-slate-900">{r.refNo}</td>
                   <td className="py-1 pr-2">{dash(r.description)}</td>
-                  <td className="py-1 pr-2">{r.orderSize ?? "—"}</td>
+                  {/* 2026-12-02 — the order's size when there is one, else the size
+                      entered on the bill itself — never a blank cell. */}
+                  <td className="py-1 pr-2">{r.typeSize}</td>
                   <td className="py-1 pr-2 text-right">{r.qty}</td>
                   <td className="py-1 pr-2">{r.unit}</td>
+                  {/* 2026-12-02 — printed from the shared computation
+                      (sizeDisplay / sizeSubNote), so this cell, the dialog and the
+                      PDF cannot show a different Sq Ft rule. */}
                   <td className="py-1 pr-2 text-right">
-                    {r.measured ? (
-                      money(r.reportArea ?? 0)
-                    ) : r.asBilled ? (
-                      `${money(r.size)} ${SQ_UNIT_WORD[r.sizeUnit] ?? r.sizeUnit}`
-                    ) : r.sizeSqFt != null ? (
-                      money(r.sizeSqFt)
-                    ) : (
-                      "—"
-                    )}
-                    {r.measured ? (
-                      <div className="text-[9px] font-normal text-slate-400">
-                        {AREA_UNIT_LABEL[r.reportAreaUnit as AreaUnit]}
-                        {r.originalSize ? ` · ${r.originalSize}` : ""}
-                      </div>
-                    ) : (
-                      !r.asBilled && r.sizeSqFt != null && r.sizeUnit !== "FT" && (
-                        <div className="text-[9px] font-normal text-slate-400">
-                          ({money(r.size)} sq {SQ_UNIT_WORD[r.sizeUnit] ?? r.sizeUnit})
-                        </div>
-                      )
-                    )}
+                    {r.sizeDisplay}
+                    {r.sizeSubNote && <div className="text-[9px] font-normal text-slate-400">{r.sizeSubNote}</div>}
                   </td>
                   <td className="py-1 pr-2 text-right">{money(r.rate)}</td>
                   <td className="py-1 pr-2 text-right">{money(r.amount)}</td>
@@ -626,7 +467,7 @@ async function PurchaseBillReportInner({ id, searchParams }: { id: string; searc
               <p className="mb-1 font-semibold text-slate-700">Invoice Summary</p>
               <p>
                 {lines.length} entr{lines.length === 1 ? "y" : "ies"}
-                {countedOrders.size > 0 && ` · ${countedOrders.size} PO`}
+                {countedPOs > 0 && ` · ${countedPOs} PO`}
                 {companyTotalsList.length > 1 && ` · ${companyTotalsList.length} companies`}
               </p>
               {seed.company_id == null && !multiCompany && <p className="text-amber-700">⚠ No company linked on this bill</p>}
@@ -689,7 +530,7 @@ async function PurchaseBillReportInner({ id, searchParams }: { id: string; searc
                 </div>
               )}
               {!hasLedger && <p className="mt-1 text-[10px] text-slate-400">Not sent to the finance ledger yet — no paid/balance yet.</p>}
-              {countedOrders.size > 0 && (
+              {countedPOs > 0 && (
                 <div className="mt-2 border-t border-slate-200 pt-2">
                   <p className="text-slate-600">ORDER VALUE: ₹{money(totalOrderValue)}</p>
                   <p className="text-slate-600">OUR SHIPPING CHARGE: ₹{money(totalOurShipping)}</p>

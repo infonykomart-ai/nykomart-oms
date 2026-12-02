@@ -103,6 +103,8 @@ function StatementPdfDocument({ data }: { data: BillStatementData }) {
             <View style={styles.tableHeader}>
               <Text style={styles.col}>Order Ref</Text>
               <Text style={{ ...styles.col, flex: 1.6 }}>Description</Text>
+              {/* 2026-12-02 — the order's own size, as the Sheet tab prints it. */}
+              <Text style={{ ...styles.colNarrow }}>Type / Size</Text>
               <Text style={{ ...styles.colNarrow, ...styles.right }}>Qty</Text>
               <Text style={styles.colNarrow}>Unit</Text>
               <Text style={{ ...styles.colNarrow, ...styles.right }}>Rate</Text>
@@ -112,6 +114,7 @@ function StatementPdfDocument({ data }: { data: BillStatementData }) {
               <View key={i} style={styles.tableRow}>
                 <Text style={styles.col}>{dash(l.refNo)}</Text>
                 <Text style={{ ...styles.col, flex: 1.6 }}>{dash(l.description)}</Text>
+                <Text style={styles.colNarrow}>{dash(l.sizeLabel)}</Text>
                 <Text style={{ ...styles.colNarrow, ...styles.right }}>{l.qty}</Text>
                 <Text style={styles.colNarrow}>{l.unit}</Text>
                 <Text style={{ ...styles.colNarrow, ...styles.right }}>{inr(l.rate)}</Text>
@@ -129,7 +132,7 @@ function StatementPdfDocument({ data }: { data: BillStatementData }) {
             ))}
             {data.poLines.length > 1 && (
               <View style={styles.tableRow}>
-                <Text style={{ ...styles.col, flex: 3.6, fontWeight: 700 }}>Total (all entries, incl. GST)</Text>
+                <Text style={{ ...styles.col, flex: 4.4, fontWeight: 700 }}>Total (all entries, incl. GST)</Text>
                 <Text style={{ ...styles.colNarrow, ...styles.right, fontWeight: 700 }}>
                   {inr(data.poSubtotal)}
                 </Text>
