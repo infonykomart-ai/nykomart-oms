@@ -64,14 +64,19 @@ BEGIN
 
   INSERT INTO tmp_auto_src (source_table, source_id, company_id, finance, description, priority)
   -- 1. Purchase bill awaiting finance
+  -- Party + amount in the description: several rows of the same vendor invoice
+  -- otherwise produce ten indistinguishable "Purchase bill 06" lines.
   SELECT 'bill_pass_register',
          b.id,
          b.company_id,
          true,
          'Purchase bill ' || COALESCE(NULLIF(btrim(b.invoice_no), ''), b.vendor_invoice_no, '') ||
+           COALESCE(' · ' || p.name, '') ||
+           ' · ₹' || to_char(COALESCE(b.total_amt, 0), 'FM999G999G990D00') ||
            ' is awaiting finance approval',
          'High'
     FROM bill_pass_register b
+    LEFT JOIN parties p ON p.id = b.party_id
    WHERE b.approval_status = 'Pending'
   UNION ALL
   -- 2. Return awaiting approval
