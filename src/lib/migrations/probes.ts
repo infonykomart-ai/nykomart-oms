@@ -419,16 +419,11 @@ export async function probeMigrations(
     // exactly the invisible degradation this panel exists to surface: the
     // generator still works, it just spends AI credits regenerating every
     // language and re-running keyword research on unchanged products.
-    probe("db/2026-11-24-etsy-seo-generation-speed.sql", "Etsy SEO generator: source hashes for cache reuse",
-      "Unchanged products are regenerated from scratch: keyword research and all ten localized listings are re-run (and re-charged as AI usage) instead of being reused, because etsy_seo_projects.source_hash and etsy_seo_listings.source_hash never match.",
-      [
-        { name: "etsy_seo_projects.source_hash", promise: hasColumn(client, "etsy_seo_projects", "source_hash") },
-        { name: "etsy_seo_listings.source_hash", promise: hasColumn(client, "etsy_seo_listings", "source_hash") },
-        // An index has no PostgREST-visible shape — listed so the file is fully
-        // accounted for, and "manual" alone never makes a file look applied
-        // (the two column checks above still decide that).
-        { name: "idx_etsy_seo_listings_source_hash (index, not API-visible)", promise: manualProbe() },
-      ]),
+    // 2026-12-02 — archived with the module by db/2026-12-02f; see the note on
+    // the 2026-11-18 entry above.
+    probe("db/2026-11-24-etsy-seo-generation-speed.sql", "Etsy SEO generator source hashes (archived 2026-12-02f)",
+      "Archived, not pending: the source-hash columns left `public` with their tables in db/2026-12-02f and nothing in the app reads them any more.",
+      [{ name: "etsy_seo_* source_hash columns (archived to archive_etsy_seo)", promise: manualProbe() }]),
 
     // 2026-11-25 — automatic order-status WhatsApp messages. Until this file
     // is run there is no delivery lifecycle on order_whatsapp_messages and no
@@ -1441,13 +1436,13 @@ export async function probeMigrations(
         { name: "etsy_product_translations.language_code", promise: hasColumn(client, "etsy_product_translations", "language_code") },
       ]),
 
-    probe("db/2026-11-18-etsy-seo-generator.sql", "Etsy SEO generator (projects, listings, versions, keywords, usage)",
-      "The Etsy SEO Generator has no schema: generated titles/descriptions, keyword research, listing versions and AI usage cannot be saved.",
-      [
-        { name: "etsy_seo_projects.sku", promise: hasColumn(client, "etsy_seo_projects", "sku") },
-        { name: "etsy_seo_listings.validation_status", promise: hasColumn(client, "etsy_seo_listings", "validation_status") },
-        { name: "etsy_seo_categories.name", promise: hasColumn(client, "etsy_seo_categories", "name") },
-      ]),
+    // 2026-12-02 — the Etsy SEO Generator was removed from the app and its
+    // tables archived by db/2026-12-02f (moved to the archive_etsy_seo schema,
+    // not dropped). There is nothing left in `public` to probe, so this entry
+    // is manual on purpose: its tables being gone is now the EXPECTED state.
+    probe("db/2026-11-18-etsy-seo-generator.sql", "Etsy SEO generator (archived 2026-12-02f — module removed)",
+      "Archived, not pending: db/2026-12-02f moved these tables to the archive_etsy_seo schema when the module was removed. Restore them with the 2026-12-02f rollback file if the module ever comes back.",
+      [{ name: "etsy_seo_* tables (archived to archive_etsy_seo)", promise: manualProbe() }]),
 
     probe("db/2026-11-18b-purchase-accounts-phase1.sql", "Purchase accounts phase 1 (chart of accounts, financial years, vouchers, journal)",
       "There is no chart of accounts, financial year, expense voucher or journal entry table — expense vouchers cannot be posted to accounts.",
@@ -1549,6 +1544,14 @@ export async function probeMigrations(
         // The file only creates a function — nothing about it is visible through
         // PostgREST, so there is no honest automated probe (see manualProbe).
         { name: "sync_auto_tasks() (function, not API-visible)", promise: manualProbe() },
+      ]),
+    // 2026-12-02 — retiring the Etsy SEO Generator. A schema move, a function
+    // move and two capability deletes: none of it is visible through PostgREST
+    // (the whole point is that `public` no longer has these tables), so manual.
+    probe("db/2026-12-02f-archive-etsy-seo.sql", "Etsy SEO generator archived out of public (module removed)",
+      "The removed SEO tables are still sitting in `public`: PostgREST keeps exposing them and the dead etsy_seo_generator capability still shows in Roles & Permissions. Run 2026-12-02f to move them to archive_etsy_seo and clear the capability.",
+      [
+        { name: "archive_etsy_seo schema + capability cleanup (not API-visible)", promise: manualProbe() },
       ]),
   ]);
 }
