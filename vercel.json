@@ -8,6 +8,10 @@
     {
       "path": "/api/cron/poll-fedex-tracking",
       "schedule": "0 3 * * *"
+    },
+    {
+      "path": "/api/cron/activity-drain",
+      "schedule": "*/10 * * * *"
     }
   ]
 }

@@ -3,6 +3,7 @@ import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient } from "@/lib/supabase/server";
 import { getOrderStatusSummaries } from "@/lib/orders/order-status-summary";
 import { OrdersReportTable } from "./orders-report-table";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 // First real report built on the Universal Reports/Export/Send system
 // (item 6, 2026-08-06) — an Orders report with date/company/status filters,
@@ -50,7 +51,7 @@ export default async function ReportsPage({
   if (fromDate) query = query.gte("order_date", fromDate);
   if (toDate) query = query.lte("order_date", toDate);
 
-  const { data: orders } = await query;
+  const { data: orders, error: ordersError } = await query;
 
   const companyName = new Map((companies ?? []).map((c) => [c.id, c.name]));
   const categoryName = new Map((itemCategories ?? []).map((c) => [c.id, c.name]));
@@ -90,6 +91,7 @@ export default async function ReportsPage({
 
   return (
     <div>
+      <QueryErrorBanner error={ordersError} what="This report" />
       <div className="mb-6 flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">📈 Reports</h1>

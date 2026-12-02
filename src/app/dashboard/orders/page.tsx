@@ -6,7 +6,8 @@ import { matchMarketplaceFees } from "@/lib/orders/marketplace-fees";
 import { OrderListTable } from "./order-list-table";
 import { RecentInvoicesSection } from "./recent-invoices-section";
 import { AutoRefresh } from "@/components/auto-refresh";
-import { sanitizeSearchTerm } from "@/lib/orders/find-order";
+import { buildOrderFilterExpression, parseColumnFilters } from "@/lib/orders/order-column-filters";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 const STATUSES = ["Pending", "Confirmed", "In Production", "Dispatched", "Delivered", "Hold", "Cancelled", "Returned"];
 
@@ -63,7 +64,9 @@ export default async function OrdersPage({
   // navigates to ?q=… and must keep company/status/date/late intact.
   const preservedParams = new URLSearchParams();
   for (const [key, value] of Object.entries(sp)) {
-    if (key === "q" || value == null) continue;
+    // `q` and `f` (the in-table column filters) are rebuilt by the table's own
+    // debounced navigation, so they are never copied through as-is.
+    if (key === "q" || key === "f" || value == null) continue;
     for (const v of Array.isArray(value) ? value : [value]) preservedParams.set(key, v);
   }
   const preservedQuery = preservedParams.toString();
@@ -106,44 +109,36 @@ export default async function OrdersPage({
   // PostgREST `or=(…)` filter, where a comma/parenthesis/percent in the
   // input produces a malformed request — PostgREST answers with an error and
   // the page renders an empty list, indistinguishable from "no such order".
-  if (q) {
-    const safeQ = sanitizeSearchTerm(q);
-    if (safeQ) {
-      // 2026-11-02 — "kabhi kabhi order search karen par show nahi hota":
-      // the in-table search box also matches email / remark / VAT-EORI-IOSS /
-      // destination / city, but THIS query never searched any of them — so
-      // those searches only worked inside the newest 300 rows the page
-      // preloads and silently found nothing for an older order. The field
-      // list below is now the single list of everything a search covers, and
-      // the table's own local filter defers to it (see order-list-table.tsx's
-      // matchesGlobalSearch) instead of keeping a narrower copy of its own.
-      query = query.or(
-        [
-          `ref_no.ilike.%${safeQ}%`,
-          `buyer_name_address.ilike.%${safeQ}%`,
-          `contact_no.ilike.%${safeQ}%`,
-          `marketplace_order_no.ilike.%${safeQ}%`,
-          `sku_label.ilike.%${safeQ}%`,
-          `email_id.ilike.%${safeQ}%`,
-          `remark.ilike.%${safeQ}%`,
-          `vat_number.ilike.%${safeQ}%`,
-          `eori_number.ilike.%${safeQ}%`,
-          `ioss_number.ilike.%${safeQ}%`,
-          `destination_country.ilike.%${safeQ}%`,
-          `buyer_city.ilike.%${safeQ}%`,
-          `advance_tracking.ilike.%${safeQ}%`,
-          `final_tracking.ilike.%${safeQ}%`,
-        ].join(",")
-      );
-    }
-  }
+  // 2026-11-28 — "ye filter kaam nahi karte puri trh se": the in-table
+  // "Filter…" boxes (Store Name / PO No. / Order No. …) only ever narrowed the
+  // newest 300 rows this page loads, so an order older than that window matched
+  // nothing even though it exists. Those filters now travel in the URL
+  // (?f=<column>=<value>) and are applied to the database query itself — see
+  // src/lib/orders/order-column-filters.ts for which columns map to a real
+  // `orders` column. The table still filters the returned rows locally for
+  // instant feedback while the request lands.
+  const columnFilters = parseColumnFilters(sp.f);
+  const { expression: filterExpression, matchesNothing } = buildOrderFilterExpression(q, columnFilters, {
+    stores: stores ?? [],
+    itemCategories: itemCategories ?? [],
+    parties: parties ?? [],
+  });
+  if (filterExpression) query = query.or(filterExpression);
+  // A filter naming a store / item / vendor that does not exist must return no
+  // rows — PostgREST cannot express an empty `in.()`.
+  if (matchesNothing) query = query.eq("id", "00000000-0000-0000-0000-000000000000");
   if (lateOnly) {
     query = query
       .lt("dispatch_date", todayStr)
       .not("status", "in", "(Dispatched,Delivered,Cancelled,Returned)");
   }
 
-  const { data: orders } = await query;
+  // 2026-11-30 — "current year ke order nahi dikh raha": the query's error was
+  // never read, so a failed request (missing Supabase key, RLS/auth problem,
+  // a bad PostgREST filter) rendered an ordinary empty table — indistinguishable
+  // from "there are no orders". Surface it instead of silently showing zero
+  // rows.
+  const { data: orders, error: ordersError } = await query;
 
   // 2026-11-23 — "add a recent-invoices list on the Orders page so older
   // invoices can be opened directly": with the separate Invoices list gone,
@@ -230,7 +225,25 @@ export default async function OrdersPage({
         .order("created_at", { ascending: false })
     : Promise.resolve({ data: [] as { order_id: string | null; delivery_status: string | null; error_message: string | null; created_at: string | null }[] });
 
-  const [{ data: refunds }, marketplaceFees, statusByOrder, { data: whatsappIssueRows }] = await Promise.all([
+  // 2026-11-27 (audit 3.10) — the green "✓ WA sent" badge and row tint used to
+  // read orders.whatsapp_sent_at, which only the manual share button wrote — so
+  // the column and the delivery log could disagree. The log is now the source,
+  // and the badge keeps its ORIGINAL meaning: message_type 'order_update' is the
+  // internal packing/order-details share (the one the legacy column tracked),
+  // NOT the automatic status/reference-photo messages — those must not turn a
+  // row green. The legacy column stays as the fallback for sends that pre-date
+  // the log.
+  const whatsappSentRowsPromise = orderIds.length
+    ? supabase
+        .from("order_whatsapp_messages")
+        .select("order_id, sent_at, created_at")
+        .eq("message_type", "order_update")
+        .in("order_id", orderIds)
+        .in("delivery_status", ["sent", "partial", "delivered", "read"])
+        .order("created_at", { ascending: false })
+    : Promise.resolve({ data: [] as { order_id: string | null; sent_at: string | null; created_at: string | null }[] });
+
+  const [{ data: refunds }, marketplaceFees, statusByOrder, { data: whatsappIssueRows }, { data: whatsappSentRows }] = await Promise.all([
     orderIds.length
       ? supabase
           .from("order_refunds")
@@ -248,6 +261,7 @@ export default async function OrdersPage({
       }))
     ),
     whatsappIssueRowsPromise,
+    whatsappSentRowsPromise,
   ]);
 
   // Newest first, so the first row seen for an order is its latest attempt.
@@ -259,6 +273,20 @@ export default async function OrdersPage({
       error: m.error_message ?? "",
     };
   }
+  // Newest first, so the first row seen for an order is its latest send.
+  const whatsappSentAtByOrder: Record<string, string> = {};
+  for (const m of whatsappSentRows ?? []) {
+    if (!m.order_id || whatsappSentAtByOrder[m.order_id]) continue;
+    const at = m.sent_at ?? m.created_at;
+    if (at) whatsappSentAtByOrder[m.order_id] = at;
+  }
+  for (const order of orders ?? []) {
+    const loggedAt = whatsappSentAtByOrder[order.id];
+    if (loggedAt && (!order.whatsapp_sent_at || loggedAt > order.whatsapp_sent_at)) {
+      order.whatsapp_sent_at = loggedAt;
+    }
+  }
+
   const { etsyFeesByOrder, ebayFeesByOrder, amazonFeesByOrder } = marketplaceFees;
 
   // Pending item 2 (Hold/Cancel/Refund) — surface any refund(s) already
@@ -409,9 +437,12 @@ export default async function OrdersPage({
         </div>
       )}
 
+      <QueryErrorBanner error={ordersError} what="Orders" />
+
       <OrderListTable
         initialSearch={q}
         preservedQuery={preservedQuery}
+        initialFilters={Object.fromEntries(columnFilters.map((f) => [f.key, f.value]))}
         orders={orders ?? []}
         itemCategories={itemCategories ?? []}
         sizes={sizes ?? []}

@@ -30,6 +30,11 @@ export function BillStatementDocument({
   // as-entered figure underneath so it still ties back to the vendor's bill.
   // PCS lines carry sq_feet = 1 as a formula placeholder → no area to show.
   const SQ_UNIT_WORD: Record<string, string> = { FT: "ft", MTR: "mtr", INCH: "in", YARD: "yd", CM: "cm" };
+  // 2026-12-01b — "line items table me amount + GST = total equation un rows par
+  // match nahi karti jahan round-off saved hai": every line now prints its own
+  // round-off as part of that equation, so amount + GST + R.O. = total always.
+  const hasRoundOff = (l: BillStatementData["poLines"][number]) => Math.abs(l.roundOff) > 0.005;
+  const anyLineRoundOff = data.poLines.some(hasRoundOff);
 
   return (
     <PrintArea id="bill-statement-print" companyName={companyName} companyLogoUrl={company?.logo_url}>
@@ -92,6 +97,10 @@ export function BillStatementDocument({
                 <tr className="border-b border-slate-300 text-[10px] uppercase text-slate-500">
                   <th className="py-1 pr-2">PO / Order Ref</th>
                   <th className="py-1 pr-2">Description</th>
+                  {/* 2026-12-02 — "size bhi nahi aari isme": this tab had no
+                      Type / Size column, so the size the vendor sold was missing
+                      here even though the Sheet tab showed it. */}
+                  <th className="py-1 pr-2">Type / Size</th>
                   <th className="py-1 pr-2 text-right">
                     {data.poLines.some((l) => l.asBilled)
                       ? data.poLines.some((l) => !l.asBilled)
@@ -103,7 +112,7 @@ export function BillStatementDocument({
                   <th className="py-1 pr-2">Unit</th>
                   <th className="py-1 pr-2 text-right">Rate</th>
                   <th className="py-1 pr-2 text-right">GST%</th>
-                  <th className="py-1 pr-2 text-right">Amount</th>
+                  <th className="py-1 pr-2 text-right">Amount / GST / Total</th>
                   {lineActions && <th className="py-1 pr-2 text-right">Action</th>}
                 </tr>
               </thead>
@@ -112,6 +121,7 @@ export function BillStatementDocument({
                   <tr key={l.purchaseBillId ?? i} className="border-b border-slate-100">
                     <td className="py-1 pr-2">{l.refNo ?? "—"}</td>
                     <td className="py-1 pr-2">{l.description ?? "—"}</td>
+                    <td className="py-1 pr-2">{l.sizeLabel ?? "—"}</td>
                     <td className="py-1 pr-2 text-right">
                       {(() => {
                         // 2026-10-24b — a linear length billed in MTR/CM is
@@ -141,7 +151,14 @@ export function BillStatementDocument({
                     </td>
                     <td className="py-1 pr-2 text-right">
                       {inr(l.amount)}
-                      {l.gstRatePct != null && <div className="text-[9px] text-slate-400">+ GST {inr(l.gstAmount)} = {inr(l.amountWithGst)}</div>}
+                      {(l.gstRatePct != null || hasRoundOff(l)) && (
+                        <div className="whitespace-nowrap text-[9px] text-slate-400">
+                          {l.gstRatePct != null ? `+ GST ${inr(l.gstAmount)}` : "incl. round off"}
+                          {hasRoundOff(l) &&
+                            ` ${l.roundOff > 0 ? "+" : "−"} R.O. ${inr(Math.abs(l.roundOff))}`}
+                          {` = ${inr(l.amountWithGst)}`}
+                        </div>
+                      )}
                     </td>
                     {lineActions && <td className="py-1 pr-2">{lineActions(l)}</td>}
                   </tr>
@@ -150,7 +167,7 @@ export function BillStatementDocument({
               {data.poLines.length > 1 && (
                 <tfoot>
                   <tr className="border-t border-slate-800 font-semibold">
-                    <td className="py-1 pr-2" colSpan={7}>Total (all entries, incl. GST)</td>
+                    <td className="py-1 pr-2" colSpan={8}>Total (all entries, incl. GST)</td>
                     <td className="py-1 pr-2 text-right">{inr(data.poSubtotal)}</td>
                     {lineActions && <td />}
                   </tr>
@@ -194,14 +211,28 @@ export function BillStatementDocument({
                 <td className="py-0.5">Bill Amount</td>
                 <td className="py-0.5 text-right">{inr(bill.total_amt)}</td>
               </tr>
-              {/* 2026-10-29e — round-off entered at Bill Pass (or a reviewed
-                  payable edited before sending) sits between the line items and
-                  what Finance was actually posted with. Without this row the
-                  summary total and the item table above simply disagreed with
-                  no way to see why. */}
+              {/* 2026-12-01 — "jaha jaha bills me round figure ka option hai vo
+                  ek saman rakho, do alag formula kaam kar rahe hai": the
+                  round-off is read from what was ENTERED (the item rows' stored
+                  round_off_amt, the same figure the entry form saved and the
+                  Documents list shows), never re-derived as "posted amount −
+                  line items" — which is what put an impossible −19,935.52 on
+                  invoice 343 against a real −3.73. The first row is a memo only
+                  (it is already inside the line items total above). */}
+              {data.poLines.length > 0 && Math.abs(data.roundOffTotal) > 0.005 && (
+                <tr>
+                  <td className="py-0.5">Round off entered (included in line items)</td>
+                  <td className="py-0.5 text-right">
+                    {data.roundOffTotal > 0 ? "+" : "−"} {inr(Math.abs(data.roundOffTotal))}
+                  </td>
+                </tr>
+              )}
+              {/* A genuinely different posted amount (someone edited the Amount
+                  at Bill Pass) is its OWN row, clearly labelled — never mixed
+                  into the round-off. */}
               {data.poLines.length > 0 && Math.abs(bill.total_amt - data.poSubtotal) > 0.005 && (
                 <tr>
-                  <td className="py-0.5">Round-off / reviewed adjustment vs line items</td>
+                  <td className="py-0.5">Reviewed adjustment at Bill Pass (posted vs line items)</td>
                   <td className="py-0.5 text-right">
                     {bill.total_amt - data.poSubtotal >= 0 ? "+" : "−"} {inr(Math.abs(bill.total_amt - data.poSubtotal))}
                   </td>
@@ -357,8 +388,13 @@ export function BillStatementDocument({
                     {inr(data.adjustments.reduce((s, a) => s + a.amount, 0))}
                   </td>
                 </tr>
-              </tfoot>
+                              </tfoot>
             </table>
+            {anyLineRoundOff && (
+              <div className="mt-1 text-[9px] text-slate-500">
+                R.O. = round off entered on that line — already included in the line total, not added again.
+              </div>
+            )}
           </div>
         )}
 

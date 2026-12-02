@@ -1,8 +1,9 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
-import { getLookups, listChallans } from "@/lib/inventory/queries";
+import { getLookups, inventoryQueryError, listChallans } from "@/lib/inventory/queries";
 import { challanCancelAction, challanCreateAction, challanDispatchAction, challanIssueAction } from "../actions";
 import { EmptyRow, InventoryTabs, MessageBanner, PageHeading, cardClass, inputClass, labelClass, th } from "../ui";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 // Challan & Dispatch. The whole point of this screen is the Issue button:
 // DRAFT does not touch stock, ISSUED deducts READY and writes the ledger in
@@ -17,6 +18,7 @@ export default async function ChallansPage({
   const db = createServiceRoleClientUnchecked();
   const lookups = await getLookups(db, employee.currentCompanyId);
   const challans = await listChallans(db, employee.currentCompanyId, lookups);
+  const queryError = inventoryQueryError(lookups);
   const canDispatch = employee.capabilities.includes("inventory_dispatch");
   const variants = lookups.variants.filter((v) => v.active);
   const today = new Date().toISOString().slice(0, 10);
@@ -28,6 +30,7 @@ export default async function ChallansPage({
         subtitle="Stock leaves only when a challan is ISSUED — printing or viewing a challan never deducts again."
       />
       <MessageBanner ok={typeof sp.ok === "string" ? sp.ok : undefined} error={typeof sp.error === "string" ? sp.error : undefined} />
+      <QueryErrorBanner error={queryError} what="Challans" />
       <InventoryTabs active="/dashboard/inventory/challans" />
 
       {canDispatch && (

@@ -38,6 +38,11 @@ export async function createClient() {
 // this is the direct equivalent of the old system's requireCapability_()
 // re-check on every privileged Code.gs call, and must not be skipped.
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
+// 2026-12-02 — every service-role write is observed exactly once here, which
+// is the single capture point for the employee activity system (Phase 2).
+// See src/lib/activity/observe.ts for the safety contract: the observer only
+// watches successful writes to tracked tables and can never fail a write.
+import { observeServiceClient } from "@/lib/activity/observe";
 
 // 2026-11-14 — same service-role client, but WITHOUT the generated Database
 // generic. Only the Inventory module uses this: its tables/views/functions
@@ -47,17 +52,21 @@ import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 // Same trust boundary as createServiceRoleClient: never call it before
 // requireCapability()/getAuthedEmployee() has verified the caller.
 export function createServiceRoleClientUnchecked() {
-  return createSupabaseClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    { auth: { autoRefreshToken: false, persistSession: false } }
+  return observeServiceClient(
+    createSupabaseClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!,
+      { auth: { autoRefreshToken: false, persistSession: false } }
+    )
   );
 }
 
 export function createServiceRoleClient() {
-  return createSupabaseClient<Database>(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    { auth: { autoRefreshToken: false, persistSession: false } }
+  return observeServiceClient(
+    createSupabaseClient<Database>(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!,
+      { auth: { autoRefreshToken: false, persistSession: false } }
+    )
   );
 }

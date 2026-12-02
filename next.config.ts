@@ -5,7 +5,10 @@ const nextConfig: NextConfig = {
   // *.e2b.app origin, which Next otherwise blocks from loading dev assets
   // ("Blocked cross-origin request to Next.js dev resource") — the page then
   // renders unstyled/broken. Production hosts are unaffected by this list.
-  allowedDevOrigins: ["*.e2b.app"],
+  // 2026-11-30 — the local Desktop preview opens http://127.0.0.1:<port>,
+  // which was blocked the same way: the page rendered but never hydrated, so
+  // the search box and buttons silently did nothing.
+  allowedDevOrigins: ["*.e2b.app", "127.0.0.1"],
   // pdfjs-dist (courier-bill PDF parsing, src/lib/courier-bills/pdf-layout.ts)
   // must NOT be webpack-bundled — its legacy Node build does its own runtime
   // conditional requires that break under bundling. Left external, Node
@@ -45,9 +48,11 @@ const nextConfig: NextConfig = {
   // ?embed=1 handler — so SAMEORIGIN, not DENY), referrer trimmed on
   // cross-origin hops (tokens can appear in URLs on the vendor agreement
   // page), and browser features the OMS never uses switched off.
-  // A full Content-Security-Policy is deliberately NOT set here: Next's App
-  // Router injects inline bootstrap scripts, so a policy needs per-request
-  // nonces and would break the app if shipped blind. Tracked in SECURITY.md.
+  // A full Content-Security-Policy is deliberately NOT set here: it needs a
+  // per-request nonce, so it lives in src/proxy.ts (2026-11-27, audit 3.11) and
+  // ships as Content-Security-Policy-Report-Only first — violations go to
+  // /api/csp-report, and the same policy is switched to enforcing only once
+  // those reports are clean. See SECURITY.md.
   async headers() {
     return [
       {

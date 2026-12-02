@@ -12,6 +12,7 @@
 // full-detail-only view (per the owner's own pick when asked).
 import { Fragment, useState } from "react";
 import { formatDuration } from "@/lib/attendance/timer";
+import { shortReportText } from "@/lib/reports/short-text";
 import { Pill, PRIORITY_TONE, tableWrapClass, tableClass, theadRowClass, thClass, tbodyRowClass, tdClass, emptyRowClass } from "./dashboard-ui";
 
 export type PendingWorkRow = {
@@ -92,7 +93,11 @@ export function PendingWorkPanel({ groups }: { groups: PendingWorkGroup[] }) {
                                 <span className="text-slate-400">Est {formatDuration(r.estimatedTimeMinutes * 60)}</span>
                               ) : null}
                             </div>
-                            {r.description && <p className="mt-0.5 text-slate-600">{r.description}</p>}
+                            {r.description && (
+                              <p className="mt-0.5 text-slate-600" title={r.description}>
+                                {shortReportText(r.description)}
+                              </p>
+                            )}
                           </div>
                         ))}
                       </div>

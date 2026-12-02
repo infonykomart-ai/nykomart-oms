@@ -23,6 +23,9 @@ import { CompanionLiveProvider } from "@/components/companion/companion-live-pro
 // under the header. See module-tabs.tsx for the design; zero changes to
 // any individual page (tabs auto-open from the URL).
 import { ModuleTabsProvider, ModuleTabBar } from "@/components/module-tabs";
+// 2026-12-02 — page-view beacon for the employee activity system. Mounted
+// once here so no individual page needs any tracking code.
+import { PageViewTracker } from "@/components/activity/page-view-tracker";
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
   let employee;
@@ -417,6 +420,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
               </ModuleTabsProvider>
             </ThemedShell>
           </ThemeProvider>
+          {!embed && <PageViewTracker />}
           {!embed && <MessageToastProvider meId={employee.id} employeesById={employeesById} />}
           {!embed && (
             <MessengerPopup

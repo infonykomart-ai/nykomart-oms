@@ -16,11 +16,16 @@ import { tolerateMissingColumns } from "@/lib/db/missing-column";
 import { notifyCompanion } from "@/lib/companion/notify";
 import { validateDateFields } from "@/lib/fy-date";
 import { logAudit } from "@/lib/audit/log-audit";
+// 2026-11-26 — audit 3.8: a stock action that fails after the order save used
+// to leave no trace at all. These paths now write a system entry.
+import { logEntryError } from "@/lib/error-log/log-entry-error";
+import { setOrderStatus } from "@/lib/orders/set-order-status";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { randomUUID } from "node:crypto";
-import { sendOrderReferencePhotos } from "@/lib/whatsapp/reference-photos-send";
-import { notifyOrderStatusChange } from "@/lib/whatsapp/order-status-notify";
+import { resolveOrderWhatsappGroupId, sendOrderReferencePhotos } from "@/lib/whatsapp/reference-photos-send";
+import { deliverQueuedMessage, notifyOrderStatusChange } from "@/lib/whatsapp/order-status-notify";
+import { groupRecipient } from "@/lib/whatsapp/order-status";
 
 function str(formData: FormData, key: string): string {
   return String(formData.get(key) ?? "").trim();
@@ -265,9 +270,20 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
         });
       }
       revalidatePath("/dashboard/inventory");
-    } catch {
+    } catch (error) {
       // Inventory not configured yet, or a transient failure — the order edit
-      // itself stays saved. The requirements list is the visible record.
+      // itself stays saved. Still, the reservation is now out of step with the
+      // status, so record it instead of swallowing it (audit 3.8).
+      await logEntryError(supabase, {
+        companyId: existing.company_id,
+        source: "system",
+        reason: `Inventory could not follow the status change to ${nextStatus}: ${error instanceof Error ? error.message : String(error)}`,
+        referenceType: "order",
+        referenceId: orderId,
+        referenceLabel: existing.ref_no,
+        raisedByEmployeeId: employee.id,
+        raisedByName: employee.name,
+      });
     }
   }
 
@@ -325,10 +341,21 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
           photo_type: strOrNull(formData, "photo_type"),
         },
       });
-    } catch {
+    } catch (error) {
       // Best effort — the order edit is already saved, and a WhatsApp
       // failure must never surface as a failed edit. The log row (when the
-      // migration is applied) is where a failure is visible and retryable.
+      // migration is applied) is where a failure is visible and retryable;
+      // this entry covers a crash before that row was written.
+      await logEntryError(supabase, {
+        companyId: existing.company_id,
+        source: "system",
+        reason: `Reference-photo WhatsApp message failed after the order save: ${error instanceof Error ? error.message : String(error)}`,
+        referenceType: "order",
+        referenceId: orderId,
+        referenceLabel: existing.ref_no,
+        raisedByEmployeeId: employee.id,
+        raisedByName: employee.name,
+      });
     }
   });
 
@@ -422,20 +449,15 @@ export async function holdOrder(orderId: string): Promise<SimpleResult> {
     return { error: "This order already has an invoice — Hold no longer applies once dispatched/invoiced.", success: false };
   }
 
-  const { error } = await supabase.from("orders").update({ status: "Hold" }).eq("id", orderId);
-  if (error) return { error: error.message, success: false };
-
-  // 2026-11-25 — the Hold WhatsApp message ("Hold this order PO-…"). Every
-  // status write goes through the same helper, so the rules cannot drift
-  // between the Hold button, Cancel and the edit form.
-  after(async () => {
-    await notifyOrderStatusChange(supabase, {
-      orderId,
-      fromStatus: order.status,
-      toStatus: "Hold",
-      actorEmployeeId: employee.id,
-    });
+  // 2026-11-27 — status + WhatsApp message in one place (setOrderStatus):
+  // the helper reads the previous status itself, so the message can only ever
+  // describe a real transition.
+  const statusResult = await setOrderStatus(supabase, {
+    orderId,
+    toStatus: "Hold",
+    actorEmployeeId: employee.id,
   });
+  if (statusResult.error) return { error: statusResult.error, success: false };
 
   // Phase 4 — a held order no longer needs its stock promised.
   try {
@@ -444,8 +466,18 @@ export async function holdOrder(orderId: string): Promise<SimpleResult> {
       actorId: employee.id,
       reason: "Order put on hold",
     });
-  } catch {
-    // Inventory not configured — nothing to release.
+  } catch (error) {
+    // The status change is saved; only the stock release failed. Record it so
+    // the reservation drift has a visible owner (audit 3.8).
+    await logEntryError(supabase, {
+      companyId: order.company_id,
+      source: "system",
+      reason: `Stock release failed after the order status changed: ${error instanceof Error ? error.message : String(error)}`,
+      referenceType: "order",
+      referenceId: orderId,
+      raisedByEmployeeId: employee.id,
+      raisedByName: employee.name,
+    });
   }
 
   revalidatePath("/dashboard/orders");
@@ -455,6 +487,93 @@ export async function holdOrder(orderId: string): Promise<SimpleResult> {
   return { error: null, success: true };
 }
 
+/**
+ * 2026-11-26 — retry an automatic status message straight from the Orders page.
+ *
+ * `retryWhatsAppMessageAction` (admin settings) needs employee_admin, but the
+ * people who actually change an order's status — and who notice the amber
+ * "did not reach the order group" row — hold order_entry. This is the same
+ * delivery function behind its own capability check and its own order scope,
+ * so a skipped message can be re-sent by whoever can already see the order.
+ *
+ * The recipient is re-resolved from the company NOW rather than replayed from
+ * the row: the usual reason a message was skipped is that no order group was
+ * configured yet, and copying the (empty) old recipient would keep failing.
+ * The stored recipient is only used when the company still has no group and
+ * the row was written for a phone — never to invent a customer number.
+ */
+export async function retryOrderStatusMessageAction(orderId: string): Promise<SimpleResult> {
+  const employee = await requireCapability("order_entry");
+  const supabase = createServiceRoleClient();
+
+  const { data: order } = await supabase
+    .from("orders")
+    .select("id, company_id, ref_no")
+    .eq("id", orderId)
+    .maybeSingle();
+  if (!order || !employee.companyIds.includes(order.company_id)) {
+    return { error: "This order was not found, or you don't have access to this company.", success: false };
+  }
+
+  // The banner is rendered from a page load and can be stale: the message may
+  // have gone out seconds later (cron sweep, another employee). So read the
+  // LATEST status message for this order whatever its state — filtering for
+  // "undelivered" here would silently pick an older failed attempt and send
+  // that one again. `deliverQueuedMessage` then re-claims the row atomically,
+  // so two clicks cannot both send it.
+  const { data: message } = await supabase
+    .from("order_whatsapp_messages")
+    .select("id, customer_phone, message_text, retry_count, delivery_status")
+    .eq("order_id", orderId)
+    .eq("message_type", "order_status")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (!message) {
+    return { error: "There is no status message on this order to retry.", success: false };
+  }
+  if (["sent", "delivered", "read", "processing"].includes(message.delivery_status ?? "")) {
+    return {
+      error: "This order's status message has already gone out — it was not sent again.",
+      success: false,
+    };
+  }
+  if (!message.message_text) {
+    return { error: "That message has no text on record — change the status again instead.", success: false };
+  }
+
+  const groupId = await resolveOrderWhatsappGroupId(supabase, order.company_id);
+  const recipient = groupId ? groupRecipient(groupId) : message.customer_phone;
+  if (!recipient) {
+    return {
+      error: "No WhatsApp order group is set for this company — set companies.whapi_group_id or WHAPI_GROUP_ID first.",
+      success: false,
+    };
+  }
+
+  const result = await deliverQueuedMessage(supabase, {
+    id: message.id,
+    recipient,
+    messageText: message.message_text,
+    retryCount: Number(message.retry_count ?? 0),
+  });
+
+  await logAudit(supabase, {
+    companyId: order.company_id,
+    employeeId: employee.id,
+    employeeName: employee.name,
+    action: "whatsapp.status_retry",
+    entityType: "order",
+    entityId: order.id,
+    entityLabel: order.ref_no,
+    changes: { message_id: message.id, result: result.status, error: result.error },
+  });
+
+  revalidatePath("/dashboard/orders");
+  if (result.status === "sent") return { error: null, success: true };
+  return { error: result.error ?? "The message could not be sent.", success: false };
+}
+
 /** Sets an order to Cancelled — the Refund step (if any) happens separately via saveOrderRefund below. */
 export async function cancelOrder(orderId: string): Promise<SimpleResult> {
   const employee = await requireCapability("order_entry");
@@ -462,25 +581,20 @@ export async function cancelOrder(orderId: string): Promise<SimpleResult> {
 
   const { data: order } = await supabase
     .from("orders")
-    .select("id, company_id, status")
+    .select("id, company_id")
     .eq("id", orderId)
     .single();
   if (!order || !employee.companyIds.includes(order.company_id)) {
     return { error: "This order was not found, or you don't have access to this company.", success: false };
   }
 
-  const { error } = await supabase.from("orders").update({ status: "Cancelled" }).eq("id", orderId);
-  if (error) return { error: error.message, success: false };
-
-  // 2026-11-25 — the Cancel WhatsApp message ("Cancel This Order PO-…").
-  after(async () => {
-    await notifyOrderStatusChange(supabase, {
-      orderId,
-      fromStatus: order.status,
-      toStatus: "Cancelled",
-      actorEmployeeId: employee.id,
-    });
+  // 2026-11-27 — same writer as Hold: status first, WhatsApp after.
+  const statusResult = await setOrderStatus(supabase, {
+    orderId,
+    toStatus: "Cancelled",
+    actorEmployeeId: employee.id,
   });
+  if (statusResult.error) return { error: statusResult.error, success: false };
 
   // Phase 4 — release the cancelled order's reservation and open requirements.
   try {
@@ -489,8 +603,18 @@ export async function cancelOrder(orderId: string): Promise<SimpleResult> {
       actorId: employee.id,
       reason: "Order cancelled",
     });
-  } catch {
-    // Inventory not configured — nothing to release.
+  } catch (error) {
+    // The status change is saved; only the stock release failed. Record it so
+    // the reservation drift has a visible owner (audit 3.8).
+    await logEntryError(supabase, {
+      companyId: order.company_id,
+      source: "system",
+      reason: `Stock release failed after the order status changed: ${error instanceof Error ? error.message : String(error)}`,
+      referenceType: "order",
+      referenceId: orderId,
+      raisedByEmployeeId: employee.id,
+      raisedByName: employee.name,
+    });
   }
 
   revalidatePath("/dashboard/orders");
@@ -523,8 +647,14 @@ export async function returnOrder(orderId: string): Promise<SimpleResult> {
     return { error: "This order was not found, or you don't have access to this company.", success: false };
   }
 
-  const { error } = await supabase.from("orders").update({ status: "Returned" }).eq("id", orderId);
-  if (error) return { error: error.message, success: false };
+  // 2026-11-27 — one status writer. 'Returned' is not a WhatsApp trigger, so
+  // the helper writes the row and sends nothing.
+  const statusResult = await setOrderStatus(supabase, {
+    orderId,
+    toStatus: "Returned",
+    actorEmployeeId: employee.id,
+  });
+  if (statusResult.error) return { error: statusResult.error, success: false };
 
   // Phase 4 — a returned order's promised stock is free again.
   try {
@@ -533,8 +663,18 @@ export async function returnOrder(orderId: string): Promise<SimpleResult> {
       actorId: employee.id,
       reason: "Order returned",
     });
-  } catch {
-    // Inventory not configured — nothing to release.
+  } catch (error) {
+    // The status change is saved; only the stock release failed. Record it so
+    // the reservation drift has a visible owner (audit 3.8).
+    await logEntryError(supabase, {
+      companyId: order.company_id,
+      source: "system",
+      reason: `Stock release failed after the order status changed: ${error instanceof Error ? error.message : String(error)}`,
+      referenceType: "order",
+      referenceId: orderId,
+      raisedByEmployeeId: employee.id,
+      raisedByName: employee.name,
+    });
   }
 
   revalidatePath("/dashboard/orders");

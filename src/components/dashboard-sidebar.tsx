@@ -19,14 +19,16 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { capabilityTilesFor } from "@/lib/capability-info";
+import { launcherTilesFor } from "@/lib/capability-info";
 
 const HIDDEN_STORAGE_KEY = "oms_sidebar_hidden";
 export const SIDEBAR_OPEN_EVENT = "oms:sidebar-open";
 
 export function DashboardSidebar({ capabilities }: { capabilities: string[] }) {
   const pathname = usePathname();
-  const items = capabilityTilesFor(capabilities);
+  // 2026-12-02 — grouped launcher: one "Admin Tools" entry instead of the five
+  // admin screens as separate sidebar rows (same collapse as the home grid).
+  const items = launcherTilesFor(capabilities);
 
   const [hidden, setHidden] = useState(false);
   const [mounted, setMounted] = useState(false);

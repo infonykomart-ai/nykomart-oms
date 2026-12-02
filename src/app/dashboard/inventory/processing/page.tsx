@@ -1,6 +1,6 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
-import { getLookups, listManufacturingJobs, listProcessingJobs } from "@/lib/inventory/queries";
+import { getLookups, inventoryQueryError, listManufacturingJobs, listProcessingJobs } from "@/lib/inventory/queries";
 import {
   manufacturingCompleteAction,
   manufacturingStartAction,
@@ -8,6 +8,7 @@ import {
   processingSendAction,
 } from "../actions";
 import { EmptyRow, InventoryTabs, MessageBanner, PageHeading, cardClass, inputClass, labelClass, td, th } from "../ui";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 export default async function ProcessingPage({
   searchParams,
@@ -22,6 +23,7 @@ export default async function ProcessingPage({
     listProcessingJobs(db, employee.currentCompanyId, lookups),
     listManufacturingJobs(db, employee.currentCompanyId, lookups),
   ]);
+  const queryError = inventoryQueryError(lookups);
   const canManage = employee.capabilities.includes("inventory_manage");
   const activeVariants = lookups.variants.filter((v) => v.active);
   const warehouses = lookups.warehouses;
@@ -34,6 +36,7 @@ export default async function ProcessingPage({
         subtitle="Each send/complete moves stock between stages in one database transaction — never in two places at once."
       />
       <MessageBanner ok={typeof sp.ok === "string" ? sp.ok : undefined} error={typeof sp.error === "string" ? sp.error : undefined} />
+      <QueryErrorBanner error={queryError} what="Processing jobs" />
       <InventoryTabs active="/dashboard/inventory/processing" />
 
       {canManage && (

@@ -14,11 +14,29 @@ import { dutyPayableByForShipmentTerm } from "@/lib/invoices/duty-payable";
 import { computeCurrencyConversion } from "@/lib/orders/currency";
 import { composeBuyerNameAndAddress } from "@/lib/compose-buyer-address";
 import type { Json } from "@/types/database";
+import { logEntryError } from "@/lib/error-log/log-entry-error";
+import { setOrderStatus } from "@/lib/orders/set-order-status";
 import { revalidatePath } from "next/cache";
 
 export type InvoiceFormState = {
   error: string | null;
-  success: { invoiceId: string; invoiceNo: string } | null;
+  success: {
+    invoiceId: string;
+    invoiceNo: string;
+    // 2026-11-27 (audit 3.4, remainder) — "3 of 12 orders could not be marked
+    // Dispatched": the invoice itself was created successfully, so this is a
+    // warning on the SUCCESS state, not an error.
+    warning?: string;
+  } | null;
+};
+
+/** generateInvoiceCore's result; `failedDispatchOrderIds` exists only on the
+ * success path where some of the invoice's orders could not be moved to
+ * Dispatched. Facts only — each caller words it for its own screen. */
+type GenerateInvoiceCoreResult = {
+  error: string | null;
+  invoice: { id: string; invoice_no: string } | null;
+  failedDispatchOrderIds?: string[];
 };
 
 function str(formData: FormData, key: string): string {
@@ -205,7 +223,7 @@ export async function generateInvoiceCore(
   employee: AuthedEmployee,
   supabase: ServiceClient,
   params: GenerateInvoiceParams
-): Promise<{ error: string | null; invoice: { id: string; invoice_no: string } | null }> {
+): Promise<GenerateInvoiceCoreResult> {
   const {
     orderIds,
     shipmentTerm,
@@ -536,21 +554,51 @@ export async function generateInvoiceCore(
     .in("id", orderIds)
     .not("status", "in", "(Dispatched,Delivered)");
 
+  let failedDispatchOrderIds: string[] | undefined;
   if (notYetDispatched && notYetDispatched.length > 0) {
-    await Promise.all(
-      notYetDispatched.map((o) =>
-        supabase
-          .from("orders")
-          .update({ status: "Dispatched", dispatch_date: o.dispatch_date ?? invoiceDate })
-          .eq("id", o.id)
-      )
+    // 2026-11-26 — audit 3.8: these updates were fire-and-forget inside
+    // Promise.all, so an order that failed to move to Dispatched left the
+    // invoice created with no record of why the order still showed its old
+    // status. 2026-11-27 — they now go through setOrderStatus(), the same
+    // writer every other status change uses, and every failure is logged.
+    const dispatchResults = await Promise.all(
+      notYetDispatched.map(async (o) => ({
+        orderId: o.id,
+        result: await setOrderStatus(supabase, {
+          orderId: o.id,
+          toStatus: "Dispatched",
+          patch: { dispatch_date: o.dispatch_date ?? invoiceDate },
+          actorEmployeeId: employee.id,
+        }),
+      }))
     );
+    const failedDispatches = dispatchResults.filter(({ result }) => result.error);
+    for (const { orderId, result } of failedDispatches) {
+      await logEntryError(supabase, {
+        companyId: employee.currentCompanyId,
+        source: "system",
+        reason: `Invoice ${invoice.invoice_no} was created but this order could not be marked Dispatched: ${result.error}`,
+        referenceType: "order",
+        referenceId: orderId,
+        referenceLabel: invoice.invoice_no,
+        raisedByEmployeeId: employee.id,
+        raisedByName: employee.name,
+      });
+    }
+
+    // 2026-11-27 (audit 3.4) — the invoice and its order links are already
+    // saved, so this is not an `error`. Return WHICH orders failed and let the
+    // caller word it: the single form shows "N of M", the CSV upload shows it
+    // on the failed order's own row.
+    if (failedDispatches.length > 0) {
+      failedDispatchOrderIds = failedDispatches.map(({ orderId }) => orderId);
+    }
   }
 
   revalidatePath("/dashboard/invoices");
   revalidatePath("/dashboard/orders");
   revalidatePath("/dashboard/orders/new");
-  return { error: null, invoice: { id: invoice.id, invoice_no: invoice.invoice_no } };
+  return { error: null, invoice: { id: invoice.id, invoice_no: invoice.invoice_no }, failedDispatchOrderIds };
 }
 
 /**
@@ -562,8 +610,9 @@ export async function generateInvoice(_prev: InvoiceFormState, formData: FormDat
   const employee = await requireCapability("invoicing");
   const supabase = createServiceRoleClient();
 
+  const orderIds = formData.getAll("order_ids").map(String).filter(Boolean);
   const result = await generateInvoiceCore(employee, supabase, {
-    orderIds: formData.getAll("order_ids").map(String).filter(Boolean),
+    orderIds,
     shipmentTerm: str(formData, "shipment_term"),
     csbType: str(formData, "csb_type"),
     courierCompany: str(formData, "courier_company"),
@@ -608,7 +657,18 @@ export async function generateInvoice(_prev: InvoiceFormState, formData: FormDat
   });
 
   if (result.error || !result.invoice) return { error: result.error, success: null };
-  return { error: null, success: { invoiceId: result.invoice.id, invoiceNo: result.invoice.invoice_no } };
+  const failed = result.failedDispatchOrderIds?.length ?? 0;
+  return {
+    error: null,
+    success: {
+      invoiceId: result.invoice.id,
+      invoiceNo: result.invoice.invoice_no,
+      warning: failed
+        ? `${failed} of ${orderIds.length} order${orderIds.length === 1 ? "" : "s"} could not be marked Dispatched — ` +
+          `set the status from the Orders page (the reason is in the error log).`
+        : undefined,
+    },
+  };
 }
 
 // ============================================================================
@@ -637,7 +697,16 @@ function cellStr(row: Record<string, unknown>, byHeader: Map<string, string>, la
 
 const MAX_BULK_INVOICE_ROWS = 500;
 
-export type BulkInvoiceResult = { row: number; refNo: string; invoiceNo: string | null; error: string | null };
+export type BulkInvoiceResult = {
+  row: number;
+  refNo: string;
+  invoiceNo: string | null;
+  error: string | null;
+  /** 2026-11-27 — set only when this order's invoice was created but the order
+   * itself could not be marked Dispatched (shown on this row, so the CSV row
+   * and the PO/RF/RG number point at the exact order that needs fixing). */
+  warning?: string;
+};
 export type BulkInvoiceState = { error: string | null; results: BulkInvoiceResult[] | null };
 
 export async function bulkGenerateInvoices(_prev: BulkInvoiceState, formData: FormData): Promise<BulkInvoiceState> {
@@ -817,12 +886,19 @@ export async function bulkGenerateInvoices(_prev: BulkInvoiceState, formData: Fo
       ...first.fields,
       orderIds: groupRows.map((r) => r.orderId),
     });
+    const failedOrderIds = result.failedDispatchOrderIds ?? [];
     for (const r of groupRows) {
       results.push({
         row: r.rowNum,
         refNo: r.refNo,
         invoiceNo: result.invoice?.invoice_no ?? null,
         error: result.error,
+        // The row already shows the invoice number in green; the warning only
+        // has to say that THIS order needs its status fixed. A failed batch
+        // returns no ids, so this can never appear next to an error.
+        warning: failedOrderIds.includes(r.orderId)
+          ? "This order could not be marked Dispatched — set its status from the Orders page (the reason is in the error log)."
+          : undefined,
       });
     }
   }
@@ -1193,7 +1269,7 @@ export async function attachPendingPoOrders(invoiceId: string): Promise<AttachPe
 
   const { data: invoice } = await supabase
     .from("sales_invoices")
-    .select("id, company_id, store_id, csb_type, invoice_date, invoice_currency")
+    .select("id, company_id, store_id, csb_type, invoice_date, invoice_currency, invoice_no")
     .eq("id", invoiceId)
     .single();
   if (!invoice || !employee.companyIds.includes(invoice.company_id)) {
@@ -1257,14 +1333,32 @@ export async function attachPendingPoOrders(invoiceId: string): Promise<AttachPe
   // Same dispatch rule as generateInvoiceCore: Dispatched, Delivered untouched.
   const notYetDispatched = rows.filter((o) => o.status !== "Dispatched" && o.status !== "Delivered");
   if (notYetDispatched.length > 0) {
-    await Promise.all(
-      notYetDispatched.map((o) =>
-        supabase
-          .from("orders")
-          .update({ status: "Dispatched", dispatch_date: o.dispatch_date ?? invoice.invoice_date })
-          .eq("id", o.id)
-      )
+    // 2026-11-27 — same setOrderStatus() writer as generation, so a failure
+    // is visible on the error log instead of vanishing inside Promise.all.
+    const dispatchResults = await Promise.all(
+      notYetDispatched.map(async (o) => ({
+        orderId: o.id,
+        result: await setOrderStatus(supabase, {
+          orderId: o.id,
+          toStatus: "Dispatched",
+          patch: { dispatch_date: o.dispatch_date ?? invoice.invoice_date },
+          actorEmployeeId: employee.id,
+        }),
+      }))
     );
+    for (const { orderId, result } of dispatchResults) {
+      if (!result.error) continue;
+      await logEntryError(supabase, {
+        companyId: invoice.company_id,
+        source: "system",
+        reason: `Pending items were added to invoice ${invoice.invoice_no} but this order could not be marked Dispatched: ${result.error}`,
+        referenceType: "order",
+        referenceId: orderId,
+        referenceLabel: invoice.invoice_no,
+        raisedByEmployeeId: employee.id,
+        raisedByName: employee.name,
+      });
+    }
   }
 
   const result =

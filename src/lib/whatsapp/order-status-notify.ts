@@ -15,6 +15,13 @@
 //     of disappearing.
 
 import type { createServiceRoleClient } from "@/lib/supabase/server";
+import type { Database } from "@/types/database";
+
+// 2026-11-26 — audit 3.9: these writes were cast to `never`, which switches off
+// type checking for every column in them. The generated types already carry
+// the full delivery_status union, so the real Insert/Update shapes are used.
+type MessageInsert = Database["public"]["Tables"]["order_whatsapp_messages"]["Insert"];
+type MessageUpdate = Database["public"]["Tables"]["order_whatsapp_messages"]["Update"];
 import {
   MAX_STATUS_RETRIES,
   buildStatusMessage,
@@ -151,7 +158,7 @@ export async function notifyOrderStatusChange(
         attachment_photo_ids: [],
         whatsapp_message_ids: [],
         next_attempt_at: recipient ? new Date().toISOString() : null,
-      } as never)
+      } satisfies MessageInsert)
       .select("id")
       .single();
 
@@ -192,6 +199,41 @@ export async function deliverQueuedMessage(
   const sender = getStatusSender();
   const now = new Date().toISOString();
 
+  // 2026-11-26 — claim the row BEFORE sending. Every caller (this file, the
+  // cron sweep, the admin retry, the Orders-page retry) funnels through here,
+  // and none of them could see another attempt in flight: a double-click, or
+  // the cron and a retry landing together, marked and posted the same row
+  // twice, so the same Hold / Cancelled / In Production line reached the group
+  // twice. Only an undelivered row can be claimed. A `processing` row is
+  // reclaimable once its claim is STALE_CLAIM_MS old, so one crashed attempt
+  // cannot block retries for ever.
+  const STALE_CLAIM_MS = 5 * 60_000;
+  const claimCutoff = new Date(Date.now() - STALE_CLAIM_MS).toISOString();
+  const claim = () =>
+    supabase
+      .from("order_whatsapp_messages")
+      .update({ delivery_status: "processing", last_attempt_at: now } satisfies MessageUpdate)
+      .eq("id", params.id);
+
+  const { data: claimed } = await claim()
+    .in("delivery_status", ["failed", "skipped", "queued"])
+    .select("id")
+    .maybeSingle();
+  if (!claimed) {
+    const { data: reclaimed } = await claim()
+      .eq("delivery_status", "processing")
+      .lt("last_attempt_at", claimCutoff)
+      .select("id")
+      .maybeSingle();
+    if (!reclaimed) {
+      return {
+        status: "skipped",
+        logId: params.id,
+        error: "This message has already been sent, or is being sent right now — it will not be sent again.",
+      };
+    }
+  }
+
   if (!sender) {
     await supabase
       .from("order_whatsapp_messages")
@@ -201,15 +243,10 @@ export async function deliverQueuedMessage(
         retry_count: params.retryCount,
         last_attempt_at: now,
         next_attempt_at: null,
-      } as never)
+      } satisfies MessageUpdate)
       .eq("id", params.id);
     return { status: "failed", logId: params.id, error: "No WhatsApp sender is configured." };
   }
-
-  await supabase
-    .from("order_whatsapp_messages")
-    .update({ delivery_status: "processing", last_attempt_at: now } as never)
-    .eq("id", params.id);
 
   const target = parseStatusRecipient(params.recipient);
   if (!target) {
@@ -221,7 +258,7 @@ export async function deliverQueuedMessage(
         retry_count: params.retryCount,
         last_attempt_at: now,
         next_attempt_at: null,
-      } as never)
+      } satisfies MessageUpdate)
       .eq("id", params.id);
     return { status: "skipped", logId: params.id, error: "No usable WhatsApp recipient." };
   }
@@ -242,7 +279,7 @@ export async function deliverQueuedMessage(
         error_message: null,
         retry_count: params.retryCount,
         next_attempt_at: null,
-      } as never)
+      } satisfies MessageUpdate)
       .eq("id", params.id);
     return { status: "sent", logId: params.id, error: null };
   }
@@ -255,7 +292,7 @@ export async function deliverQueuedMessage(
       error_message: result.error,
       retry_count: params.retryCount + 1,
       next_attempt_at: canRetry ? nextAttemptAt(params.retryCount + 1) : null,
-    } as never)
+    } satisfies MessageUpdate)
     .eq("id", params.id);
   return { status: "failed", logId: params.id, error: result.error };
 }

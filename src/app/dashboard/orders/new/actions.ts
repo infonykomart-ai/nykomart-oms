@@ -20,6 +20,13 @@ import {
 } from "@/lib/orders/stair-rug";
 import type { Database } from "@/types/database";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
+// 2026-11-26 — audit 3.7: a created order can arrive already in a trigger
+// status (Hold / Cancelled / In Production) — e.g. a marketplace import — and
+// the group was never told. The same notification helper the edit path uses is
+// called here, with no "from" status (the order did not exist before).
+import { notifyOrderStatusChange } from "@/lib/whatsapp/order-status-notify";
+import { triggerForStatus } from "@/lib/whatsapp/order-status";
 
 type OrderInsert = Database["public"]["Tables"]["orders"]["Insert"];
 
@@ -175,6 +182,13 @@ function parseItems(formData: FormData): { items: ParsedItem[] | null; error: st
 type CreateOrderInput = {
   storeId: string;
   orderDate: string;
+  /**
+   * 2026-11-26 — the status the new row starts in. Omitted by manual entry and
+   * CSV bulk upload (the column default, 'Pending', applies). An importer that
+   * knows the order is already on Hold / In Production passes it here so the
+   * create is recorded with the real status and the group is notified.
+   */
+  status?: Database["public"]["Enums"]["order_status"];
   marketplaceOrderNo: string | null;
   buyerNameAddress: string | null;
   contactNo: string | null;
@@ -491,6 +505,11 @@ export async function createOrderCore(
     street: buyerAddress1,
   });
 
+  // 2026-11-26 — every row this call inserts, with the status it was created
+  // in, so the notification below can be sent after the response (never making
+  // the save wait on WhatsApp).
+  const createdOrders: { id: string; status: string }[] = [];
+
   for (const item of items) {
     const conversion = await cachedConversion(item.orderCurrency, item.orderValueOriginal);
     siblingCount += 1;
@@ -549,6 +568,7 @@ export async function createOrderCore(
       order_value_inr: conversion.inr,
       exchange_rate_source: conversion.source,
     };
+    if (input.status) payload.status = input.status;
 
     // 2026-11-02 — Stair Rug's set columns ride along only when the item
     // actually has set data (Cotton/Jute/Tufted payloads are byte-identical to
@@ -579,7 +599,7 @@ export async function createOrderCore(
     const { data: insertedOrder, error: insertError } = await tolerateMissingColumns(
       payload,
       optionalColumns,
-      (p) => supabase.from("orders").insert(p).select("id").single()
+      (p) => supabase.from("orders").insert(p).select("id, status").single()
     );
 
     if (insertError) {
@@ -587,6 +607,7 @@ export async function createOrderCore(
     }
 
     if (insertedOrder?.id) {
+      createdOrders.push({ id: insertedOrder.id, status: String(insertedOrder.status ?? "Pending") });
       await syncOrderAttachments(
         insertedOrder.id,
         closeUpUrlsForOrder({ photo_url: item.photoUrl, photo_urls: payload.photo_urls })
@@ -616,6 +637,23 @@ export async function createOrderCore(
   }
 
   const finalRefNo = batch && batch.length > 1 ? `${baseRefNo} (batch of ${batch.length})` : baseRefNo!;
+
+  // 2026-11-26 — audit 3.7. Only trigger statuses produce a message, and the
+  // helper itself re-checks that, so an ordinary "Pending" create stays
+  // silent. Runs after the response like every other WhatsApp side-effect.
+  if (createdOrders.some((row) => triggerForStatus(row.status))) {
+    after(async () => {
+      for (const row of createdOrders) {
+        if (!triggerForStatus(row.status)) continue;
+        await notifyOrderStatusChange(supabase, {
+          orderId: row.id,
+          fromStatus: null,
+          toStatus: row.status,
+          actorEmployeeId: employee.id,
+        });
+      }
+    });
+  }
 
   // 2026-09-05 — AI Companion: "kisi ne order dala to vo kabhi left se
   // aakr bolegi congratulation order successfully save in OMS" — notifies
@@ -722,21 +760,59 @@ export async function createOrder(_prev: OrderFormState, formData: FormData): Pr
 /**
  * WhatsApp — item 5. No Business API is used; the order-entry employee
  * shares the order (photo + details) via their OWN WhatsApp using the
- * browser's Web Share API / a wa.me link (see order-whatsapp-button.tsx).
- * This action only records that the share was triggered, so the "Aaj ki
- * recent entries" list can show a status and hide the button once sent.
+ * browser's Web Share API / a wa.me link (see order-whatsapp-button.tsx), or
+ * the Whapi/Telegram auto-send routes. This action records that the share was
+ * triggered so the "Aaj ki recent entries" list can show a status and the
+ * button turn green once sent.
+ *
+ * 2026-11-27 (audit 3.10) — this used to write the legacy
+ * `orders.whatsapp_sent_at` column, while automatic sends were written to
+ * `order_whatsapp_messages`. Two sources of truth meant the same order could
+ * show "sent" in one place and "not sent" in another. The send log is now the
+ * only writer AND the only source the badges read: this action inserts one
+ * `order_update` row (delivery_status 'sent') and leaves the legacy column
+ * alone (read-only history).
  */
 export async function markOrderWhatsAppSent(orderId: string): Promise<{ error: string | null }> {
-  await requireCapability("order_entry");
+  const employee = await requireCapability("order_entry");
   const supabase = createServiceRoleClient();
 
-  const { error } = await supabase
+  // Company-scoped like every other order write: a server action can be called
+  // directly, so an id from another company must not be writable here.
+  const { data: order } = await supabase
     .from("orders")
-    .update({ whatsapp_sent_at: new Date().toISOString() })
-    .eq("id", orderId);
+    .select("id, ref_no, company_id")
+    .eq("id", orderId)
+    .single();
+  if (!order || !employee.companyIds.includes(order.company_id)) {
+    return { error: "Order not found or you don't have access to this company." };
+  }
+
+  const payload: Database["public"]["Tables"]["order_whatsapp_messages"]["Insert"] = {
+    company_id: order.company_id,
+    order_id: order.id,
+    order_reference: order.ref_no,
+    // Reserved in the table's own comment for exactly this: the manual
+    // order-details share (it is not a reference-photo or status message).
+    message_type: "order_update",
+    // Every manual share is its own event — a resend must be logged again, so
+    // the unique (order_id, message_type, event_id) guard is never hit.
+    event_id: `manual-${crypto.randomUUID()}`,
+    delivery_status: "sent",
+    sent_at: new Date().toISOString(),
+    // `provider` arrived with db/2026-11-25-whatsapp-order-status.sql; while
+    // that file is pending the insert retries without it, exactly like every
+    // other optional column in this codebase.
+    provider: "manual",
+    created_by_employee_id: employee.id,
+  };
+  const { error } = await tolerateMissingColumns(payload, ["provider"], (p) =>
+    supabase.from("order_whatsapp_messages").insert(p)
+  );
 
   if (error) return { error: error.message };
   revalidatePath("/dashboard/orders/new");
+  revalidatePath("/dashboard/orders");
   return { error: null };
 }
 

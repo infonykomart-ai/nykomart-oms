@@ -36,6 +36,7 @@
 import { useEffect, useRef, useState } from "react";
 import { upsertDailyLog, deleteDailyLog, saveAndSubmitDailyLog } from "./actions";
 import { formatDuration, formatISTTime } from "@/lib/attendance/timer";
+import { shortReportText } from "@/lib/reports/short-text";
 
 // 2026-08-17 — "TEAM WORK REPORT ME YE WORK OR UPDATE KARNE HAI" added a
 // batch of Etsy/marketplace-specific Work Type options. Appended after the
@@ -460,7 +461,11 @@ export function DailyReportForm({
               <div><span className="text-slate-400">Estimated Time (guess, not counted):</span> {formatDuration(hmToMinutes(row.estimatedHours, row.estimatedMinutes) * 60)}</div>
               <div><span className="text-slate-400">Time Consumed (counted):</span> {formatDuration(hmToMinutes(row.consumedHours, row.consumedMinutes) * 60)}</div>
             </div>
-            <p className="mt-2 whitespace-pre-line text-xs text-slate-700">{row.description}</p>
+            {/* 2026-12-02 — the saved line prints short; the editor above keeps
+                the full text, and hovering shows it. */}
+            <p className="mt-2 whitespace-pre-line text-xs text-slate-700" title={row.description || undefined}>
+              {shortReportText(row.description)}
+            </p>
           </div>
         ) : (
           <div key={row.clientId} className="rounded-xl border border-slate-200 bg-white p-4">

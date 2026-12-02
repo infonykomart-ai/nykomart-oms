@@ -5,6 +5,7 @@ import { DocumentEntryTabs } from "./document-entry-tabs";
 import { listRelatedNotesForBills } from "./actions";
 import { groupPurchaseBillInvoices } from "@/lib/bill-grouping";
 import { purchaseBillGrandTotal } from "@/lib/purchase-bill-money";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 // Document Entry module (2026-08-07) — the dashboard's "Document Entry"
 // tile has pointed at /dashboard/documents since the Invoice round, but
@@ -86,7 +87,7 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
     { data: recentDebitNotes },
     { data: recentWashingEntries },
     { data: recentInternalInvoices },
-    { data: recentPurchaseBills },
+    { data: recentPurchaseBills, error: recentPurchaseBillsError },
     { data: recentFreightBills },
     { data: recentDutyBills },
     { data: recentCsbFilings },
@@ -577,6 +578,8 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
           </Link>
         </div>
       </div>
+
+      <QueryErrorBanner error={recentPurchaseBillsError} what="Purchase bills" />
 
       <DocumentEntryTabs
         companies={companies ?? []}

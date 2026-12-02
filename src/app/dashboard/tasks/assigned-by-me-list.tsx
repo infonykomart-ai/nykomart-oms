@@ -66,14 +66,20 @@ export function AssignedByMeList({ tasks }: { tasks: AssignedTaskRow[] }) {
               🟢 Working now — {formatDuration(liveElapsedSeconds({ timeSpentSeconds: t.timeSpentSeconds, timerStartedAt: t.timerStartedAt }, nowMs))}
             </span>
           )}
-          {t.status !== "Done" && (
+          {t.status !== "Done" && t.status !== "Cancelled" && (
             <button
               type="button"
               disabled={pending}
               onClick={() =>
                 startTransition(async () => {
                   const result = await cancelTask(t.id);
-                  if (result.success) setRows((prev) => prev.filter((r) => r.id !== t.id));
+                  if (result.success) {
+                    // 2026-12-02d — the row (and its history) stays; a
+                    // cancelled task is no longer deleted from the list.
+                    setRows((prev) =>
+                      prev.map((r) => (r.id === t.id ? { ...r, status: result.status ?? "Cancelled" } : r))
+                    );
+                  }
                 })
               }
               className="text-rose-600 hover:underline disabled:opacity-50"

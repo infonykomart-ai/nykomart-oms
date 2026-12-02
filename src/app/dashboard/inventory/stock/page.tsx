@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
-import { getLookups, listReservations, listStock } from "@/lib/inventory/queries";
+import { getLookups, inventoryQueryError, listReservations, listStock } from "@/lib/inventory/queries";
 import { INWARD_STAGES, STOCK_SOURCES, stageLabel } from "@/lib/inventory/stages";
 import { adjustmentAction, inwardAction, qcAction } from "../actions";
 import { EmptyRow, InventoryTabs, MessageBanner, PageHeading, cardClass, inputClass, labelClass, td, th } from "../ui";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 // Current stock — one row per SKU × warehouse × stage. The "available" column
 // is READY minus live reservations, which is the number an order may promise.
@@ -25,6 +26,7 @@ export default async function InventoryStockPage({
     listStock(db, employee.currentCompanyId, lookups, { categoryId, warehouseId, stage, search }),
     listReservations(db, employee.currentCompanyId, lookups, "ACTIVE"),
   ]);
+  const queryError = inventoryQueryError(lookups);
   const canManage = employee.capabilities.includes("inventory_manage");
   const reservedByVariant = new Map<string, number>();
   for (const r of reservations) {
@@ -37,6 +39,7 @@ export default async function InventoryStockPage({
     <div>
       <PageHeading title="Current Stock" subtitle="Physical balances by stage, with PCS and SQ FT side by side." />
       <MessageBanner ok={typeof sp.ok === "string" ? sp.ok : undefined} error={typeof sp.error === "string" ? sp.error : undefined} />
+      <QueryErrorBanner error={queryError} what="Inventory stock" />
       <InventoryTabs active="/dashboard/inventory/stock" />
 
       <form method="get" className={`${cardClass} mb-4 flex flex-wrap items-end gap-3 p-3`}>

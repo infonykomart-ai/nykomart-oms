@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
-import { getLookups } from "@/lib/inventory/queries";
+import { getLookups, inventoryQueryError } from "@/lib/inventory/queries";
 import {
   categorySettingsAction,
   categoryWorkflowDeleteAction,
@@ -14,6 +14,7 @@ import {
 } from "../actions";
 import { ConfirmSubmitButton } from "../confirm-submit";
 import { EmptyRow, InventoryTabs, MessageBanner, PageHeading, cardClass, inputClass, labelClass, td, th } from "../ui";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 const PATH = "/dashboard/inventory/settings";
 
@@ -31,6 +32,7 @@ export default async function InventorySettingsPage({
   const canEdit = employee.capabilities.includes("inventory_settings");
   const db = createServiceRoleClientUnchecked();
   const lookups = await getLookups(db, employee.currentCompanyId);
+  const queryError = inventoryQueryError(lookups);
   const products = lookups.products;
   const settingsByCategory = new Map(lookups.categorySettings.map((s) => [s.item_category_id, s]));
 
@@ -53,6 +55,7 @@ export default async function InventorySettingsPage({
         title="Inventory Settings"
       />
       <MessageBanner ok={typeof sp.ok === "string" ? sp.ok : undefined} error={typeof sp.error === "string" ? sp.error : undefined} />
+      <QueryErrorBanner error={queryError} what="Inventory settings" />
       <InventoryTabs active={PATH} />
 
       {!canEdit && <p className="mb-4 text-xs text-slate-500">You can view these settings but not change them.</p>}

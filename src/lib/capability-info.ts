@@ -18,6 +18,12 @@ export type CapabilityInfo = {
    * (e.g. the P&L-only Office Expenses tile). Keeps one tile per section.
    */
   hideWhenAny?: string[];
+  /**
+   * Launcher grouping: tiles in the same group collapse into ONE dashboard
+   * tile (see `launcherTilesFor` and `ADMIN_TOOLS_TILE`) instead of taking
+   * a card each in the home grid. They stay separate in the sidebar/dock.
+   */
+  group?: "admin_tools";
 };
 
 export const CAPABILITY_INFO: CapabilityInfo[] = [
@@ -236,7 +242,7 @@ export const CAPABILITY_INFO: CapabilityInfo[] = [
   // capability-gated tiles — they don't appear here, same reasoning as My
   // Profile. This tile only gates who may edit the Help Center's own
   // article content.
-  { code: "help_center_admin", label: "Help Center Admin", icon: "🛠️", href: "/dashboard/admin/help-center",
+  { code: "help_center_admin", label: "Help Center Admin", icon: "🛠️", href: "/dashboard/admin/help-center", group: "admin_tools",
     description: "Add / edit / delete the Help Center's FAQ & guide articles." },
   // 2026-08-22: Backup Export — see db/2026-08-22-backup-export-admin.sql.
   // Admin/MD only (own capability, not "reports" — bypasses per-company
@@ -245,21 +251,26 @@ export const CAPABILITY_INFO: CapabilityInfo[] = [
     description: "Export every order + its generated invoice fields (all companies) as one Excel workbook." },
   // 2026-08-24: see db/2026-08-24-audit-log.sql and
   // db/2026-08-24-automation-rules.sql.
-  { code: "audit_log_view", label: "Audit Log", icon: "🕵️", href: "/dashboard/admin/audit-log",
+  { code: "audit_log_view", label: "Audit Log", icon: "🕵️", href: "/dashboard/admin/audit-log", group: "admin_tools",
     description: "Who changed or deleted what, and when — order status changes, bill/expense/shipment deletions." },
-  { code: "automation_admin", label: "Automation Rules", icon: "🤖", href: "/dashboard/admin/automation",
+  // 2026-12-02 — live activity stream (Phase 2 of the employee activity
+  // system). Same capability as the Audit Log (same audience: MD/Admin), a
+  // second destination — the precedent already used by order_entry/doc_entry.
+  { code: "audit_log_view", label: "Activity Log", icon: "📡", href: "/dashboard/admin/activity", group: "admin_tools",
+    description: "Live stream of every employee action across the OMS — module, page, action, record, status — plus the activity-event delivery queue health." },
+  { code: "automation_admin", label: "Automation Rules", icon: "🤖", href: "/dashboard/admin/automation", group: "admin_tools",
     description: "Trigger → condition → action rules that run automatically on order status changes (internal-only actions, no customer messaging)." },
   // 2026-09-05: AI Companion — finalized from the companion-preview mockup.
   // Per-EMPLOYEE toggle (employees.companion_enabled), not a role grant —
   // this capability only gates who may SEE/USE this admin screen, same
   // pattern as permissions_admin. See db/2026-09-05-ai-companion-live.sql.
-  { code: "companion_admin", label: "AI Companion Access", icon: "🧚", href: "/dashboard/admin/companion-access",
+  { code: "companion_admin", label: "AI Companion Access", icon: "🧚", href: "/dashboard/admin/companion-access", group: "admin_tools",
     description: "Turn the live AI companion on/off for specific employees — a per-person switch, not a role permission." },
   // 2026-09-08: Error Tab — see db/2026-09-08-error-log.sql. Gates VIEWING
   // and RESOLVING the log (Admin/MD only, same 2 roles as audit_log_view).
   // Raising a manual flag needs no capability — any signed-in employee can
   // flag an entry from the order detail page.
-  { code: "error_log_view", label: "Error Tab", icon: "⚠️", href: "/dashboard/error-log",
+  { code: "error_log_view", label: "Error Tab", icon: "⚠️", href: "/dashboard/error-log", group: "admin_tools",
     description: "Wrong entries in one place — form validation failures, failed courier bookings, and staff-flagged mistakes, with who/when and a resolved/pending status." },
   // 2026-09-17: Bank & Card Reconciliation — see db/2026-09-17-bank-recon.sql.
   // Deliberately its own capability (Finance/Admin/MD grant to start): it
@@ -289,19 +300,12 @@ export const CAPABILITY_INFO: CapabilityInfo[] = [
   // (db/2026-11-17-etsy-translations.sql). One English source listing per SKU
   // and ten independent localized listings (title + description + exactly 13
   // SEO tags) generated with the same GEMINI_API_KEY the AI companion uses.
-  // 2026-11-19 — hidden from the launcher: the SEO Generator supersedes it, so
-  // the OMS shows ONE Etsy section. The route still works for employees who
-  // only hold `etsy_translation` (and it redirects to the SEO Generator
-  // otherwise); the entry stays here so the permissions matrix keeps its label.
+  // 2026-12-02 — hidden from the launcher: the Etsy SEO Generator was removed
+  // from the OMS, so this SKU translation module has no launcher entry anymore.
+  // It is kept (with its saved rows and its own capability) for the employees
+  // who already use it; the permissions matrix keeps its label.
   { code: "etsy_translation", label: "Etsy Translations", icon: "🌐", href: "/dashboard/etsy-translations", hidden: true,
-    description: "Turn one English Etsy listing into 10 localized, SEO-optimized listings — title, description and 13 tags per language, each saved and editable independently." },
-  // 2026-11-18 — Etsy International SEO Generator
-  // (db/2026-11-18-etsy-seo-generator.sql). Research → generate all ten
-  // languages → deterministic validation → export, with Gemini as the primary
-  // provider and an optional OpenRouter backup. Separate from the older
-  // SKU-only `etsy_translation` module, which stays untouched.
-  { code: "etsy_seo_generator", label: "Etsy SEO Generator", icon: "🌍", href: "/dashboard/etsy-seo",
-    description: "Full Etsy SEO studio — per-market keyword research, ten localized listings (title, 13 tags, description, image alt text), deterministic validation and score, competitor analysis, and Excel/CSV/JSON export with AI usage tracking." },
+    description: "Turn one English Etsy listing into 10 localized listings — title, description and 13 tags per language, each saved and editable independently." },
   { code: "b2b_inquiry", label: "B2B Inquiries", icon: "🤝", href: "/dashboard/b2b",
     description: "B2B export ERP end to end — inquiry register, buyer CRM, product master (auto-SKU + BOM), quotation costing engine, sales orders, production/QC, shipments, payments and the Control Center dashboard with automatic alerts." },
 ];
@@ -321,4 +325,49 @@ export function capabilityTilesFor(capabilities: string[]): CapabilityInfo[] {
   return CAPABILITY_INFO.filter(
     (c) => !c.hidden && held.has(c.code) && !(c.hideWhenAny ?? []).some((code) => held.has(code))
   );
+}
+
+/**
+ * The one launcher tile that replaces the `group: "admin_tools"` entries.
+ * 2026-12-02 — owner's ask, pointing at the home grid: "jo photo me mene round
+ * kiya hai isko sirf ek part banao, alag alag jyada space cover kar raha oms
+ * me" — Help Center Admin, Audit Log, Automation Rules, AI Companion Access
+ * and the Error Tab were five separate cards on the landing page.
+ */
+export const ADMIN_TOOLS_TILE: CapabilityInfo = {
+  code: "admin_tools",
+  label: "Admin Tools",
+  icon: "🧰",
+  href: "/dashboard/admin-tools",
+  description: "Help Centre, Audit/Activity Log, Automation Rules, AI Companion Access and the Error Tab in one place.",
+};
+
+/**
+ * Launcher tiles (home grid, sidebar, dock): `capabilityTilesFor()` with the
+ * admin tools collapsed into ONE "Admin Tools" tile, placed where the first of
+ * them would have sat. 2026-12-02 — the owner asked for the same collapse in
+ * all three surfaces: "sidebar aur dock me bhi ye admin screens alag-alag dikh
+ * rahe hain — wahan bhi ek hi Admin Tools entry banao".
+ */
+export function launcherTilesFor(capabilities: string[]): CapabilityInfo[] {
+  const tiles = capabilityTilesFor(capabilities);
+  if (!tiles.some((t) => t.group === "admin_tools")) return tiles;
+  const out: CapabilityInfo[] = [];
+  let placed = false;
+  for (const tile of tiles) {
+    if (tile.group === "admin_tools") {
+      if (!placed) {
+        out.push(ADMIN_TOOLS_TILE);
+        placed = true;
+      }
+      continue;
+    }
+    out.push(tile);
+  }
+  return out;
+}
+
+/** The admin-tool tiles this employee actually holds (for the group's own page). */
+export function adminToolTilesFor(capabilities: string[]): CapabilityInfo[] {
+  return capabilityTilesFor(capabilities).filter((t) => t.group === "admin_tools");
 }

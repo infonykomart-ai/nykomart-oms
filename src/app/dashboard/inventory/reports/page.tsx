@@ -1,8 +1,9 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
-import { getLookups, listChallans, listLedger, listReservations, listStock } from "@/lib/inventory/queries";
+import { getLookups, inventoryQueryError, listChallans, listLedger, listReservations, listStock } from "@/lib/inventory/queries";
 import { stageLabel } from "@/lib/inventory/stages";
 import { EmptyRow, InventoryTabs, PageHeading, cardClass, td, th } from "../ui";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 function sumBy<T>(rows: T[], key: (row: T) => string, value: (row: T) => number): Map<string, number> {
   const map = new Map<string, number>();
@@ -20,6 +21,7 @@ export default async function ReportsPage() {
     listChallans(db, employee.currentCompanyId, lookups, 200),
     listLedger(db, employee.currentCompanyId, lookups, { limit: 100 }),
   ]);
+  const queryError = inventoryQueryError(lookups);
 
   const warehouseName = new Map(lookups.warehouses.map((w) => [w.id, w.name]));
   const categoryTotals = sumBy(stock, (l) => l.meta.categoryName, (l) => l.pcs);
@@ -34,6 +36,7 @@ export default async function ReportsPage() {
   return (
     <div>
       <PageHeading title="Inventory Reports" subtitle="Every table is live data. Use Export CSV for Excel; the ledger export honours its filters." />
+      <QueryErrorBanner error={queryError} what="Inventory reports" />
       <InventoryTabs active="/dashboard/inventory/reports" />
 
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

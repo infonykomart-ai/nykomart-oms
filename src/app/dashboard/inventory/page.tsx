@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
-import { getDashboard, getLookups, listChallans, listPurchaseRequirements } from "@/lib/inventory/queries";
+import { getDashboard, getLookups, inventoryQueryError, listChallans, listPurchaseRequirements } from "@/lib/inventory/queries";
 import { closeRequirementAction } from "./actions";
 import { stageLabel, txTypeLabel } from "@/lib/inventory/stages";
 import { EmptyRow, InventoryTabs, MessageBanner, PageHeading, Stat, cardClass, inputClass, labelClass, td, th } from "./ui";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 // Inventory dashboard — every number is a live query (no demo figures). The
 // available figure is READY minus live reservations; WIP stages are shown so
@@ -31,6 +32,9 @@ export default async function InventoryDashboardPage({
     listChallans(db, employee.currentCompanyId, lookups, 200),
     listPurchaseRequirements(db, employee.currentCompanyId, lookups),
   ]);
+  // 2026-11-30 — the read helpers record their own query failures on `lookups`,
+  // so a broken query shows the real error instead of an all-zero dashboard.
+  const inventoryLoadError = inventoryQueryError(lookups);
 
   const t = dash.totals;
   const issuedInRange = challans.filter(
@@ -57,6 +61,7 @@ export default async function InventoryDashboardPage({
         subtitle="Live stock by stage, PCS and SQ FT — ready stock less active reservations is what can actually be promised."
       />
       <MessageBanner ok={typeof sp.ok === "string" ? sp.ok : undefined} error={typeof sp.error === "string" ? sp.error : undefined} />
+      <QueryErrorBanner error={inventoryLoadError} what="Inventory" />
       <InventoryTabs active="/dashboard/inventory" />
 
       <form method="get" className={`${cardClass} mb-4 flex flex-wrap items-end gap-3 p-3`}>

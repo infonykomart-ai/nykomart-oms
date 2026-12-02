@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useRef } from "react";
-import { capabilityTilesFor } from "@/lib/capability-info";
+import { launcherTilesFor } from "@/lib/capability-info";
 import { useNavStyle } from "@/components/nav-style-context";
 
 /**
@@ -58,7 +58,9 @@ import { useNavStyle } from "@/components/nav-style-context";
 export function DashboardDock({ capabilities }: { capabilities: string[] }) {
   const pathname = usePathname();
   const { navStyle, mounted, setNavStyle } = useNavStyle();
-  const items = capabilityTilesFor(capabilities);
+  // Same grouped list as the sidebar/home grid — one "Admin Tools" tile, not
+  // five admin screens (each of which would eat a dock slot).
+  const items = launcherTilesFor(capabilities);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);

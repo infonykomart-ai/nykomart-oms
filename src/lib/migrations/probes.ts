@@ -419,16 +419,11 @@ export async function probeMigrations(
     // exactly the invisible degradation this panel exists to surface: the
     // generator still works, it just spends AI credits regenerating every
     // language and re-running keyword research on unchanged products.
-    probe("db/2026-11-24-etsy-seo-generation-speed.sql", "Etsy SEO generator: source hashes for cache reuse",
-      "Unchanged products are regenerated from scratch: keyword research and all ten localized listings are re-run (and re-charged as AI usage) instead of being reused, because etsy_seo_projects.source_hash and etsy_seo_listings.source_hash never match.",
-      [
-        { name: "etsy_seo_projects.source_hash", promise: hasColumn(client, "etsy_seo_projects", "source_hash") },
-        { name: "etsy_seo_listings.source_hash", promise: hasColumn(client, "etsy_seo_listings", "source_hash") },
-        // An index has no PostgREST-visible shape — listed so the file is fully
-        // accounted for, and "manual" alone never makes a file look applied
-        // (the two column checks above still decide that).
-        { name: "idx_etsy_seo_listings_source_hash (index, not API-visible)", promise: manualProbe() },
-      ]),
+    // 2026-12-02 — archived with the module by db/2026-12-02f; see the note on
+    // the 2026-11-18 entry above.
+    probe("db/2026-11-24-etsy-seo-generation-speed.sql", "Etsy SEO generator source hashes (archived 2026-12-02f)",
+      "Archived, not pending: the source-hash columns left `public` with their tables in db/2026-12-02f and nothing in the app reads them any more.",
+      [{ name: "etsy_seo_* source_hash columns (archived to archive_etsy_seo)", promise: manualProbe() }]),
 
     // 2026-11-25 — automatic order-status WhatsApp messages. Until this file
     // is run there is no delivery lifecycle on order_whatsapp_messages and no
@@ -460,6 +455,35 @@ export async function probeMigrations(
     probe("db/2026-11-26-purchase-bill-share-resplit.sql", "Purchase Bill: re-split drifted Finance shares",
       "An invoice edited before 2026-11-25 still has one ledger row holding its whole line value instead of its proportional share — Bill Payment / Party Ledger keep showing a group payable that is not the split Finance reviewed.",
       [{ name: "invoice groups proportional to their bills", promise: purchaseBillShareSplitInStep(client) }]),
+
+    // 2026-11-26 — the migration LEDGER itself. Without this file the admin page
+    // still shows probe results (what exists), but no applied file is recorded
+    // with its SHA-256 — so an already-run file that was edited later cannot be
+    // told apart from an applied one. See db/2026-11-26-schema-migrations-ledger.sql.
+    probe("db/2026-11-26-schema-migrations-ledger.sql", "Migration ledger (schema_migrations)",
+      "Nothing records WHICH version of each file was applied — probe results show the objects exist, but a file edited after it was run is indistinguishable from an applied one.",
+      [{ name: "schema_migrations.sha256", promise: hasColumn(client, "schema_migrations", "sha256") }]),
+
+    // 2026-11-27 — audit #2: company-scoped RLS. Policies are not API-visible,
+    // so this one is manual-only; src/lib/security/rls-company-scope.test.ts
+    // pins what the file covers instead.
+    probe("db/2026-11-27-company-scoped-rls.sql", "Company-group-scoped RLS (linked companies share, outsiders closed)",
+      "Any signed-in employee can read and write every company's orders, invoices, payroll and WhatsApp log straight through the Supabase REST API — the app's company filter never applied to that path. The fix keeps the three linked companies seeing each other (companies.group_company_id) and closes access to companies outside the group.",
+      [{ name: "no API-visible object", promise: manualProbe() }]),
+
+    // 2026-11-27 — audit 3.12: the ledger gets an EXPLICIT run order. Until this
+    // file is run, "which order?" is re-derived from the file names, and the
+    // compact 20260805… legacy names sort after every 2026-08-05-… file.
+    probe("db/2026-11-27-schema-migrations-sequence.sql", "Migration ledger: explicit run order",
+      "The ledger stores no order — the admin list re-derives it from file names, which puts the oldest 20260805… files last.",
+      [{ name: "schema_migrations.sequence_no", promise: hasColumn(client, "schema_migrations", "sequence_no") }]),
+
+    // 2026-11-27 — audit 3.10: marks orders.whatsapp_sent_at deprecated in the
+    // database itself. A column comment is not API-visible, so this one is
+    // manual-only and never auto-recorded.
+    probe("db/2026-11-27-orders-whatsapp-sent-at-deprecated.sql", "Deprecate orders.whatsapp_sent_at",
+      "Nothing this page can read from the API (a column comment) — the badges already read order_whatsapp_messages; this file only makes the deprecation visible in the schema.",
+      [{ name: "no API-visible object", promise: manualProbe() }]),
 
     probe("db/2026-11-22b-order-attachments.sql", "Order attachments (typed close-up photo index)",
       "Close-up photos are read from orders.photo_urls only — no attachment row (file name / sort order) is stored.",
@@ -1412,13 +1436,13 @@ export async function probeMigrations(
         { name: "etsy_product_translations.language_code", promise: hasColumn(client, "etsy_product_translations", "language_code") },
       ]),
 
-    probe("db/2026-11-18-etsy-seo-generator.sql", "Etsy SEO generator (projects, listings, versions, keywords, usage)",
-      "The Etsy SEO Generator has no schema: generated titles/descriptions, keyword research, listing versions and AI usage cannot be saved.",
-      [
-        { name: "etsy_seo_projects.sku", promise: hasColumn(client, "etsy_seo_projects", "sku") },
-        { name: "etsy_seo_listings.validation_status", promise: hasColumn(client, "etsy_seo_listings", "validation_status") },
-        { name: "etsy_seo_categories.name", promise: hasColumn(client, "etsy_seo_categories", "name") },
-      ]),
+    // 2026-12-02 — the Etsy SEO Generator was removed from the app and its
+    // tables archived by db/2026-12-02f (moved to the archive_etsy_seo schema,
+    // not dropped). There is nothing left in `public` to probe, so this entry
+    // is manual on purpose: its tables being gone is now the EXPECTED state.
+    probe("db/2026-11-18-etsy-seo-generator.sql", "Etsy SEO generator (archived 2026-12-02f — module removed)",
+      "Archived, not pending: db/2026-12-02f moved these tables to the archive_etsy_seo schema when the module was removed. Restore them with the 2026-12-02f rollback file if the module ever comes back.",
+      [{ name: "etsy_seo_* tables (archived to archive_etsy_seo)", promise: manualProbe() }]),
 
     probe("db/2026-11-18b-purchase-accounts-phase1.sql", "Purchase accounts phase 1 (chart of accounts, financial years, vouchers, journal)",
       "There is no chart of accounts, financial year, expense voucher or journal entry table — expense vouchers cannot be posted to accounts.",
@@ -1491,6 +1515,43 @@ export async function probeMigrations(
       [
         { name: "purchase_orders.po_no", promise: hasColumn(client, "purchase_orders", "po_no") },
         { name: "purchase_order_items.qty", promise: hasColumn(client, "purchase_order_items", "qty") },
+      ]),
+
+    probe("db/2026-12-02a-activity-events.sql", "Employee activity tracking — event log + delivery queue (Phase 2)",
+      "Nothing breaks (every write is unaffected), but no employee action is recorded: /dashboard/admin/activity stays empty and the daily report / productivity phases have no event data to build on.",
+      [
+        { name: "employee_activity_events.action_code", promise: hasColumn(client, "employee_activity_events", "action_code") },
+        { name: "activity_event_queue.status", promise: hasColumn(client, "activity_event_queue", "status") },
+      ]),
+
+    probe("db/2026-12-02b-daily-reports.sql", "Employee daily reports — derived per-day rollup (Phase 3)",
+      "The Activity Log still lists every event, but its Daily reports table stays empty and no per-employee day totals exist for the productivity screens.",
+      [
+        { name: "employee_daily_reports.events_total", promise: hasColumn(client, "employee_daily_reports", "events_total") },
+        { name: "employee_daily_reports.active_minutes", promise: hasColumn(client, "employee_daily_reports", "active_minutes") },
+      ]),
+    probe("db/2026-12-02c-task-sessions.sql", "Task sessions, status history and per-day task totals (Phase 4)",
+      "Task Start/Pause still works, but no work interval is stored, so a task's time cannot be reported per day and cancelled/reopened tasks leave no trail.",
+      [
+        { name: "task_sessions table", promise: hasColumn(client, "task_sessions", "started_at") },
+        { name: "task_status_history table", promise: hasColumn(client, "task_status_history", "to_status") },
+        { name: "tasks.source_id", promise: hasColumn(client, "tasks", "source_id") },
+        { name: "employee_daily_reports.task_seconds", promise: hasColumn(client, "employee_daily_reports", "task_seconds") },
+      ]),
+    probe("db/2026-12-02d-auto-tasks.sql", "Automatic tasks from bills, returns, held orders and low stock (Phase 4)",
+      "Nothing turns a bill awaiting finance, a return awaiting approval, a held order or low stock into a task — the work only exists if someone types it.",
+      [
+        // The file only creates a function — nothing about it is visible through
+        // PostgREST, so there is no honest automated probe (see manualProbe).
+        { name: "sync_auto_tasks() (function, not API-visible)", promise: manualProbe() },
+      ]),
+    // 2026-12-02 — retiring the Etsy SEO Generator. A schema move, a function
+    // move and two capability deletes: none of it is visible through PostgREST
+    // (the whole point is that `public` no longer has these tables), so manual.
+    probe("db/2026-12-02f-archive-etsy-seo.sql", "Etsy SEO generator archived out of public (module removed)",
+      "The removed SEO tables are still sitting in `public`: PostgREST keeps exposing them and the dead etsy_seo_generator capability still shows in Roles & Permissions. Run 2026-12-02f to move them to archive_etsy_seo and clear the capability.",
+      [
+        { name: "archive_etsy_seo schema + capability cleanup (not API-visible)", promise: manualProbe() },
       ]),
   ]);
 }

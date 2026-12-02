@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
-import { getLookups, listLedger } from "@/lib/inventory/queries";
+import { getLookups, inventoryQueryError, listLedger } from "@/lib/inventory/queries";
 import { stageLabel, txTypeLabel } from "@/lib/inventory/stages";
 import { EmptyRow, InventoryTabs, PageHeading, cardClass, inputClass, labelClass, td, th } from "../ui";
+import { QueryErrorBanner } from "@/components/query-error-banner";
 
 export default async function LedgerPage({
   searchParams,
@@ -27,6 +28,7 @@ export default async function LedgerPage({
     to,
     limit: 500,
   });
+  const queryError = inventoryQueryError(lookups);
   const txTypes = Array.from(new Set(rows.map((r) => r.txType))).sort();
 
   const exportQuery = new URLSearchParams({ type: "ledger" });
@@ -42,6 +44,7 @@ export default async function LedgerPage({
         title="Stock Ledger"
         subtitle="Append-only history: every movement shows the balance before and after. Rows can never be edited or deleted."
       />
+      <QueryErrorBanner error={queryError} what="Stock ledger" />
       <InventoryTabs active="/dashboard/inventory/ledger" />
 
       <form method="get" className={`${cardClass} mb-4 flex flex-wrap items-end gap-3 p-3`}>
