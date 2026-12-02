@@ -132,7 +132,76 @@ action, one page view) rebuilt to `events_total = 1`, `orders_created = 1`,
 `active_minutes = 1`, `modules = {"orders":1}` — and a second rebuild returned
 the same row instead of inserting another. Test rows were deleted afterwards.
 
+## Phase 4 — task sessions + auto-tasks (2026-12-02)
+
+Two migrations, both with rollback in `db/rollback/`:
+
+- `db/2026-12-02c-task-sessions.sql` — `task_sessions`, `task_status_history`,
+  `start_task_session` / `pause_task_session` / `resume_task_session` /
+  `close_task_session`, `cancel_task` / `reopen_task`, and the trigger that keeps
+  a task's status changes in history. Sessions are the ONLY source of measured
+  time; `time_spent_seconds` and `tasks_completed` on the daily roll-up are sums
+  of those sessions, never hand-typed.
+- `db/2026-12-02d-auto-tasks.sql` — `sync_auto_tasks()`, which turns real
+  records into tasks: a vendor invoice awaiting finance, a return awaiting
+  approval, an order on hold and low stock. One vendor invoice is ONE finance
+  task (grouped on company + party + vendor invoice no; no invoice number falls
+  back to per-bill), and `uniq_tasks_source` on
+  `(company_id, source_table, source_id)` means re-running the sync updates
+  nothing twice.
+
+### Acceptance record
+
+| Check | Result |
+|---|---|
+| Migrations applied to `coowiuszsjxtnfismmfw` (Postgres 17), rollback present | yes |
+| Start → pause → resume → done produces session rows + status history | pass |
+| Timer close: task `Done`, `open_session = 0`, 1 session, `time_spent = 180s` | pass, **rolled back** (no done task left behind) |
+| Cancel / Reopen on the task screen (same `cancel_task()` path as "assigned by me") | pass |
+| `sync_auto_tasks()` live run | `created 1, completed 10, skipped 7` |
+| Second sync run for the same vendor invoice | no duplicate task (1 task: "Vendor invoice 06 · M/s RUKSAR BANO · 10 bills · ₹53,571.00 awaiting finance approval") |
+| `daily_work_logs` rebuild exposes task time / tasks done | columns land on the activity daily table (Task time, Tasks done) |
+| Finance guard `checkPostAmount()` (`src/lib/ledger/post-amount.ts`) | 11 unit tests pass |
+| Bill sheet/statement numbers: Type/Size = order size, Sq Ft = area, one shared `computePurchaseBillSheet()` | pass (invoice 343: gross ₹26,735.79, purchase % 15.1%) |
+
+### The daily report line is short, everywhere
+
+`src/lib/reports/short-text.ts` (`shortReportText()`, `REPORT_TEXT_MAX = 90`)
+is the single way a saved `daily_work_logs.description` is printed: it collapses
+whitespace and cuts on a word boundary with `…`. The FULL text is only kept in
+the row's `title` (hover) and in the edit form's textarea — never as the
+visible line. Wired at all seven render points: employee daily report history
+(`attendance/page.tsx`), admin log list and admin report card
+(`attendance/admin/page.tsx`), pending-work panel, incomplete/carry-forward
+list and its confirm preview, and the form's saved line.
+
+Audited the print/export paths at the same time — none of them can leak a full
+description:
+
+| Path | What it reads | Can it print a full description? |
+|---|---|---|
+| Biometric / month-summary / periodic reports (`PrintArea`, `ExportBar`) | attendance and punch columns from `monthly-report` | no — they never select the work description |
+| Performance report (`build-performance-report.ts`, `kpi.ts`) | `LOG_COLS` = ids, status, qty, minutes, seconds | no — `description` is not selected |
+| Weekly backup PDF (`work_description`) | `purchase_bills.work_description` | no — a different table's own field |
+| Crons / digests (`activity-drain`, leave/overdue digest) | events and roll-up counts | no — no daily report text |
+| Vercel cron `/api/cron/activity-drain` | `*/10 * * * *` in `vercel.json` | schedule needs a plan that allows sub-daily crons |
+
+### Checks
+
+- `npm test`: 660 tests pass (9 of them new in
+  `src/lib/reports/short-text.test.ts`).
+- `tsc --noEmit` 0, `eslint` 0 on the touched files.
+
+### Known limits
+
+- The timer-close check was rolled back on purpose, so the live DB still has no
+  `Done` task from testing.
+- The auto-task explanation stays long in `tasks.description`; it is shortened on
+  screen only, so the task screen still shows the full sentence.
+- `time_spent_seconds` is 0 for a task nobody started — no time is invented for
+  a task that was never timed.
+
 ## Next
 
-Phase 3: derive `employee_daily_reports` from these events and reconcile it
-against `daily_work_logs`, then report at the phase gate before Phase 4.
+Phase 5: break records on top of the sessions (start/end break, counted out of
+the worked time), then the performance page on the finished numbers.
