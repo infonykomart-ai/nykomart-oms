@@ -260,7 +260,6 @@ export function moduleForPath(pathname: string): ActivityModule {
       return "hr_documents";
     case "b2b":
       return "b2b";
-    case "etsy-seo":
     case "etsy-translations":
     case "customs-rates":
     case "exchange-rates":
