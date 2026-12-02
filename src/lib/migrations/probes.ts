@@ -1543,6 +1543,13 @@ export async function probeMigrations(
         { name: "tasks.source_id", promise: hasColumn(client, "tasks", "source_id") },
         { name: "employee_daily_reports.task_seconds", promise: hasColumn(client, "employee_daily_reports", "task_seconds") },
       ]),
+    probe("db/2026-12-02d-auto-tasks.sql", "Automatic tasks from bills, returns, held orders and low stock (Phase 4)",
+      "Nothing turns a bill awaiting finance, a return awaiting approval, a held order or low stock into a task — the work only exists if someone types it.",
+      [
+        // The file only creates a function — nothing about it is visible through
+        // PostgREST, so there is no honest automated probe (see manualProbe).
+        { name: "sync_auto_tasks() (function, not API-visible)", promise: manualProbe() },
+      ]),
   ]);
 }
 

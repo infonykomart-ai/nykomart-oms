@@ -578,18 +578,38 @@ export async function reopenOwnTask(id: string, reason?: string): Promise<TaskSt
   };
 }
 
-/** Assigner can cancel a task they created, as long as it isn't already Done. */
-export async function cancelTask(id: string): Promise<SimpleActionState> {
+/**
+ * The assigner cancels a task they created.
+ *
+ * 2026-12-02d — this used to DELETE the row while the employee's own Cancel
+ * wrote status 'Cancelled', so one button name had two behaviours. Both now go
+ * through cancel_task(): the status plus its history row, never a delete.
+ */
+export async function cancelTask(id: string): Promise<TaskStatusActionResult> {
   const employee = await requireCapability("task_management");
   const supabase = createServiceRoleClient();
-  const { error } = await supabase
+  const { data: existing } = await supabase
     .from("tasks")
-    .delete()
+    .select("id, status, time_spent_seconds")
     .eq("id", id)
     .eq("assigned_by_employee_id", employee.id)
-    .neq("status", "Done");
-  if (error) return { error: error.message, success: false };
+    .maybeSingle();
+  if (!existing) return { error: "Task not found.", success: false, status: null, timeSpentSeconds: 0 };
+  if (existing.status === "Done" || existing.status === "Cancelled") {
+    return { error: "This task is already closed.", success: false, status: null, timeSpentSeconds: existing.time_spent_seconds };
+  }
+
+  const rpcError = await callTaskStatusRpc(supabase, "cancel_task", { p_task_id: id, p_reason: null });
+  if (rpcError) return { error: rpcError, success: false, status: null, timeSpentSeconds: existing.time_spent_seconds };
+
+  const { data: after } = await supabase.from("tasks").select("status, time_spent_seconds").eq("id", id).single();
+  revalidatePath("/dashboard/tasks");
   revalidatePath("/dashboard/attendance");
   revalidatePath("/dashboard/attendance/admin");
-  return { error: null, success: true };
+  return {
+    error: null,
+    success: true,
+    status: after?.status ?? "Cancelled",
+    timeSpentSeconds: after?.time_spent_seconds ?? existing.time_spent_seconds,
+  };
 }

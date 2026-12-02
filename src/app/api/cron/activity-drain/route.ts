@@ -26,6 +26,26 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
+  // 2026-12-02d — Phase 4 auto tasks: one task per source record that needs
+  // attention (bill awaiting finance, return awaiting approval, order on hold,
+  // low stock), and the auto task is closed once its source is resolved. Safe
+  // to repeat — uniq_tasks_source stops a second task per source record.
+  const autoTasks = createServiceRoleClientUnchecked();
+  const { data: autoResult, error: autoError } = await autoTasks.rpc("sync_auto_tasks");
+  if (autoError) {
+    console.error("[tasks] sync_auto_tasks failed", autoError.message);
+    await logEntryError(createServiceRoleClient(), {
+      source: "system",
+      reason: `Auto-task sync failed: ${autoError.message}`,
+      referenceType: "task",
+      raisedByName: "System",
+    });
+  } else if (autoResult) {
+    // { created, completed } — visible in the scheduler's logs so a quiet run
+    // can be told apart from a run that did nothing.
+    console.info("[tasks] auto tasks", autoResult);
+  }
+
   // Unchecked client: drain_activity_queue() ships with the activity migration
   // and is not in the generated Database types (same reason the Inventory
   // module uses this factory).
