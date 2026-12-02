@@ -11,6 +11,7 @@ export const REPORT_TEXT_MAX = 90;
 export function shortReportText(text: string | null | undefined, max = REPORT_TEXT_MAX): string {
   if (!text) return "—";
   const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean) return "—";
   if (clean.length <= max) return clean;
   const cut = clean.slice(0, max);
   const lastSpace = cut.lastIndexOf(" ");
