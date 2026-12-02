@@ -62,6 +62,13 @@ export type SheetLine = {
   description: string;
   qty: number;
   unit: string;
+  /**
+   * What the Unit column prints. 2026-12-02 — "qty unit vale section me FT ka
+   * kya kaam hai": a piece counted once and billed by area printed "1 FT",
+   * which reads as one foot. The area lives in the Sq Ft column, so an area row
+   * shows "pcs" here and only a linear (as-billed) row keeps its length unit.
+   */
+  unitDisplay: string;
   /** Raw billed area in the bill's own unit (what the amount formula uses). */
   size: number;
   asBilled: boolean;
@@ -123,6 +130,7 @@ export type ShippingFigure = {
 };
 
 const LENGTH_WORD: Record<string, string> = { FT: "ft", MTR: "mtr", INCH: "in", YARD: "yd", CM: "cm" };
+const LENGTH_UNITS = new Set(["FT", "MTR", "INCH", "CM", "YARD"]);
 const SQ_UNIT_WORD: Record<string, string> = { FT: "ft", MTR: "mtr", INCH: "in", YARD: "yd", CM: "cm" };
 const money2 = (n: number) => Math.round(n * 100) / 100;
 const fmt = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -197,6 +205,7 @@ export function computePurchaseBillSheet(args: {
       description: r.work_description ?? "—",
       qty,
       unit: r.qty_unit ?? "FT",
+      unitDisplay: asBilled ? (r.qty_unit ?? "FT") : LENGTH_UNITS.has(r.qty_unit ?? "FT") ? "pcs" : (r.qty_unit ?? "pcs"),
       size,
       asBilled,
       sizeSqFt: sqFt,

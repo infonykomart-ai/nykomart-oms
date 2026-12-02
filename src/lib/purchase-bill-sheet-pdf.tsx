@@ -191,7 +191,7 @@ function SheetPdfDocument({ sheet }: { sheet: PurchaseBillSheetPdfData }) {
             <Text style={styles.cItem}>{l.description}</Text>
             <Text style={styles.cSize}>{l.typeSize}</Text>
             <Text style={styles.cQty}>{l.qty}</Text>
-            <Text style={styles.cUnit}>{l.unit}</Text>
+            <Text style={styles.cUnit}>{l.unitDisplay}</Text>
             <View style={styles.cSqft}>
               <Text>{l.sizeDisplay}</Text>
               {l.sizeSubNote ? <Text style={styles.note}>{l.sizeSubNote}</Text> : null}

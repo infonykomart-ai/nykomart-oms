@@ -52,6 +52,7 @@ import { logAudit } from "@/lib/audit/log-audit";
 import { groupBills } from "@/lib/bill-grouping";
 import { round2 } from "@/lib/round-off";
 import { apportionByWeight, nextGroupTotal } from "@/lib/ledger/apportion";
+import { checkPostAmount } from "@/lib/ledger/post-amount";
 import { resolveOrderByReference, sanitizeSearchTerm } from "@/lib/orders/find-order";
 // 2026-10-21 — the field-by-field diff written to the audit chain (pure, so it
 // is testable outside this server-action module).
@@ -2180,20 +2181,17 @@ export async function sendPurchaseBillInvoiceToFinance(
   ) / 100;
   const enteredAmount = Math.round(numOrZero(formData, "total_amt") * 100) / 100;
   const reviewedAmount = str(formData, "confirm_reviewed_amount") === "1";
-  const cumulativeTarget = Math.round((postedSum + enteredAmount) * 100) / 100;
-  const amountGap = Math.round((invoiceGross - cumulativeTarget) * 100) / 100;
-  if (Math.abs(amountGap) > 0.01 && !reviewedAmount) {
-    const alreadyNote =
-      postedSum > 0 ? ` ₹${postedSum.toFixed(2)} of this invoice is already booked, so this form should carry ₹${(invoiceGross - postedSum).toFixed(2)}.` : "";
-    return {
-      error:
-        `This invoice's ${invoiceRows.length} item${invoiceRows.length === 1 ? "" : "s"} add up to ₹${invoiceGross.toFixed(2)}, but ₹${cumulativeTarget.toFixed(2)} is being posted ` +
-        `(${amountGap > 0 ? "short by" : "more by"} ₹${Math.abs(amountGap).toFixed(2)}).` +
-        alreadyNote +
-        ` Nothing on this bill was adjusted, so the Finance ledger would hold a figure the bill does not support.` +
-        ` Post ₹${invoiceGross.toFixed(2)} in total, or tick “Post this reviewed amount” if the difference is agreed (discount / short supply).`,
-      success: null,
-    };
+  // 2026-12-02 — the rule lives in checkPostAmount() so it is unit-tested
+  // (src/lib/ledger/post-amount.test.ts) instead of only inside this action.
+  const amountCheck = checkPostAmount({
+    invoiceGross,
+    postedSum,
+    enteredAmount,
+    reviewed: reviewedAmount,
+    itemCount: invoiceRows.length,
+  });
+  if (!amountCheck.ok) {
+    return { error: amountCheck.error, success: null };
   }
 
   if (unpostedRows.length === 0) {

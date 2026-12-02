@@ -1535,6 +1535,14 @@ export async function probeMigrations(
         { name: "employee_daily_reports.events_total", promise: hasColumn(client, "employee_daily_reports", "events_total") },
         { name: "employee_daily_reports.active_minutes", promise: hasColumn(client, "employee_daily_reports", "active_minutes") },
       ]),
+    probe("db/2026-12-02c-task-sessions.sql", "Task sessions, status history and per-day task totals (Phase 4)",
+      "Task Start/Pause still works, but no work interval is stored, so a task's time cannot be reported per day and cancelled/reopened tasks leave no trail.",
+      [
+        { name: "task_sessions table", promise: hasColumn(client, "task_sessions", "started_at") },
+        { name: "task_status_history table", promise: hasColumn(client, "task_status_history", "to_status") },
+        { name: "tasks.source_id", promise: hasColumn(client, "tasks", "source_id") },
+        { name: "employee_daily_reports.task_seconds", promise: hasColumn(client, "employee_daily_reports", "task_seconds") },
+      ]),
   ]);
 }
 

@@ -410,7 +410,9 @@ async function PurchaseBillReportInner({ id, searchParams }: { id: string; searc
                       entered on the bill itself — never a blank cell. */}
                   <td className="py-1 pr-2">{r.typeSize}</td>
                   <td className="py-1 pr-2 text-right">{r.qty}</td>
-                  <td className="py-1 pr-2">{r.unit}</td>
+                  {/* 2026-12-02 — "FT" belongs to the Sq Ft column; an area row
+                      shows the counted unit (pcs) here. */}
+                  <td className="py-1 pr-2">{r.unitDisplay}</td>
                   {/* 2026-12-02 — printed from the shared computation
                       (sizeDisplay / sizeSubNote), so this cell, the dialog and the
                       PDF cannot show a different Sq Ft rule. */}
