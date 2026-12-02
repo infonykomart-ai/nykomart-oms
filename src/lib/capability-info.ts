@@ -20,7 +20,7 @@ export type CapabilityInfo = {
   hideWhenAny?: string[];
   /**
    * Launcher grouping: tiles in the same group collapse into ONE dashboard
-   * tile (see `dashboardTilesFor` and `ADMIN_TOOLS_TILE`) instead of taking
+   * tile (see `launcherTilesFor` and `ADMIN_TOOLS_TILE`) instead of taking
    * a card each in the home grid. They stay separate in the sidebar/dock.
    */
   group?: "admin_tools";
@@ -343,12 +343,13 @@ export const ADMIN_TOOLS_TILE: CapabilityInfo = {
 };
 
 /**
- * Dashboard-home tiles: `capabilityTilesFor()` with the admin tools collapsed
- * into ONE "Admin Tools" tile (placed where the first of them would have sat).
- * The sidebar and the dock keep the individual tiles — there space is not the
- * problem, and one click fewer matters.
+ * Launcher tiles (home grid, sidebar, dock): `capabilityTilesFor()` with the
+ * admin tools collapsed into ONE "Admin Tools" tile, placed where the first of
+ * them would have sat. 2026-12-02 — the owner asked for the same collapse in
+ * all three surfaces: "sidebar aur dock me bhi ye admin screens alag-alag dikh
+ * rahe hain — wahan bhi ek hi Admin Tools entry banao".
  */
-export function dashboardTilesFor(capabilities: string[]): CapabilityInfo[] {
+export function launcherTilesFor(capabilities: string[]): CapabilityInfo[] {
   const tiles = capabilityTilesFor(capabilities);
   if (!tiles.some((t) => t.group === "admin_tools")) return tiles;
   const out: CapabilityInfo[] = [];

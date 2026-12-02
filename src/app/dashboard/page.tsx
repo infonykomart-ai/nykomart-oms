@@ -1,5 +1,5 @@
 import { getAuthedEmployee } from "@/lib/auth/require-capability";
-import { dashboardTilesFor } from "@/lib/capability-info";
+import { launcherTilesFor } from "@/lib/capability-info";
 import { NavTile, NavTileGrid } from "@/components/nav-tile";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { checkSchemaStatus } from "@/lib/db/schema-status";
@@ -18,7 +18,7 @@ export default async function DashboardHome() {
   // 2026-12-02 — grouped launcher: the admin tools (Help Centre, Audit Log,
   // Automation, AI Companion, Error Tab) are ONE "Admin Tools" card here
   // instead of five, at the owner's request. /dashboard/admin-tools lists them.
-  const tiles = dashboardTilesFor(employee.capabilities);
+  const tiles = launcherTilesFor(employee.capabilities);
 
   // 2026-10-21 — "admin ko dikhta nahi ki kaunsi migration abhi bhi pending
   // hai": a pending SQL file degrades features through tolerant column
