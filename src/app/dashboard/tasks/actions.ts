@@ -491,6 +491,93 @@ export async function markTaskDone(id: string): Promise<TimerActionResult & { su
   };
 }
 
+export type TaskStatusActionResult = {
+  error: string | null;
+  success: boolean;
+  status: string | null;
+  timeSpentSeconds: number;
+};
+
+/**
+ * 2026-12-02c (Phase 4) — the two task-screen status buttons.
+ *
+ * The status change, the task_status_history row and the banking of a timer
+ * that is still running all happen inside the database functions created by
+ * db/2026-12-02c-task-sessions.sql. The screen only calls them, so a Cancel or
+ * Reopen can never land without its trail.
+ */
+async function callTaskStatusRpc(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  fn: "cancel_task" | "reopen_task",
+  args: { p_task_id: string; p_reason: string | null }
+): Promise<string | null> {
+  // The generated Database type predates these two functions, so the call is
+  // typed here rather than regenerating every table type for two RPCs.
+  const client = supabase as unknown as {
+    rpc: (name: string, params: Record<string, unknown>) => Promise<{ error: { message: string } | null }>;
+  };
+  const { error } = await client.rpc(fn, args);
+  return error?.message ?? null;
+}
+
+export async function cancelOwnTask(id: string, reason?: string): Promise<TaskStatusActionResult> {
+  const employee = await requireCapability("task_management");
+  const supabase = createServiceRoleClient();
+  const { data: existing } = await supabase
+    .from("tasks")
+    .select("id, status, time_spent_seconds")
+    .eq("id", id)
+    .eq("assigned_to_employee_id", employee.id)
+    .maybeSingle();
+  if (!existing) return { error: "Task not found.", success: false, status: null, timeSpentSeconds: 0 };
+  if (existing.status === "Done") {
+    return { error: "A completed task can't be cancelled.", success: false, status: null, timeSpentSeconds: existing.time_spent_seconds };
+  }
+
+  const rpcError = await callTaskStatusRpc(supabase, "cancel_task", { p_task_id: id, p_reason: reason?.trim() || null });
+  if (rpcError) return { error: rpcError, success: false, status: null, timeSpentSeconds: existing.time_spent_seconds };
+
+  const { data: after } = await supabase.from("tasks").select("status, time_spent_seconds").eq("id", id).single();
+  revalidatePath("/dashboard/tasks");
+  revalidatePath("/dashboard/attendance");
+  revalidatePath("/dashboard/attendance/admin");
+  return {
+    error: null,
+    success: true,
+    status: after?.status ?? "Cancelled",
+    timeSpentSeconds: after?.time_spent_seconds ?? existing.time_spent_seconds,
+  };
+}
+
+export async function reopenOwnTask(id: string, reason?: string): Promise<TaskStatusActionResult> {
+  const employee = await requireCapability("task_management");
+  const supabase = createServiceRoleClient();
+  const { data: existing } = await supabase
+    .from("tasks")
+    .select("id, status, time_spent_seconds")
+    .eq("id", id)
+    .eq("assigned_to_employee_id", employee.id)
+    .maybeSingle();
+  if (!existing) return { error: "Task not found.", success: false, status: null, timeSpentSeconds: 0 };
+  if (existing.status === "Pending" || existing.status === "In Progress") {
+    return { error: "This task is already open.", success: false, status: null, timeSpentSeconds: existing.time_spent_seconds };
+  }
+
+  const rpcError = await callTaskStatusRpc(supabase, "reopen_task", { p_task_id: id, p_reason: reason?.trim() || null });
+  if (rpcError) return { error: rpcError, success: false, status: null, timeSpentSeconds: existing.time_spent_seconds };
+
+  const { data: after } = await supabase.from("tasks").select("status, time_spent_seconds").eq("id", id).single();
+  revalidatePath("/dashboard/tasks");
+  revalidatePath("/dashboard/attendance");
+  revalidatePath("/dashboard/attendance/admin");
+  return {
+    error: null,
+    success: true,
+    status: after?.status ?? "Pending",
+    timeSpentSeconds: after?.time_spent_seconds ?? existing.time_spent_seconds,
+  };
+}
+
 /** Assigner can cancel a task they created, as long as it isn't already Done. */
 export async function cancelTask(id: string): Promise<SimpleActionState> {
   const employee = await requireCapability("task_management");

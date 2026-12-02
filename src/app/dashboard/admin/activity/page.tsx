@@ -80,7 +80,9 @@ export default async function ActivityLogPage({ searchParams }: { searchParams: 
   // above — never typed in, so it cannot drift from the log.
   const { data: dailyRaw } = await supabase
     .from("employee_daily_reports")
-    .select("id, employee_id, report_date, events_total, active_minutes, orders_created, bills_created, failures, modules, first_event_at, last_event_at")
+    .select(
+      "id, employee_id, report_date, events_total, active_minutes, orders_created, bills_created, failures, modules, first_event_at, last_event_at, task_seconds, tasks_completed"
+    )
     .in("company_id", employee.companyIds)
     .gte("report_date", from)
     .lte("report_date", to)
@@ -93,6 +95,9 @@ export default async function ActivityLogPage({ searchParams }: { searchParams: 
     report_date: string;
     events_total: number;
     active_minutes: number;
+    // Phase 4 (2026-12-02c): task time and completions are part of the same day.
+    task_seconds: number;
+    tasks_completed: number;
     orders_created: number;
     bills_created: number;
     failures: number;
@@ -276,6 +281,8 @@ export default async function ActivityLogPage({ searchParams }: { searchParams: 
                 <th className="px-3 py-2">Employee</th>
                 <th className="px-3 py-2 text-right">Actions</th>
                 <th className="px-3 py-2 text-right">Active min</th>
+                <th className="px-3 py-2 text-right">Task time</th>
+                <th className="px-3 py-2 text-right">Tasks done</th>
                 <th className="px-3 py-2 text-right">Orders</th>
                 <th className="px-3 py-2 text-right">Bills</th>
                 <th className="px-3 py-2 text-right">Failures</th>
@@ -296,6 +303,10 @@ export default async function ActivityLogPage({ searchParams }: { searchParams: 
                     <td className="px-3 py-1.5">{nameById.get(r.employee_id) ?? r.employee_id.slice(0, 8)}</td>
                     <td className="px-3 py-1.5 text-right font-medium">{r.events_total}</td>
                     <td className="px-3 py-1.5 text-right text-slate-600">{r.active_minutes}</td>
+                    <td className="px-3 py-1.5 text-right text-slate-600">
+                      {r.task_seconds > 0 ? `${Math.floor(r.task_seconds / 3600)}h ${Math.floor((r.task_seconds % 3600) / 60)}m` : "—"}
+                    </td>
+                    <td className="px-3 py-1.5 text-right">{r.tasks_completed || "—"}</td>
                     <td className="px-3 py-1.5 text-right">{r.orders_created || "—"}</td>
                     <td className="px-3 py-1.5 text-right">{r.bills_created || "—"}</td>
                     <td className={`px-3 py-1.5 text-right ${r.failures > 0 ? "font-semibold text-red-700" : "text-slate-400"}`}>

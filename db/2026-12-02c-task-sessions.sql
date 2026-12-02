@@ -31,10 +31,15 @@ COMMENT ON COLUMN tasks.source_table IS 'Phase 4 (2026-12-02c). Table a task was
 COMMENT ON COLUMN tasks.cancel_reason IS 'Phase 4. Why the task was cancelled; the full from→to trail lives in task_status_history.';
 
 -- "no duplicate task per source record": a generated task can only ever exist
--- once for a given (source_table, source_id). Hand-assigned tasks have no
--- source_id, so the partial index leaves them alone.
+-- once for a given (company_id, source_table, source_id). Hand-assigned tasks
+-- have no source_id, so the partial index leaves them alone.
+--
+-- 2026-12-02d — company_id joined the key. A source record belongs to one
+-- company, and the same source id can legitimately exist in two companies;
+-- keying on (source_table, source_id) alone made the second company's task
+-- insert fail with a unique violation.
 CREATE UNIQUE INDEX IF NOT EXISTS uniq_tasks_source
-  ON tasks (source_table, source_id)
+  ON tasks (company_id, source_table, source_id)
   WHERE source_id IS NOT NULL;
 
 -- ---------------------------------------------------------------------------

@@ -5,7 +5,7 @@
 // src/lib/attendance/timer.ts), matching the legacy tool's per-task ▶
 // Start / ⏸ Pause / ✔ Done buttons + live elapsed-time display.
 import { useEffect, useState } from "react";
-import { startTaskTimer, pauseTaskTimer, markTaskDone } from "./actions";
+import { startTaskTimer, pauseTaskTimer, markTaskDone, cancelOwnTask, reopenOwnTask } from "./actions";
 import { liveElapsedSeconds, liveElapsedSecondsForToday, formatDuration, formatISTTime } from "@/lib/attendance/timer";
 import { sortTasksByPriority, isCarriedForwardTask } from "./priority-order";
 
@@ -41,12 +41,16 @@ const STATUS_BADGE: Record<string, string> = {
   Pending: "bg-slate-100 text-slate-600",
   "In Progress": "bg-sky-100 text-sky-700",
   Done: "bg-green-100 text-green-700",
+  // 2026-12-02c (Phase 4) — a cancelled task stays on the screen so it can be
+  // reopened; it is no longer silently deleted.
+  Cancelled: "bg-slate-200 text-slate-600",
 };
 
 export function TaskList({ tasks }: { tasks: TaskRow[] }) {
   const [rows, setRows] = useState(tasks);
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     // Re-sync local rows whenever the server sends fresh tasks (e.g. after
@@ -85,6 +89,33 @@ export function TaskList({ tasks }: { tasks: TaskRow[] }) {
       setRows((prev) => prev.map((r) => (r.id === id ? { ...r, timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, lastPausedAt: result.lastPausedAt, todaySeconds: result.todaySeconds } : r)));
     }
   }
+  async function handleCancel(id: string) {
+    const reason = window.prompt("Cancel this task — reason (optional)?");
+    if (reason === null) return; // dismissed the prompt = change nothing
+    const result = await withPending(id, () => cancelOwnTask(id, reason));
+    if (result.error) {
+      setActionError(result.error);
+      return;
+    }
+    setActionError(null);
+    setRows((prev) =>
+      prev.map((r) =>
+        r.id === id
+          ? { ...r, status: result.status ?? "Cancelled", timerStartedAt: null, timeSpentSeconds: result.timeSpentSeconds, lastPausedAt: new Date().toISOString() }
+          : r
+      )
+    );
+  }
+  async function handleReopen(id: string) {
+    if (!window.confirm("Reopen this task? Its history stays on record.")) return;
+    const result = await withPending(id, () => reopenOwnTask(id));
+    if (result.error) {
+      setActionError(result.error);
+      return;
+    }
+    setActionError(null);
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, status: result.status ?? "Pending", timeSpentSeconds: result.timeSpentSeconds } : r)));
+  }
   async function handleDone(id: string) {
     const result = await withPending(id, () => markTaskDone(id));
     if (!result.error) {
@@ -102,6 +133,7 @@ export function TaskList({ tasks }: { tasks: TaskRow[] }) {
 
   return (
     <div className="space-y-2">
+      {actionError && <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{actionError}</p>}
       {/* 2026-10-09 — assignment-order priority list (see
           ./priority-order.ts): carried-forward incomplete tasks on top,
           then today's/not-yet-finished in assignment order (earliest
@@ -139,7 +171,19 @@ export function TaskList({ tasks }: { tasks: TaskRow[] }) {
               </div>
             </div>
           </div>
-          {t.status !== "Done" && (
+          {t.status === "Cancelled" && (
+            <div className="mt-2 flex gap-2">
+              <button
+                type="button"
+                disabled={pendingIds.has(t.id)}
+                onClick={() => handleReopen(t.id)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                ↻ Reopen
+              </button>
+            </div>
+          )}
+          {t.status !== "Done" && t.status !== "Cancelled" && (
             <div className="mt-2 flex gap-2">
               <button
                 type="button"
@@ -164,6 +208,14 @@ export function TaskList({ tasks }: { tasks: TaskRow[] }) {
                 className="rounded-lg bg-slate-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 ✔ Done
+              </button>
+              <button
+                type="button"
+                disabled={pendingIds.has(t.id)}
+                onClick={() => handleCancel(t.id)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                ✕ Cancel
               </button>
             </div>
           )}
