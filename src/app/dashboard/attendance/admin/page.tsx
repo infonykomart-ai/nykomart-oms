@@ -4,6 +4,7 @@ import { AutoRefresh } from "@/components/auto-refresh";
 import { todayIST, addDaysToDateStr, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, summarizeCategories } from "@/lib/attendance/payroll";
 import { formatDuration, liveElapsedSeconds, liveElapsedSecondsForToday } from "@/lib/attendance/timer";
+import { shortReportText } from "@/lib/reports/short-text";
 import { EXPECTED_WORK_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
 import {
   attendanceScore,
@@ -808,7 +809,10 @@ export default async function AttendanceAdminPage({
                 ) : null}
                 <span className="font-medium tabular-nums text-amber-700">Consumed {formatDuration(l.time_spent_seconds)}</span>
               </div>
-              <p className="mt-1 text-slate-600">{l.description}</p>
+              {/* 2026-12-02 — short line, full text on hover. */}
+              <p className="mt-1 text-slate-600" title={l.description ?? undefined}>
+                {shortReportText(l.description)}
+              </p>
             </div>
           ))}
         </div>
@@ -984,7 +988,10 @@ export default async function AttendanceAdminPage({
                       <Pill tone="green">{l.work_status ?? "—"}</Pill>
                       <span className="font-medium tabular-nums text-amber-700">{formatDuration(l.time_spent_seconds)}</span>
                     </div>
-                    <p className="mt-1 text-slate-600">{l.description}</p>
+                    {/* 2026-12-02 — short line, full text on hover. */}
+              <p className="mt-1 text-slate-600" title={l.description ?? undefined}>
+                {shortReportText(l.description)}
+              </p>
                   </div>
                 ))}
                 {perfLogs.length === 0 && <p className="text-xs text-slate-400">Nothing submitted in this range yet.</p>}

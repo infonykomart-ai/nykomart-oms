@@ -5,6 +5,7 @@ import { categorizeMonth, summarizeCategories, type DayCategory } from "@/lib/at
 import { carryOverPendingDailyLogs } from "@/lib/attendance/carry-over";
 import { materializeWorkPlanTemplatesForToday } from "@/lib/attendance/work-plan-templates";
 import { formatDuration } from "@/lib/attendance/timer";
+import { shortReportText } from "@/lib/reports/short-text";
 import { EXPECTED_WORK_MINUTES, ANOMALY_THRESHOLD_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
 import {
   attendanceScore,
@@ -646,7 +647,11 @@ export default async function AttendancePage({
                 <span className="ml-2 text-slate-400">[{l.category ?? "—"}]</span>
                 <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-slate-500">{l.work_status ?? "—"}</span>
                 <span className="ml-2 text-amber-700">Consumed {formatDuration(l.time_spent_seconds)}</span>
-                <p className="mt-0.5 text-slate-600">{l.description}</p>
+                {/* 2026-12-02 — the report stays a list of one-liners; the full
+                    text is on the task and in the stored row (title shows it). */}
+                <p className="mt-0.5 text-slate-600" title={l.description ?? undefined}>
+                  {shortReportText(l.description)}
+                </p>
               </div>
             ))}
           </div>

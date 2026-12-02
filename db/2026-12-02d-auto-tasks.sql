@@ -6,24 +6,26 @@
 -- db/2026-12-02c-task-sessions.sql, so sync_auto_tasks() can run as often as
 -- the cron likes.
 --
+-- WHAT A "SOURCE RECORD" MEANS FOR BILLS (2026-12-02d, second pass):
+--   * A vendor invoice is ONE piece of finance work. In this database vendor
+--     invoice "06" of M/s RUKSAR BANO exists as ten bill_pass_register rows
+--     (ten POs, ten amounts, one physical invoice). Ten identical "awaiting
+--     finance" tasks for one invoice is noise, so bills are grouped BY VENDOR
+--     INVOICE (company + party + vendor_invoice_no) into one task, whose
+--     description carries the bill count and the invoice total. The task is
+--     closed once every bill in that group has left 'Pending'.
+--   * A bill with no vendor_invoice_no cannot be grouped honestly, so it stays
+--     one task per bill.
+--   * Returns, held orders and low stock stay one task per record — those are
+--     genuinely separate pieces of work.
+--
 -- Two directions, in one function:
 --   1. open the task for a source that needs attention,
---   2. mark the auto task Done once its source is resolved — an approved bill,
---      a decided return, a released order, replenished stock. Nobody has to
---      clean the task list by hand.
---
--- What counts as each source (documented because the schema allows more than one
--- reading):
---   * Purchase bill awaiting finance — bill_pass_register.approval_status =
---     'Pending'. Bills are approved L1 -> L2 in Finance, so "pending" is exactly
---     "finance has not passed it yet".
---   * Return awaiting approval — return_requests.status outside the decided
---     states (Rejected / Approved / Cancelled / Completed).
---   * Order on hold — orders.status = 'Hold'.
---   * Low stock — an active inventory_products row with min_stock_pcs > 0 whose
---     inventory_balances total (pcs, all warehouses) is below that minimum.
---     There is no FK from inventory_balances.variant_id to the product, so the
---     join runs by value through inventory_product_variants.
+--   2. mark the auto task Done — AND stop its timer — once the source is
+--      resolved (an approved invoice, a decided return, a released order,
+--      replenished stock). A task nobody can finish must not keep an open
+--      session behind it: closing the task banks the elapsed time and closes
+--      the session through trg_tasks_sync_session.
 --
 -- Assignee: the company's Finance employee for a bill awaiting finance (that is
 -- whose queue it is), otherwise the company's first active Admin/Owner, and if a
@@ -32,8 +34,7 @@
 -- SKIPPED: a task row needs an assignee (tasks.assigned_to_employee_id is NOT
 -- NULL), so a source that belongs to a company with no active employee cannot
 -- become a task. Those are counted and returned as `skipped` instead of being
--- dropped silently — today 54 of the 64 pending bills sit in two companies that
--- have no employees at all.
+-- dropped silently.
 --
 -- Called from /api/cron/activity-drain (same CRON_SECRET, safe to repeat).
 -- Additive and reversible: db/rollback/2026-12-02d-auto-tasks-down.sql.
@@ -63,21 +64,40 @@ BEGIN
   TRUNCATE tmp_auto_src;
 
   INSERT INTO tmp_auto_src (source_table, source_id, company_id, finance, description, priority)
-  -- 1. Purchase bill awaiting finance
-  -- Party + amount in the description: several rows of the same vendor invoice
-  -- otherwise produce ten indistinguishable "Purchase bill 06" lines.
+  -- 1a. Purchase bill awaiting finance — grouped by vendor invoice. source_id is
+  -- a deterministic id of (company, party, vendor invoice no), so re-runs land on
+  -- the same task and the unique index keeps it single.
   SELECT 'bill_pass_register',
-         b.id,
+         md5(concat_ws('|', b.company_id::text, b.party_id::text, btrim(b.vendor_invoice_no)))::uuid,
          b.company_id,
          true,
-         'Purchase bill ' || COALESCE(NULLIF(btrim(b.invoice_no), ''), b.vendor_invoice_no, '') ||
+         'Vendor invoice ' || btrim(b.vendor_invoice_no) ||
            COALESCE(' · ' || p.name, '') ||
-           ' · ₹' || to_char(COALESCE(b.total_amt, 0), 'FM999G999G990D00') ||
-           ' is awaiting finance approval',
+           ' · ' || count(*) || ' bill' || CASE WHEN count(*) = 1 THEN '' ELSE 's' END ||
+           ' · ₹' || to_char(COALESCE(sum(b.total_amt), 0), 'FM999G999G990D00') ||
+           ' awaiting finance approval',
          'High'
     FROM bill_pass_register b
     LEFT JOIN parties p ON p.id = b.party_id
    WHERE b.approval_status = 'Pending'
+     AND b.vendor_invoice_no IS NOT NULL
+     AND btrim(b.vendor_invoice_no) <> ''
+   GROUP BY b.company_id, b.party_id, btrim(b.vendor_invoice_no), p.name
+  UNION ALL
+  -- 1b. A pending bill with no vendor invoice number: one task per bill.
+  SELECT 'bill_pass_register',
+         b.id,
+         b.company_id,
+         true,
+         'Purchase bill ' || COALESCE(NULLIF(btrim(b.invoice_no), ''), b.id::text) ||
+           COALESCE(' · ' || p.name, '') ||
+           ' · ₹' || to_char(COALESCE(b.total_amt, 0), 'FM999G999G990D00') ||
+           ' awaiting finance approval',
+         'High'
+    FROM bill_pass_register b
+    LEFT JOIN parties p ON p.id = b.party_id
+   WHERE b.approval_status = 'Pending'
+     AND (b.vendor_invoice_no IS NULL OR btrim(b.vendor_invoice_no) = '')
   UNION ALL
   -- 2. Return awaiting approval
   SELECT 'return_requests',
@@ -169,11 +189,20 @@ BEGIN
             WHERE e.company_id = s.company_id AND e.active
          );
 
-  -- Close the auto task once its source is resolved. Only source records this
-  -- function owns are touched; hand-assigned tasks (source_id null) are not.
+  -- Close the auto task once its source is resolved, and STOP ITS TIMER: a
+  -- running timer would otherwise leave an open task_sessions row for work the
+  -- system just declared finished. Setting timer_started_at = NULL makes
+  -- trg_tasks_sync_session close the session, and the elapsed seconds are added
+  -- to the task's total exactly as a manual Pause would.
   UPDATE tasks t
      SET status = 'Done',
-         completed_at = COALESCE(t.completed_at, now())
+         completed_at = COALESCE(t.completed_at, now()),
+         time_spent_seconds = t.time_spent_seconds +
+           CASE WHEN t.timer_started_at IS NOT NULL
+                THEN GREATEST(0, floor(extract(epoch FROM (now() - t.timer_started_at))))::int
+                ELSE 0 END,
+         last_paused_at = CASE WHEN t.timer_started_at IS NOT NULL THEN now() ELSE t.last_paused_at END,
+         timer_started_at = NULL
    WHERE t.source_id IS NOT NULL
      AND t.status IN ('Pending', 'In Progress')
      AND t.source_table IN ('bill_pass_register', 'return_requests', 'orders', 'inventory_products')
@@ -192,6 +221,6 @@ REVOKE ALL ON FUNCTION sync_auto_tasks() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION sync_auto_tasks() TO service_role;
 
 COMMENT ON FUNCTION sync_auto_tasks() IS
-  'Phase 4 (2026-12-02d). Opens one task per source record that needs attention (bill awaiting finance, return awaiting approval, order on hold, low stock) and marks the auto task Done once its source is resolved. Idempotent: uniq_tasks_source stops a second task per source record. Returns {created, completed, skipped}; skipped counts sources whose company has no active employee to assign to.';
+  'Phase 4 (2026-12-02d). Opens one task per source record that needs attention (vendor invoice awaiting finance, return awaiting approval, order on hold, low stock) and marks the auto task Done — closing any running timer — once its source is resolved. Idempotent: uniq_tasks_source stops a second task per source record. Returns {created, completed, skipped}.';
 
 COMMIT;
