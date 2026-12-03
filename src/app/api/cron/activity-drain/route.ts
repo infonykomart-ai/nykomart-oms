@@ -8,7 +8,10 @@
 // Auth: the same CRON_SECRET bearer the existing cron routes use. Without the
 // secret configured it refuses (503) rather than running open.
 //
-// Schedule it from vercel.json (or any scheduler) — e.g. every 5 minutes. It is
+// Scheduled two ways: .github/workflows/activity-drain.yml every 10 minutes,
+// plus a once-a-day vercel.json entry as the fallback (Hobby plans reject
+// sub-daily crons and fail every deployment, so vercel.json cannot hold the
+// 10-minute schedule). It is
 // safe to call repeatedly: rows already processed are skipped, and
 // FOR UPDATE SKIP LOCKED means two overlapping runs cannot double-process one
 // row.

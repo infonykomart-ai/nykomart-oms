@@ -45,6 +45,8 @@ export type TaskForKpi = {
   created_at: string; // ISO instant
   completed_at: string | null; // ISO instant
   time_spent_seconds: number | null;
+  /** Phase 5 (2026-12-02g) — closed break seconds; worked = spent - breaks. */
+  break_seconds?: number | null;
 };
 
 export type WorkLogForKpi = {
@@ -382,8 +384,12 @@ export type PeriodKpis = {
   target: TargetKpis;
   submission: SubmissionKpis;
   time: TimeEstimateKpis;
-  /** total time_spent_seconds across tasks in scope */
+  /** total time_spent_seconds across tasks in scope (gross, includes breaks) */
   taskHours: number | null;
+  /** Phase 5 — total closed break time across tasks in scope, in hours */
+  breakHours: number | null;
+  /** Phase 5 — taskHours minus breakHours (never negative) */
+  workedTaskHours: number | null;
 };
 
 /**
@@ -397,6 +403,12 @@ export function buildPeriodKpis(
 ): PeriodKpis {
   const t = dedupeById(tasks);
   const spentSeconds = t.reduce((s, x) => s + (Number.isFinite(x.time_spent_seconds) ? Number(x.time_spent_seconds) : 0), 0);
+  // Phase 5 — break time is part of the same total; worked time is what is left
+  // after subtracting it, and it can never go below zero (a bad row must not
+  // print "-2h worked").
+  const breakSeconds = t.reduce((s, x) => s + (Number.isFinite(x.break_seconds ?? 0) ? Number(x.break_seconds ?? 0) : 0), 0);
+  const workedSecondsTotal = Math.max(0, spentSeconds - breakSeconds);
+  const round1 = (seconds: number) => Math.round((seconds / 3600) * 10) / 10;
   return {
     tasks: taskCompletionKpis(t),
     onTime: onTimeKpis(t, asOfISTDate),
@@ -404,6 +416,8 @@ export function buildPeriodKpis(
     target: targetAchievementKpis(workLogs),
     submission: submissionKpis(workLogs),
     time: timeEstimateKpis(workLogs),
-    taskHours: t.length > 0 ? Math.round((spentSeconds / 3600) * 10) / 10 : null,
+    taskHours: t.length > 0 ? round1(spentSeconds) : null,
+    breakHours: t.length > 0 ? round1(breakSeconds) : null,
+    workedTaskHours: t.length > 0 ? round1(workedSecondsTotal) : null,
   };
 }

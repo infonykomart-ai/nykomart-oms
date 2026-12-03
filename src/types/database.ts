@@ -11539,6 +11539,8 @@ export type Database = {
           time_spent_seconds: number;
           first_started_at: string | null;
           last_paused_at: string | null;
+          /** Phase 5 (2026-12-02g): closed break time; worked = time_spent - this. */
+          break_seconds: number;
         };
         Insert: {
           id?: string;
@@ -11557,6 +11559,7 @@ export type Database = {
           time_spent_seconds?: number;
           first_started_at?: string | null;
           last_paused_at?: string | null;
+          break_seconds?: number;
         };
         Update: {
           id?: string;
@@ -11575,6 +11578,7 @@ export type Database = {
           time_spent_seconds?: number;
           first_started_at?: string | null;
           last_paused_at?: string | null;
+          break_seconds?: number;
         };
         Relationships: [
           {

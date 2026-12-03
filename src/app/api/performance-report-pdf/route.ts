@@ -75,6 +75,14 @@ export async function POST(request: Request) {
       detail: s.target.withBoth > 0 ? `${qty(s.target.actualQty)} / ${qty(s.target.plannedQty)}` : "no target entered",
     },
     { label: "Avg turnaround", value: hours(s.turnaround.avgHours), detail: `median ${hours(s.turnaround.medianHours)}` },
+    // Phase 5 — worked time is the gross task time minus the breaks recorded on
+    // those same tasks; the break line is printed next to it so a reader can see
+    // what was subtracted instead of having to trust one number.
+    {
+      label: "Worked time",
+      value: hours(s.workedTaskHours),
+      detail: `${hours(s.taskHours)} on tasks · ${hours(s.breakHours)} breaks`,
+    },
     {
       label: "Report discipline",
       value: pct(s.submission.submissionRatePct),
@@ -93,6 +101,8 @@ export async function POST(request: Request) {
     onTimeRate: r.onTimeRate,
     avgTurnaroundHours: r.avgTurnaroundHours,
     taskHours: r.taskHours,
+    breakHours: r.breakHours,
+    workedTaskHours: r.workedTaskHours,
     logs: r.logs,
     submittedLogs: r.submittedLogs,
     plannedQty: r.plannedQty,
@@ -125,6 +135,8 @@ export async function POST(request: Request) {
       overdue: s.onTime.overdue,
       onTimeRate: s.onTime.onTimeRatePct,
       taskHours: s.taskHours,
+      breakHours: s.breakHours,
+      workedTaskHours: s.workedTaskHours,
       logs: s.submission.logged,
       submittedLogs: s.submission.submitted,
       plannedQty: s.target.plannedQty,

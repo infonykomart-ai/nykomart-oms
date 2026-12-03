@@ -6,9 +6,10 @@
 #   snapshot-<runId>.xlsx, snapshot-<runId>.pdf, manifest.json
 # Nothing is stored in GitHub — this workflow is only the clock.
 #
-# WHY GITHUB ACTIONS: the project's hosting plan already uses both of its cron
-# slots (see the header of src/app/api/cron/poll-fedex-tracking/route.ts), and
-# a third vercel.json entry silently blocks every future deployment.
+# WHY GITHUB ACTIONS: the project's host is on the Vercel Hobby plan, which
+# only accepts once-a-day crons — every sub-daily expression fails the whole
+# deployment. Same reason the 10-minute activity drain lives in
+# .github/workflows/activity-drain.yml instead of vercel.json.
 #
 # REQUIRED repository secret:
 #   CRON_SECRET      the same value as the deployment's CRON_SECRET env var

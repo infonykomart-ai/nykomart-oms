@@ -35,6 +35,9 @@ export type EmployeePerfRow = {
   completedLate: number;
   avgTurnaroundHours: number | null;
   taskHours: number | null;
+  /** Phase 5 — closed break hours and worked hours (taskHours minus breaks) */
+  breakHours: number | null;
+  workedTaskHours: number | null;
   logs: number;
   submittedLogs: number;
   draftLogs: number;
@@ -53,7 +56,7 @@ export type PerformanceReportData = {
 };
 
 const TASK_COLS =
-  "id, company_id, assigned_to_employee_id, status, priority, deadline, created_at, completed_at, time_spent_seconds";
+  "id, company_id, assigned_to_employee_id, status, priority, deadline, created_at, completed_at, time_spent_seconds, break_seconds";
 const LOG_COLS =
   "id, employee_id, company_id, log_date, work_status, target_qty, qty_done, estimated_time_minutes, time_spent_seconds, submitted_at";
 
@@ -69,6 +72,7 @@ type TaskRow = {
   created_at: string;
   completed_at: string | null;
   time_spent_seconds: number | null;
+  break_seconds: number | null;
 };
 type LogRow = {
   id: string;
@@ -91,6 +95,7 @@ const toTask = (r: TaskRow): TaskForKpi => ({
   created_at: r.created_at,
   completed_at: r.completed_at,
   time_spent_seconds: r.time_spent_seconds === null ? null : Number(r.time_spent_seconds),
+  break_seconds: r.break_seconds === null ? null : Number(r.break_seconds),
 });
 
 const toLog = (r: LogRow): WorkLogForKpi => ({
@@ -199,6 +204,8 @@ export async function buildPerformanceReport(
       completedLate: k.onTime.completedLate,
       avgTurnaroundHours: k.turnaround.avgHours,
       taskHours: k.taskHours,
+      breakHours: k.breakHours,
+      workedTaskHours: k.workedTaskHours,
       logs: k.submission.logged,
       submittedLogs: k.submission.submitted,
       draftLogs: k.submission.draft,

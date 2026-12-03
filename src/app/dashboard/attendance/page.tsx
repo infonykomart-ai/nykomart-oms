@@ -1,5 +1,5 @@
 import { requireCapability } from "@/lib/auth/require-capability";
-import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
+import { createClient, createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { todayIST, addDaysToDateStr, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, summarizeCategories, type DayCategory } from "@/lib/attendance/payroll";
 import { carryOverPendingDailyLogs } from "@/lib/attendance/carry-over";
@@ -385,7 +385,7 @@ export default async function AttendancePage({
       supabase.from("stores").select("name").in("company_id", employee.companyIds).eq("active", true).order("name"),
       taskSupabase
         .from("tasks")
-        .select("id, website, category, priority, deadline, status, description, created_at, timer_started_at, time_spent_seconds, first_started_at, last_paused_at, assigned_by_employee_id")
+        .select("id, website, category, priority, deadline, status, description, created_at, timer_started_at, time_spent_seconds, first_started_at, last_paused_at, assigned_by_employee_id, break_seconds")
         .eq("assigned_to_employee_id", employee.id)
         // 2026-10-09 — base order only; TaskList re-sorts into the
         // assignment-order priority list (carried-forward first, earliest
@@ -426,6 +426,22 @@ export default async function AttendancePage({
       for (const r of todayRows ?? []) todaySecondsByTaskId.set(r.task_id, r.seconds_spent);
     }
 
+    // Phase 5 (2026-12-02g) — is any of MY tasks on an open break right now?
+    // At most one open row per task (unique index), and the page needs it to
+    // show "On break" instead of silently overstating worked time.
+    const breakStartedByTaskId = new Map<string, string>();
+    if (myTaskIds.length) {
+      // task_breaks is Phase 5 (db/2026-12-02g) and not in the generated
+      // Database type yet — the unchecked client keeps this honest instead of
+      // widening the type for one query (same pattern as Inventory).
+      const { data: openBreaks } = await createServiceRoleClientUnchecked()
+        .from("task_breaks")
+        .select("task_id, started_at")
+        .in("task_id", myTaskIds)
+        .is("ended_at", null);
+      for (const b of openBreaks ?? []) breakStartedByTaskId.set(b.task_id, b.started_at);
+    }
+
     // assignTask() allows cross-company assignment, so fetch any
     // referenced employee id that isn't already covered — same pattern as
     // the old standalone /dashboard/tasks page. (Now largely redundant
@@ -458,6 +474,8 @@ export default async function AttendancePage({
       firstStartedAt: t.first_started_at,
       lastPausedAt: t.last_paused_at,
       todaySeconds: todaySecondsByTaskId.get(t.id) ?? 0,
+      breakSeconds: t.break_seconds ?? 0,
+      breakStartedAt: breakStartedByTaskId.get(t.id) ?? null,
     }));
 
     assignedByMeRows = (assignedByMe ?? []).map((t) => ({

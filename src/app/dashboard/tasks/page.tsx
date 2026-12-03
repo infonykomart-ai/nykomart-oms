@@ -1,5 +1,5 @@
 import { requireCapability } from "@/lib/auth/require-capability";
-import { createServiceRoleClient } from "@/lib/supabase/server";
+import { createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { todayIST } from "@/lib/attendance/ist-date";
 import { TaskRouteClient } from "./TaskRouteClient";
 
@@ -33,7 +33,7 @@ export default async function TasksPage() {
     supabase
       .from("tasks")
       .select(
-        "id, assigned_by_employee_id, assigned_to_employee_id, website, category, priority, deadline, status, description, created_at, timer_started_at, time_spent_seconds, first_started_at, last_paused_at"
+        "id, assigned_by_employee_id, assigned_to_employee_id, website, category, priority, deadline, status, description, created_at, timer_started_at, time_spent_seconds, first_started_at, last_paused_at, break_seconds"
       )
       .eq("assigned_to_employee_id", employee.id)
       .order("created_at", { ascending: true })
@@ -64,6 +64,10 @@ export default async function TasksPage() {
     timeSpentSeconds: number;
     firstStartedAt: string | null;
     lastPausedAt: string | null;
+    // Phase 5 (2026-12-02g): closed break time on the task + the start of its
+    // OPEN break (null when not on a break). Worked time = total − both.
+    breakSeconds: number;
+    breakStartedAt: string | null;
   };
 
   const taskRows: TaskRow[] = (tasks ?? []).map((t) => ({
@@ -81,6 +85,8 @@ export default async function TasksPage() {
     timeSpentSeconds: t.time_spent_seconds,
     firstStartedAt: t.first_started_at,
     lastPausedAt: t.last_paused_at,
+    breakSeconds: t.break_seconds ?? 0,
+    breakStartedAt: null,
   }));
 
   // A lightweight "today so far" surfacing: seconds committed to today's
@@ -88,7 +94,7 @@ export default async function TasksPage() {
   // the Daily Work Report block below auto-fills from it. No second
   // source of truth — it's the same column task_daily_time_log already
   // records for the Attendance page's own timer.
-  const [{ data: timeLogs }] = await Promise.all([
+  const [{ data: timeLogs }, { data: openBreaks }] = await Promise.all([
     supabase
       .from("task_daily_time_log")
       .select("task_id, log_date, seconds_spent")
@@ -97,7 +103,23 @@ export default async function TasksPage() {
       // task time read as 0 (or showed yesterday's) after midnight IST.
       // Same IST helper every timer action already uses.
       .eq("log_date", todayIST()),
+    // Phase 5 — a break that is still open (task_breaks is not in the generated
+    // Database type yet, hence the unchecked client, same pattern the Inventory
+    // module uses). At most one open row per task, by unique index.
+    createServiceRoleClientUnchecked()
+      .from("task_breaks")
+      .select("task_id, started_at")
+      .eq("employee_id", employee.id)
+      .is("ended_at", null),
   ]);
+  const openBreakByTaskId = new Map<string, string>();
+  for (const b of (openBreaks ?? []) as { task_id: string; started_at: string }[]) {
+    openBreakByTaskId.set(b.task_id, b.started_at);
+  }
+  for (const row of taskRows) {
+    row.breakStartedAt = openBreakByTaskId.get(row.id) ?? null;
+  }
+
   const todaySecondsByTaskId = new Map<string, number>();
   for (const l of timeLogs ?? []) {
     todaySecondsByTaskId.set(l.task_id, (todaySecondsByTaskId.get(l.task_id) ?? 0) + (l.seconds_spent ?? 0));

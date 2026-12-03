@@ -12,6 +12,34 @@ export function liveElapsedSeconds(row: { timeSpentSeconds: number; timerStarted
   return row.timeSpentSeconds + running;
 }
 
+/**
+ * 2026-12-02g (Phase 5) — worked time = session time minus the breaks taken
+ * inside it. A break does NOT pause the timer (a pause ends the session), so the
+ * session total is gross time and the report must subtract the breaks itself.
+ * Never negative: a row whose breaks outlast its session (a bad edit, a clock
+ * change) reads 0, not "-3m".
+ */
+export function workedSeconds(totalSeconds: number, breakSeconds: number): number {
+  // Clamp each side at 0 BEFORE subtracting: a negative break total must
+  // never turn into extra worked time (worked(-5, -10) used to read 5).
+  const total = Number.isFinite(totalSeconds) ? Math.max(0, Math.floor(totalSeconds)) : 0;
+  const breaks = Number.isFinite(breakSeconds) ? Math.max(0, Math.floor(breakSeconds)) : 0;
+  return Math.max(0, total - breaks);
+}
+
+/**
+ * The same figure while a break is OPEN: the closed breaks plus however long the
+ * running break has lasted, subtracted live — so the number on screen is the one
+ * the database will store the moment the break ends.
+ */
+export function liveWorkedSeconds(
+  row: { totalSeconds: number; breakSeconds: number; breakStartedAt: string | null },
+  nowMs: number
+): number {
+  const open = row.breakStartedAt ? Math.max(0, Math.floor((nowMs - new Date(row.breakStartedAt).getTime()) / 1000)) : 0;
+  return workedSeconds(row.totalSeconds, row.breakSeconds + open);
+}
+
 /** "1h 24m" / "24m 05s" / "0m 12s" — compact, matches the legacy tool's elapsed-time display */
 export function formatDuration(totalSeconds: number): string {
   const s = Math.max(0, Math.floor(totalSeconds));

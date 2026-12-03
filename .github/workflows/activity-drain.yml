@@ -1,0 +1,67 @@
+# Activity + auto-task drain, every 10 minutes (2026-12-03).
+#
+# Calls /api/cron/activity-drain with the same bearer token the other cron
+# routes use. The route drains the activity outbox (drain_activity_queue),
+# syncs auto tasks (sync_auto_tasks) and rebuilds the daily activity reports.
+#
+# WHY GITHUB ACTIONS: vercel.json keeps the same route on a daily schedule so
+# the Hobby plan accepts the deployment — a sub-daily cron fails every deploy
+# ("Hobby accounts are limited to daily cron jobs. This cron expression would
+# run more than once per day."). This workflow is the 10-minute clock; the
+# Vercel cron is the once-a-day safety net if Actions is paused.
+#
+# REQUIRED repository secret:
+#   CRON_SECRET      the same value as the deployment's CRON_SECRET env var
+# OPTIONAL repository variable/secret:
+#   BACKUP_APP_URL   defaults to https://www.nykoinfotech.com
+#
+# Safe to overlap: drain_activity_queue() uses FOR UPDATE SKIP LOCKED and the
+# auto-task sync is idempotent (uniq_tasks_source), so a run that overlaps
+# the daily Vercel cron cannot double-process a row.
+name: Activity Drain
+
+on:
+  schedule:
+    # Every 10 minutes. GitHub may delay a scheduled run under load; the next
+    # tick and the daily Vercel cron both catch up, and the drain is idempotent.
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger the drain
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          BACKUP_APP_URL: ${{ secrets.BACKUP_APP_URL }}
+        run: |
+          set -euo pipefail
+          base="${BACKUP_APP_URL:-https://www.nykoinfotech.com}"
+          base="${base%/}"
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "::error::CRON_SECRET is not set. Add it under Settings -> Secrets and variables -> Actions, using the same value as the deployment's CRON_SECRET."
+            exit 1
+          fi
+          echo "Draining via ${base}/api/cron/activity-drain"
+          status=$(curl -sS --max-time 60 -o response.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${base}/api/cron/activity-drain")
+          cat response.json || true
+          if [ "$status" != "200" ]; then
+            echo "::error::Drain failed with HTTP ${status} — see the response above."
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          with open("response.json") as fh:
+              data = json.load(fh)
+          print(
+              f"Drained: {data.get('processed')} processed, {data.get('failed')} failed, "
+              f"daily rows rebuilt: {data.get('daily', {}).get('rows')}"
+          )
+          PY

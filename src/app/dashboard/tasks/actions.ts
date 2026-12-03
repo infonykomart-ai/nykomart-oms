@@ -81,6 +81,10 @@ type TimerActionResult = {
   firstStartedAt: string | null;
   lastPausedAt: string | null;
   status: string | null;
+  // 2026-12-02g (Phase 5) — optional so every existing early-return stays valid;
+  // the timer buttons set them so the screen shows worked time immediately.
+  breakSeconds?: number;
+  breakStartedAt?: string | null;
   // 2026-09-09 — committed seconds for TODAY (IST) specifically, from
   // task_daily_time_log.
   todaySeconds: number;
@@ -322,7 +326,7 @@ export async function startTaskTimer(id: string): Promise<TimerActionResult> {
     })
     .eq("id", id)
     .eq("assigned_to_employee_id", employee.id)
-    .select("timer_started_at, time_spent_seconds, first_started_at, last_paused_at, status")
+    .select("timer_started_at, time_spent_seconds, first_started_at, last_paused_at, status, break_seconds")
     .single();
   if (error || !data) return { error: error?.message ?? "Could not start timer.", ...EMPTY_TIMER_RESULT };
   const { data: todayRow } = await supabase
@@ -341,6 +345,8 @@ export async function startTaskTimer(id: string): Promise<TimerActionResult> {
     lastPausedAt: data.last_paused_at,
     status: data.status,
     todaySeconds: todayRow?.seconds_spent ?? 0,
+    breakSeconds: data.break_seconds,
+    breakStartedAt: null,
   };
 }
 
@@ -380,7 +386,7 @@ export async function pauseTaskTimer(id: string): Promise<TimerActionResult> {
     .update({ timer_started_at: null, time_spent_seconds: existing.time_spent_seconds + elapsed, last_paused_at: nowIso })
     .eq("id", id)
     .eq("assigned_to_employee_id", employee.id)
-    .select("timer_started_at, time_spent_seconds, first_started_at, last_paused_at, status")
+    .select("timer_started_at, time_spent_seconds, first_started_at, last_paused_at, status, break_seconds")
     .single();
   if (error || !data) return { error: error?.message ?? "Could not pause timer.", ...EMPTY_TIMER_RESULT };
   const { todaySeconds, logDates } = await recordDailySegmentsAndGetToday(supabase, employee, id, startedAtIso, nowIso);
@@ -414,6 +420,8 @@ export async function pauseTaskTimer(id: string): Promise<TimerActionResult> {
     lastPausedAt: data.last_paused_at,
     status: data.status,
     todaySeconds,
+    breakSeconds: data.break_seconds,
+    breakStartedAt: null,
   };
 }
 
@@ -444,7 +452,7 @@ export async function markTaskDone(id: string): Promise<TimerActionResult & { su
     .update({ status: "Done", completed_at: nowIso, ...timerPatch })
     .eq("id", id)
     .eq("assigned_to_employee_id", employee.id)
-    .select("timer_started_at, time_spent_seconds, first_started_at, last_paused_at, status")
+    .select("timer_started_at, time_spent_seconds, first_started_at, last_paused_at, status, break_seconds")
     .single();
   if (error || !data) return { error: error?.message ?? "Could not complete task.", success: false, ...EMPTY_TIMER_RESULT };
 
@@ -488,6 +496,8 @@ export async function markTaskDone(id: string): Promise<TimerActionResult & { su
     lastPausedAt: data.last_paused_at,
     status: data.status,
     todaySeconds,
+    breakSeconds: data.break_seconds,
+    breakStartedAt: null,
   };
 }
 
@@ -518,6 +528,75 @@ async function callTaskStatusRpc(
   };
   const { error } = await client.rpc(fn, args);
   return error?.message ?? null;
+}
+
+export type BreakActionResult = {
+  error: string | null;
+  /** When the open break started, or null when no break is running. */
+  breakStartedAt: string | null;
+  /** Closed break seconds on the task right now (excludes a running break). */
+  breakSeconds: number;
+};
+
+/**
+ * 2026-12-02g (Phase 5) — ☕ Break / ▶ Resume work.
+ *
+ * A break is NOT a pause: pausing ends the session, a break records an interval
+ * inside it. Both functions live in the database (db/2026-12-02g) so the rules —
+ * timer must be running, one open break per task, seconds always derived from
+ * the timestamps, stopping the timer closes the break — hold no matter which
+ * screen (or a future cron) calls them. This wrapper only owns the ownership
+ * check and the cache refresh.
+ */
+async function callTaskBreakRpc(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  fn: "start_task_break" | "end_task_break",
+  taskId: string
+): Promise<{ error: string | null; data: { breakStartedAt?: string | null; breakSeconds?: number } | null }> {
+  const client = supabase as unknown as {
+    rpc: (
+      name: string,
+      params: Record<string, unknown>
+    ) => Promise<{ data: { breakStartedAt?: string | null; breakSeconds?: number } | null; error: { message: string } | null }>;
+  };
+  const { data, error } = await client.rpc(fn, { p_task_id: taskId });
+  return { error: error?.message ?? null, data: data ?? null };
+}
+
+async function breakAction(
+  id: string,
+  fn: "start_task_break" | "end_task_break"
+): Promise<BreakActionResult> {
+  const employee = await requireCapability("task_management");
+  const supabase = createServiceRoleClient();
+
+  const { data: existing } = await supabase
+    .from("tasks")
+    .select("id, break_seconds")
+    .eq("id", id)
+    .eq("assigned_to_employee_id", employee.id)
+    .maybeSingle();
+  if (!existing) return { error: "Task not found.", breakStartedAt: null, breakSeconds: 0 };
+
+  const { error, data } = await callTaskBreakRpc(supabase, fn, id);
+  revalidatePath("/dashboard/tasks");
+  revalidatePath("/dashboard/attendance");
+  revalidatePath("/dashboard/attendance/admin");
+  return {
+    error,
+    breakStartedAt: data?.breakStartedAt ?? null,
+    breakSeconds: Number(data?.breakSeconds ?? existing.break_seconds ?? 0),
+  };
+}
+
+/** ☕ Start a break inside the running session. */
+export async function startTaskBreak(id: string): Promise<BreakActionResult> {
+  return breakAction(id, "start_task_break");
+}
+
+/** ▶ End the break and go back to work (the task timer never stopped). */
+export async function endTaskBreak(id: string): Promise<BreakActionResult> {
+  return breakAction(id, "end_task_break");
 }
 
 export async function cancelOwnTask(id: string, reason?: string): Promise<TaskStatusActionResult> {

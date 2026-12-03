@@ -1553,6 +1553,18 @@ export async function probeMigrations(
       [
         { name: "archive_etsy_seo schema + capability cleanup (not API-visible)", promise: manualProbe() },
       ]),
+    // 2026-12-02 — Phase 5 task breaks. Opening /dashboard/attendance reads
+    // task_breaks directly, so until this file is run that page errors with
+    // "relation \"task_breaks\" does not exist" — these checks are the ones
+    // that turn that into a visible "pending" instead.
+    probe("db/2026-12-02g-task-breaks.sql", "Task breaks + worked time (Phase 5)",
+      "Task Start/Pause still works, but Break is unusable: /dashboard/attendance reads task_breaks and fails while the table is missing, and the performance report has no break/worked hours.",
+      [
+        { name: "tasks.break_seconds", promise: hasColumn(client, "tasks", "break_seconds") },
+        { name: "task_breaks table", promise: hasColumn(client, "task_breaks", "started_at") },
+        { name: "task_breaks.seconds", promise: hasColumn(client, "task_breaks", "seconds") },
+        { name: "employee_daily_reports.break_seconds", promise: hasColumn(client, "employee_daily_reports", "break_seconds") },
+      ]),
   ]);
 }
 

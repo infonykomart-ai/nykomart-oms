@@ -68,6 +68,8 @@ type SortKey = keyof Pick<
   | "onTimeRate"
   | "avgTurnaroundHours"
   | "taskHours"
+  | "workedTaskHours"
+  | "breakHours"
   | "logs"
   | "achievementRate"
 >;
@@ -81,6 +83,8 @@ const SORT_COLUMNS: { key: SortKey; label: string }[] = [
   { key: "onTimeRate", label: "On-time %" },
   { key: "avgTurnaroundHours", label: "Avg TAT" },
   { key: "taskHours", label: "Task hours" },
+  { key: "workedTaskHours", label: "Worked h" },
+  { key: "breakHours", label: "Break h" },
   { key: "logs", label: "Work logs" },
   { key: "achievementRate", label: "Target %" },
 ];
@@ -171,6 +175,8 @@ export function PerformanceReportClient({
       { key: "late", label: "Completed late", value: (r) => r.completedLate },
       { key: "tat", label: "Avg turnaround (h)", value: (r) => (r.avgTurnaroundHours === null ? "" : r.avgTurnaroundHours) },
       { key: "taskHours", label: "Task hours", value: (r) => (r.taskHours === null ? "" : r.taskHours) },
+      { key: "workedTaskHours", label: "Worked hours", value: (r) => (r.workedTaskHours === null ? "" : r.workedTaskHours) },
+      { key: "breakHours", label: "Break hours", value: (r) => (r.breakHours === null ? "" : r.breakHours) },
       { key: "logs", label: "Work logs", value: (r) => r.logs },
       { key: "submitted", label: "Logs submitted", value: (r) => r.submittedLogs },
       { key: "draft", label: "Logs still draft", value: (r) => r.draftLogs },
@@ -288,7 +294,7 @@ export function PerformanceReportClient({
       </div>
 
       {/* KPI cards */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
         <KpiCard
           label="Task completion"
           value={pct(summary.tasks.completionRatePct)}
@@ -328,6 +334,21 @@ export function PerformanceReportClient({
           value={pct(summary.submission.submissionRatePct)}
           hint={`${summary.submission.submitted}/${summary.submission.logged} logs submitted`}
           delta={<Delta current={summary.submission.submissionRatePct} previous={previous.submission.submissionRatePct} />}
+        />
+        {/* Phase 5 (2026-12-02g) — the final pair: worked time excludes the
+            breaks recorded on the same tasks, and the break total is printed
+            beside it so the subtraction is visible, not implied. */}
+        <KpiCard
+          label="Worked time"
+          value={hours(summary.workedTaskHours)}
+          hint={`${hours(summary.taskHours)} on tasks · ${hours(summary.breakHours)} breaks`}
+          delta={<Delta current={summary.workedTaskHours} previous={previous.workedTaskHours} />}
+        />
+        <KpiCard
+          label="Break time"
+          value={hours(summary.breakHours)}
+          hint="excluded from worked time"
+          delta={<Delta current={summary.breakHours} previous={previous.breakHours} invert />}
         />
       </div>
 
@@ -448,6 +469,8 @@ export function PerformanceReportClient({
                   <td className="px-2 py-1.5 text-slate-600">{pct(r.onTimeRate)}</td>
                   <td className="px-2 py-1.5 text-slate-600">{hours(r.avgTurnaroundHours)}</td>
                   <td className="px-2 py-1.5 text-slate-600">{r.taskHours === null ? "—" : `${r.taskHours} h`}</td>
+                  <td className="px-2 py-1.5 font-semibold text-emerald-700">{r.workedTaskHours === null ? "—" : `${r.workedTaskHours} h`}</td>
+                  <td className="px-2 py-1.5 text-slate-600">{r.breakHours === null ? "—" : `${r.breakHours} h`}</td>
                   <td className="px-2 py-1.5 text-slate-600">
                     {qty(r.logs)}
                     {r.draftLogs > 0 && <span className="ml-1 text-[10px] text-amber-600">({r.draftLogs} draft)</span>}

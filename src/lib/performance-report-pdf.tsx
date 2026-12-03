@@ -31,6 +31,9 @@ export type PerformancePdfRow = {
   onTimeRate: number | null;
   avgTurnaroundHours: number | null;
   taskHours: number | null;
+  /** Phase 5 — break hours and worked hours (taskHours minus breaks) */
+  breakHours: number | null;
+  workedTaskHours: number | null;
   logs: number;
   submittedLogs: number;
   plannedQty: number;
@@ -63,6 +66,8 @@ export type PerformancePdfInput = {
     overdue: number;
     onTimeRate: number | null;
     taskHours: number | null;
+    breakHours: number | null;
+    workedTaskHours: number | null;
     logs: number;
     submittedLogs: number;
     plannedQty: number;
@@ -138,17 +143,20 @@ const styles = StyleSheet.create({
 // Column widths sum to CONTENT_W — employee 108, designation 74, then the
 // numeric columns.
 const COLS: { key: string; label: string; w: number; right?: boolean }[] = [
-  { key: "name", label: "Employee", w: 108 },
-  { key: "desig", label: "Designation", w: 74 },
-  { key: "assigned", label: "Assigned", w: 44, right: true },
-  { key: "done", label: "Done", w: 38, right: true },
-  { key: "donePct", label: "Done %", w: 42, right: true },
-  { key: "overdue", label: "Overdue", w: 40, right: true },
-  { key: "ontime", label: "On-time %", w: 44, right: true },
-  { key: "tat", label: "TAT (h)", w: 38, right: true },
-  { key: "hours", label: "Hours", w: 38, right: true },
-  { key: "logs", label: "Logs", w: 34, right: true },
-  { key: "target", label: "Target %", w: 43, right: true },
+  { key: "name", label: "Employee", w: 92 },
+  { key: "desig", label: "Designation", w: 56 },
+  { key: "assigned", label: "Assigned", w: 36, right: true },
+  { key: "done", label: "Done", w: 30, right: true },
+  { key: "donePct", label: "Done %", w: 34, right: true },
+  { key: "overdue", label: "Overdue", w: 32, right: true },
+  { key: "ontime", label: "On-time %", w: 36, right: true },
+  { key: "tat", label: "TAT (h)", w: 30, right: true },
+  { key: "hours", label: "Hours", w: 30, right: true },
+  // Phase 5 — worked = hours minus breaks; both printed so the subtraction is visible.
+  { key: "worked", label: "Worked", w: 34, right: true },
+  { key: "breaks", label: "Breaks", w: 30, right: true },
+  { key: "logs", label: "Logs", w: 26, right: true },
+  { key: "target", label: "Target %", w: 32, right: true },
 ];
 
 function cellText(r: PerformancePdfRow, key: string): string {
@@ -171,6 +179,10 @@ function cellText(r: PerformancePdfRow, key: string): string {
       return hrs(r.avgTurnaroundHours);
     case "hours":
       return r.taskHours === null ? "—" : `${r.taskHours}`;
+    case "worked":
+      return r.workedTaskHours === null ? "—" : `${r.workedTaskHours}`;
+    case "breaks":
+      return r.breakHours === null ? "—" : `${r.breakHours}`;
     case "logs":
       return `${num(r.logs)}${r.submittedLogs < r.logs ? ` (${r.logs - r.submittedLogs} dr)` : ""}`;
     case "target":
@@ -340,7 +352,11 @@ export function PerformanceReportPdf({ input }: { input: PerformancePdfInput }) 
                                     ? "—"
                                     : c.key === "hours"
                                       ? input.totals.taskHours === null ? "—" : `${input.totals.taskHours}`
-                                      : c.key === "logs"
+                                      : c.key === "worked"
+                                        ? input.totals.workedTaskHours === null ? "—" : `${input.totals.workedTaskHours}`
+                                        : c.key === "breaks"
+                                          ? input.totals.breakHours === null ? "—" : `${input.totals.breakHours}`
+                                          : c.key === "logs"
                                         ? num(input.totals.logs)
                                         : pctText(input.totals.achievementRate)}
                   </Text>

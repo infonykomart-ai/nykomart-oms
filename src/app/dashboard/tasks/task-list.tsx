@@ -5,8 +5,8 @@
 // src/lib/attendance/timer.ts), matching the legacy tool's per-task ▶
 // Start / ⏸ Pause / ✔ Done buttons + live elapsed-time display.
 import { useEffect, useState } from "react";
-import { startTaskTimer, pauseTaskTimer, markTaskDone, cancelOwnTask, reopenOwnTask } from "./actions";
-import { liveElapsedSeconds, liveElapsedSecondsForToday, formatDuration, formatISTTime } from "@/lib/attendance/timer";
+import { startTaskTimer, pauseTaskTimer, markTaskDone, cancelOwnTask, reopenOwnTask, startTaskBreak, endTaskBreak } from "./actions";
+import { liveElapsedSeconds, liveElapsedSecondsForToday, liveWorkedSeconds, formatDuration, formatISTTime } from "@/lib/attendance/timer";
 import { sortTasksByPriority, isCarriedForwardTask } from "./priority-order";
 
 export type TaskRow = {
@@ -29,6 +29,10 @@ export type TaskRow = {
   // liveElapsedSecondsForToday() — mirrors how timeSpentSeconds (lifetime)
   // + liveElapsedSeconds() already works. Never touches the lifetime total.
   todaySeconds: number;
+  /** Phase 5 (2026-12-02g) — closed break seconds on this task. */
+  breakSeconds: number;
+  /** Start of the OPEN break, or null when the employee is working. */
+  breakStartedAt: string | null;
 };
 
 const PRIORITY_BADGE: Record<string, string> = {
@@ -80,14 +84,34 @@ export function TaskList({ tasks }: { tasks: TaskRow[] }) {
   async function handleStart(id: string) {
     const result = await withPending(id, () => startTaskTimer(id));
     if (!result.error) {
-      setRows((prev) => prev.map((r) => (r.id === id ? { ...r, timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, firstStartedAt: result.firstStartedAt, status: result.status ?? r.status, todaySeconds: result.todaySeconds } : r)));
+      setRows((prev) => prev.map((r) => (r.id === id ? { ...r, timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, firstStartedAt: result.firstStartedAt, status: result.status ?? r.status, todaySeconds: result.todaySeconds, breakSeconds: result.breakSeconds ?? r.breakSeconds, breakStartedAt: null } : r)));
     }
   }
   async function handlePause(id: string) {
     const result = await withPending(id, () => pauseTaskTimer(id));
     if (!result.error) {
-      setRows((prev) => prev.map((r) => (r.id === id ? { ...r, timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, lastPausedAt: result.lastPausedAt, todaySeconds: result.todaySeconds } : r)));
+      // Stopping the timer closes an open break in the database, so the row is
+      // updated to "not on a break" with the refreshed closed-break total.
+      setRows((prev) => prev.map((r) => (r.id === id ? { ...r, timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, lastPausedAt: result.lastPausedAt, todaySeconds: result.todaySeconds, breakSeconds: result.breakSeconds ?? r.breakSeconds, breakStartedAt: null } : r)));
     }
+  }
+  async function handleBreak(id: string) {
+    const result = await withPending(id, () => startTaskBreak(id));
+    if (result.error) {
+      setActionError(result.error);
+      return;
+    }
+    setActionError(null);
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, breakStartedAt: result.breakStartedAt, breakSeconds: result.breakSeconds } : r)));
+  }
+  async function handleResumeWork(id: string) {
+    const result = await withPending(id, () => endTaskBreak(id));
+    if (result.error) {
+      setActionError(result.error);
+      return;
+    }
+    setActionError(null);
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, breakStartedAt: null, breakSeconds: result.breakSeconds } : r)));
   }
   async function handleCancel(id: string) {
     const reason = window.prompt("Cancel this task — reason (optional)?");
@@ -122,7 +146,7 @@ export function TaskList({ tasks }: { tasks: TaskRow[] }) {
       setRows((prev) =>
         prev.map((r) =>
           r.id === id
-            ? { ...r, status: "Done", timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, lastPausedAt: result.lastPausedAt, todaySeconds: result.todaySeconds }
+            ? { ...r, status: "Done", timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, lastPausedAt: result.lastPausedAt, todaySeconds: result.todaySeconds, breakSeconds: result.breakSeconds ?? r.breakSeconds, breakStartedAt: null }
             : r
         )
       );
@@ -165,9 +189,23 @@ export function TaskList({ tasks }: { tasks: TaskRow[] }) {
                 <span className="font-semibold text-amber-800" title="Total time spent on this task across all days">
                   Total {formatDuration(liveElapsedSeconds({ timeSpentSeconds: t.timeSpentSeconds, timerStartedAt: t.timerStartedAt }, nowMs))}
                 </span>
+                {/* 2026-12-02g (Phase 5) — worked time excludes every break, so
+                    the report and this screen show the same number. */}
+                <span
+                  className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700"
+                  title={`Worked time — the task's total minus ${formatDuration(t.breakSeconds)} of breaks`}
+                >
+                  Worked {formatDuration(liveWorkedSeconds({ totalSeconds: liveElapsedSeconds({ timeSpentSeconds: t.timeSpentSeconds, timerStartedAt: t.timerStartedAt }, nowMs), breakSeconds: t.breakSeconds, breakStartedAt: t.breakStartedAt }, nowMs))}
+                </span>
+                {t.breakStartedAt && (
+                  <span className="rounded-md bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-800" title="On a break — the timer keeps running, the break is subtracted from worked time">
+                    ☕ On break {formatDuration(liveElapsedSeconds({ timeSpentSeconds: 0, timerStartedAt: t.breakStartedAt }, nowMs))}
+                  </span>
+                )}
               </div>
               <div className="text-slate-400">
                 {formatISTTime(t.firstStartedAt)} → {t.timerStartedAt ? "Running…" : formatISTTime(t.lastPausedAt)}
+                {t.breakSeconds > 0 && <> · Breaks {formatDuration(t.breakSeconds)}</>}
               </div>
             </div>
           </div>
@@ -201,6 +239,27 @@ export function TaskList({ tasks }: { tasks: TaskRow[] }) {
               >
                 ⏸ Pause
               </button>
+              {/* Phase 5 — a break only makes sense inside a running session. */}
+              {t.timerStartedAt && !t.breakStartedAt && (
+                <button
+                  type="button"
+                  disabled={pendingIds.has(t.id)}
+                  onClick={() => handleBreak(t.id)}
+                  className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  ☕ Break
+                </button>
+              )}
+              {t.breakStartedAt && (
+                <button
+                  type="button"
+                  disabled={pendingIds.has(t.id)}
+                  onClick={() => handleResumeWork(t.id)}
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  ▶ Resume work
+                </button>
+              )}
               <button
                 type="button"
                 disabled={pendingIds.has(t.id)}

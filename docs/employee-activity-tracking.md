@@ -39,8 +39,11 @@ client itself:
 1. Run `db/2026-12-02a-activity-events.sql` once in the Supabase SQL editor
    (or from Admin → Database / Migrations, which will now list it as pending).
 2. Nothing else to configure. `CRON_SECRET` already exists for the other cron
-   routes; schedule `GET /api/cron/activity-drain` with
-   `Authorization: Bearer $CRON_SECRET` every 5 minutes.
+   routes; `.github/workflows/activity-drain.yml` calls
+   `GET /api/cron/activity-drain` with `Authorization: Bearer $CRON_SECRET`
+   every 10 minutes. `vercel.json` also lists it once a day as a fallback —
+   the host is on the Vercel Hobby plan, which rejects sub-daily crons and
+   fails the whole deployment, so the 10-minute clock lives in Actions.
 3. Open **Activity Log** (`/dashboard/admin/activity`) as MD/Admin
    (`audit_log_view`).
 
@@ -184,7 +187,7 @@ description:
 | Performance report (`build-performance-report.ts`, `kpi.ts`) | `LOG_COLS` = ids, status, qty, minutes, seconds | no — `description` is not selected |
 | Weekly backup PDF (`work_description`) | `purchase_bills.work_description` | no — a different table's own field |
 | Crons / digests (`activity-drain`, leave/overdue digest) | events and roll-up counts | no — no daily report text |
-| Vercel cron `/api/cron/activity-drain` | `*/10 * * * *` in `vercel.json` | schedule needs a plan that allows sub-daily crons |
+| Cron `/api/cron/activity-drain` | `*/10 * * * *` in `.github/workflows/activity-drain.yml`, plus a daily entry in `vercel.json` | no — Hobby crons cannot run sub-daily, so Actions holds the 10-minute schedule |
 
 ### Checks
 

@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { startTaskTimer, pauseTaskTimer, markTaskDone } from "./actions";
-import { formatDuration } from "@/lib/attendance/timer";
+import { startTaskTimer, pauseTaskTimer, markTaskDone, startTaskBreak, endTaskBreak } from "./actions";
+import { formatDuration, workedSeconds } from "@/lib/attendance/timer";
 import { sortTasksByPriority, isCarriedForwardTask } from "./priority-order";
 import { AssignTaskForm } from "./assign-task-form";
 
@@ -36,6 +36,10 @@ export function TaskRouteClient({
     timeSpentSeconds: number;
     firstStartedAt: string | null;
     lastPausedAt: string | null;
+    /** Phase 5 (2026-12-02g) — closed break seconds on the task. */
+    breakSeconds: number;
+    /** Start of the OPEN break, or null when working. */
+    breakStartedAt: string | null;
   }[];
   todaySecondsByTaskId: Map<string, number>;
   assigners: Map<string, string>;
@@ -68,7 +72,7 @@ export function TaskRouteClient({
         setMyTasks((prev) =>
           prev.map((t) =>
             t.id === id
-              ? { ...t, timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, firstStartedAt: result.firstStartedAt, status: result.status ?? t.status }
+              ? { ...t, timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, firstStartedAt: result.firstStartedAt, status: result.status ?? t.status, breakSeconds: result.breakSeconds ?? t.breakSeconds, breakStartedAt: null }
               : t
           )
         );
@@ -83,7 +87,7 @@ export function TaskRouteClient({
         setMyTasks((prev) =>
           prev.map((t) =>
             t.id === id
-              ? { ...t, timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, lastPausedAt: result.lastPausedAt, status: result.status ?? t.status }
+              ? { ...t, timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, lastPausedAt: result.lastPausedAt, status: result.status ?? t.status, breakSeconds: result.breakSeconds ?? t.breakSeconds, breakStartedAt: null }
               : t
           )
         );
@@ -98,10 +102,30 @@ export function TaskRouteClient({
         setMyTasks((prev) =>
           prev.map((t) =>
             t.id === id
-              ? { ...t, status: "Done", timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, lastPausedAt: result.lastPausedAt }
+              ? { ...t, status: "Done", timerStartedAt: result.timerStartedAt, timeSpentSeconds: result.timeSpentSeconds, lastPausedAt: result.lastPausedAt, breakSeconds: result.breakSeconds ?? t.breakSeconds, breakStartedAt: null }
               : t
           )
         );
+      }
+    });
+  }
+
+  // Phase 5 — ☕ Break / ▶ Resume work. A break runs inside the session; the
+  // server keeps the interval and returns the refreshed closed-break total.
+  async function handleBreak(id: string) {
+    await withPending(id, async () => {
+      const result = await startTaskBreak(id);
+      if (!result.error) {
+        setMyTasks((prev) => prev.map((t) => (t.id === id ? { ...t, breakStartedAt: result.breakStartedAt, breakSeconds: result.breakSeconds } : t)));
+      }
+    });
+  }
+
+  async function handleResumeWork(id: string) {
+    await withPending(id, async () => {
+      const result = await endTaskBreak(id);
+      if (!result.error) {
+        setMyTasks((prev) => prev.map((t) => (t.id === id ? { ...t, breakStartedAt: null, breakSeconds: result.breakSeconds } : t)));
       }
     });
   }
@@ -162,6 +186,13 @@ export function TaskRouteClient({
                   ) : t.lastPausedAt ? (
                     <span className="text-slate-500">Paused {new Date(t.lastPausedAt).toLocaleString()}</span>
                   ) : null}
+                  {/* Phase 5 — worked time excludes the breaks recorded on this task. */}
+                  <span className="font-semibold text-emerald-700" title={`Total minus ${formatDuration(t.breakSeconds)} of breaks`}>
+                    Worked {formatDuration(workedSeconds(t.timeSpentSeconds, t.breakSeconds))}
+                  </span>
+                  {t.breakStartedAt && (
+                    <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">☕ On break</span>
+                  )}
                 </div>
                 <div className="mt-2 flex gap-2">
                   <button
@@ -180,6 +211,26 @@ export function TaskRouteClient({
                   >
                     ⏸ Pause
                   </button>
+                  {t.timerStartedAt && !t.breakStartedAt && (
+                    <button
+                      type="button"
+                      disabled={pendingIds.has(t.id)}
+                      onClick={() => handleBreak(t.id)}
+                      className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      ☕ Break
+                    </button>
+                  )}
+                  {t.breakStartedAt && (
+                    <button
+                      type="button"
+                      disabled={pendingIds.has(t.id)}
+                      onClick={() => handleResumeWork(t.id)}
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      ▶ Resume work
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={pendingIds.has(t.id)}
