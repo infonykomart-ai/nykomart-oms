@@ -14,6 +14,11 @@
 // column sets in both directions.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+// 2026-12-03 — the declared inventory gap (see scripts/untyped-tables.mjs).
+// A table in this list is REPORTED, not failed: without it the 27 inventory
+// tables read through the unchecked client made this job red on every run,
+// which hid real drift behind a known, permanent one.
+import { UNTYPED_TABLES } from "./untyped-tables.mjs";
 
 const PATH = new URL("../src/types/database.ts", import.meta.url);
 
@@ -62,10 +67,17 @@ if (!generatedTables) {
 }
 
 const problems = [];
+const untyped = [];
 for (const [table, cols] of generatedTables) {
   const committedCols = committedTables.get(table);
   if (!committedCols) {
-    problems.push(`table "${table}" exists in the schema but not in src/types/database.ts`);
+    if (UNTYPED_TABLES.has(table)) {
+      untyped.push(table);
+      continue;
+    }
+    problems.push(
+      `table "${table}" exists in the schema but not in src/types/database.ts — add the generated Row, or list it in scripts/untyped-tables.mjs if it really reads through the unchecked client`
+    );
     continue;
   }
   const set = new Set(committedCols);
@@ -85,6 +97,12 @@ if (problems.length > 0) {
     `\n${problems.length} type drift item(s). Regenerate with 'node scripts/gen-types.mjs' and fold the missing columns into the committed file.`
   );
   process.exit(1);
+}
+
+if (untyped.length > 0) {
+  console.log(
+    `Not typed (read through the unchecked client): ${untyped.length} table(s) — ${untyped.sort().join(", ")}`
+  );
 }
 
 console.log(`Types cover the schema: ${generatedTables.size} tables, all columns present.`);

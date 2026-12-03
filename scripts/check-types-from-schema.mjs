@@ -11,6 +11,10 @@
 // Usage: node scripts/check-types-from-schema.mjs
 import { readFileSync } from "node:fs";
 
+// 2026-12-03 — same declared gap as the CI check (scripts/untyped-tables.mjs),
+// so a NEW untyped table fails here too instead of only showing up after a push.
+import { UNTYPED_TABLES } from "./untyped-tables.mjs";
+
 const schema = readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8");
 const types = readFileSync(new URL("../src/types/database.ts", import.meta.url), "utf8");
 
@@ -166,9 +170,16 @@ for (const [table, columns] of fromSchema.tables) {
   const typed = fromTypes.tables.get(table);
   if (typed === undefined) {
     // Some modules (inventory) deliberately read through the untyped
-    // service-role client and do not appear here. That is a known gap, not a
-    // regression this script can decide on — report it, do not fail.
-    untypedTables.push(table);
+    // service-role client and do not appear here — declared in
+    // scripts/untyped-tables.mjs. That is a known gap: report it, do not fail.
+    // Anything NOT declared there is drift, and fails.
+    if (UNTYPED_TABLES.has(table)) {
+      untypedTables.push(table);
+      continue;
+    }
+    problems.push(
+      `table "${table}" has no entry in src/types/database.ts and is not listed in scripts/untyped-tables.mjs`
+    );
     continue;
   }
   if (!typed) continue; // alias type with no resolvable definition — see above
