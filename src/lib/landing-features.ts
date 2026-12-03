@@ -321,34 +321,21 @@ export const MODULE_GROUPS: LandingGroup[] = [
         href: "/dashboard/reports",
       },
       {
-        icon: "🕵️",
-        label: "Audit Log",
-        blurb: "Who changed or deleted what, and when — order status changes, bill, expense and shipment deletions.",
-        href: "/dashboard/admin/audit-log",
-      },
-      {
-        icon: "⚠️",
-        label: "Error Tab",
-        blurb: "Form failures, failed courier bookings and staff-flagged mistakes in one resolved/pending queue.",
-        href: "/dashboard/error-log",
-      },
-      {
-        icon: "🤖",
-        label: "Automation Rules",
-        blurb: "Trigger → condition → action rules that run on order status changes, no deploy needed.",
-        href: "/dashboard/admin/automation",
+        // 2026-12-03 — owner: "Help Center, Audit Log, Automation Rules, AI
+        // Companion sabhi ko ek karo ya remove kar do". The four admin cards
+        // (plus the Error Tab) are ONE "Admin Tools" card here, exactly as the
+        // dashboard / sidebar / dock already do (see ADMIN_TOOLS_TILE in
+        // src/lib/capability-info.ts and /dashboard/admin-tools).
+        icon: "🧰",
+        label: "Admin Tools",
+        blurb: "Audit/activity log, automation rules, AI companion access, error tab and the Help Center's articles — one admin hub, one card.",
+        href: "/dashboard/admin-tools",
       },
       {
         icon: "💾",
         label: "Backup Export",
         blurb: "Every order with its generated invoice fields, all companies, as one Excel workbook.",
         href: "/dashboard/admin/backup",
-      },
-      {
-        icon: "🧚",
-        label: "AI Companion",
-        blurb: "A per-employee in-app companion plus a help center of FAQ and guide articles.",
-        href: "/dashboard/admin/companion-access",
       },
       {
         icon: "🔐",
