@@ -82,8 +82,14 @@ test("every db/*.sql patch has a probe entry on the migration page", () => {
 });
 
 test("manifest hashes match the files on disk", () => {
+  // 2026-12-03 — hash the LF-normalized text, like scripts/migration-manifest.mjs.
+  // Git stores these files with LF, but a Windows checkout (core.autocrlf=true)
+  // rewrites them to CRLF on disk, so hashing raw bytes compared the manifest
+  // against the checkout instead of the content: it passed on Windows and failed
+  // on every LF checkout, i.e. permanently red on CI.
   const stale = MIGRATION_FILES.filter((entry) => {
-    const hash = createHash("sha256").update(readFileSync(entry.file)).digest("hex");
+    const text = readFileSync(entry.file, "utf8").replace(/\r\n/g, "\n");
+    const hash = createHash("sha256").update(text, "utf8").digest("hex");
     return hash !== entry.sha256;
   }).map((entry) => entry.file);
   assert.deepEqual(

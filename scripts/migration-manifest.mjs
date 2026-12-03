@@ -52,11 +52,24 @@ const files = readdirSync(DB_DIR)
   .filter((name) => name.endsWith(".sql") && DATED_MIGRATION.test(name))
   .sort(compareMigrationNames);
 
+// 2026-12-03 — hash the LF-normalized text, not the raw bytes. Git stores
+// these files with LF, but a Windows checkout (core.autocrlf=true, the default
+// on the dev machines here) has CRLF on disk. Hashing raw bytes therefore made
+// every hash depend on the checkout machine: the manifest was generated on a
+// Windows checkout, so on CI (LF) every single entry failed the
+// `coverage.test.ts` hash check — the permanent red `Test` step. Normalizing
+// CRLF to LF makes the hash the same on both (git already guarantees LF).
+// `src/lib/migrations/coverage.test.ts` normalizes the same way.
+function hashMigration(buffer) {
+  const text = buffer.toString("utf8").replace(/\r\n/g, "\n");
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
 const entries = files.map((name, index) => {
   const buffer = readFileSync(join(DB_DIR, name));
   return {
     file: `db/${name}`,
-    sha256: createHash("sha256").update(buffer).digest("hex"),
+    sha256: hashMigration(buffer),
     seq: index + 1,
   };
 });
