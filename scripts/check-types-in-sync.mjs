@@ -27,11 +27,37 @@ function parseTables(src) {
   const end = src.indexOf("    Views: {");
   if (start < 0 || end < 0 || end <= start) return null;
   const body = src.slice(start, end);
-  const tables = new Map();
-  const tableRe = /^ {6}([a-z0-9_]+): \{\n {8}Row: \{\n([\s\S]*?)\n {8}\};/gm;
-  for (const match of body.matchAll(tableRe)) {
+
+  // 2026-12-03 — some hand-folded tables (finance and the newer modules)
+  // name their row type (`Row: FinAccountRow;`) instead of spelling the
+  // columns inline. Resolve those aliases so those tables are compared too —
+  // without this the job reported every finance table as "exists in the
+  // schema but not in src/types/database.ts" even though they are typed.
+  // Same resolution as scripts/check-types-from-schema.mjs.
+  const aliases = new Map();
+  const aliasRe = /^export type ([A-Za-z0-9_]+) = \{\r?\n([\s\S]*?)\r?\n\};/gm;
+  for (const match of src.matchAll(aliasRe)) {
     const columns = match[2]
-      .split("\n")
+      .split(/\r?\n/)
+      .map((line) => line.match(/^ {2}([a-z0-9_]+)\??:/))
+      .filter(Boolean)
+      .map((m) => m[1]);
+    if (columns.length > 0) aliases.set(match[1], columns);
+  }
+
+  const tables = new Map();
+  // CRLF-tolerant: the committed file is checked out with Windows line
+  // endings on some machines and LF on others.
+  const tableRe =
+    /^ {6}([a-z0-9_]+): \{\r?\n {8}Row: (?:\{\r?\n([\s\S]*?)\r?\n {8}\};|([A-Za-z0-9_]+);)/gm;
+  for (const match of body.matchAll(tableRe)) {
+    if (match[3]) {
+      const aliasColumns = aliases.get(match[3]);
+      if (aliasColumns) tables.set(match[1], aliasColumns);
+      continue;
+    }
+    const columns = match[2]
+      .split(/\r?\n/)
       .map((line) => line.match(/^ {10}([a-z0-9_]+):/))
       .filter(Boolean)
       .map((m) => m[1]);
