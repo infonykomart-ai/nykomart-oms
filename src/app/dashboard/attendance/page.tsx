@@ -1,11 +1,11 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient, createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
-import { todayIST, addDaysToDateStr, daysInMonth } from "@/lib/attendance/ist-date";
+import { todayIST, addDaysToDateStr, daysInMonth, datesInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, summarizeCategories, type DayCategory } from "@/lib/attendance/payroll";
 import { carryOverPendingDailyLogs } from "@/lib/attendance/carry-over";
 import { materializeWorkPlanTemplatesForToday } from "@/lib/attendance/work-plan-templates";
 import { formatDuration } from "@/lib/attendance/timer";
-import { reconcileDay } from "@/lib/attendance/work-session";
+import { reconcileDay, reconcileWorkedDays } from "@/lib/attendance/work-session";
 import { shortReportText } from "@/lib/reports/short-text";
 import { EXPECTED_WORK_MINUTES, ANOMALY_THRESHOLD_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
 import {
@@ -78,18 +78,23 @@ export default async function AttendancePage({
   const brkSupabase = createServiceRoleClientUnchecked();
   const dayStartMs = Date.parse(`${today}T00:00:00+05:30`);
   const dayStartIso = new Date(dayStartMs).toISOString();
+  // 2026-12-04b — read the whole month's sessions and breaks in the same
+  // pass: the per-day verdicts in "My Performance" are derived from THESE
+  // rows, never from the typed "Time Consumed" on the Daily Work Report.
+  const monthStartStr = `${year}-${String(month).padStart(2, "0")}-01`;
+  const monthStartIso = new Date(Date.parse(`${monthStartStr}T00:00:00+05:30`)).toISOString();
   const [{ data: mySessions }, { data: myBreaks }, { data: openBreak }] = await Promise.all([
     brkSupabase
       .from("employee_work_sessions")
       .select("started_at, last_seen_at, ended_at")
       .eq("employee_id", employee.id)
-      .gte("started_at", dayStartIso)
+      .gte("started_at", monthStartIso)
       .order("started_at", { ascending: false }),
     brkSupabase
       .from("attendance_breaks")
       .select("started_at, ended_at")
       .eq("employee_id", employee.id)
-      .gte("started_at", dayStartIso),
+      .gte("started_at", monthStartIso),
     brkSupabase
       .from("attendance_breaks")
       .select("id, started_at")
@@ -116,6 +121,19 @@ export default async function AttendancePage({
     nowMs: dayStartMs + 24 * 60 * 60 * 1000,
     dayStartMs,
     dayEndMs: dayStartMs + 24 * 60 * 60 * 1000,
+  });
+  // 2026-12-04b — every day this month that saw a session, from the SAME rows
+  // and the SAME arithmetic as `workedToday` above, so a day's verdict can
+  // never come from one source while the card next to it comes from another.
+  const monthWorkedByDay = reconcileWorkedDays({
+    sessions: sessionRows.map((s) => ({
+      startedAt: s.started_at,
+      lastSeenAt: s.last_seen_at,
+      endedAt: s.ended_at,
+    })),
+    breaks: breakRows.map((b) => ({ startedAt: b.started_at, endedAt: b.ended_at })),
+    nowMs: dayStartMs + 24 * 60 * 60 * 1000,
+    dates: datesInMonth(year, month).filter((d) => d >= monthStartStr && d <= today),
   });
   const monthStart = `${year}-${String(month).padStart(2, "0")}-01`;
   const sp = await searchParams;
@@ -158,7 +176,7 @@ export default async function AttendancePage({
   // source_template_id so DailyReportForm can badge it "🗂️ Template".
   await materializeWorkPlanTemplatesForToday(dwlSupabase, employee.id, employee.currentCompanyId, employee.roleName, today);
 
-  const [{ data: todayRow }, { data: monthRows }, { data: company }, { data: holidays }, { data: emp }, { data: recentLogs }, { data: historyLogs }, { data: windowLogs }, { data: monthLogs }, { data: myRecurringItems }] =
+  const [{ data: todayRow }, { data: monthRows }, { data: company }, { data: holidays }, { data: emp }, { data: recentLogs }, { data: historyLogs }, { data: windowLogs }, { data: myRecurringItems }] =
     await Promise.all([
       supabase.from("attendance").select("*").eq("employee_id", employee.id).eq("attendance_date", today).maybeSingle(),
       supabase
@@ -224,16 +242,6 @@ export default async function AttendancePage({
         .lte("log_date", today)
         .order("log_date", { ascending: false })
         .order("updated_at", { ascending: false }),
-      // 2026-09-02: "My Performance" self-view — every SUBMITTED report
-      // this calendar month (uncapped by row count, unlike `recentLogs`),
-      // used only for the work-report-efficiency score below.
-      dwlSupabase
-        .from("daily_work_logs")
-        .select("log_date, time_spent_seconds")
-        .eq("employee_id", employee.id)
-        .gte("log_date", monthStart)
-        .lte("log_date", today)
-        .not("submitted_at", "is", null),
       // 2026-09-04 — Daily Work Planner: the employee's OWN personal
       // recurring items (scope='employee'), for MyRecurringWorkForm below.
       // Active AND inactive (inactive ones still show, greyed out, so the
@@ -276,7 +284,12 @@ export default async function AttendancePage({
   // raha hai to uska bhi pata chal jayega" — sum of everything logged
   // today (draft + submitted, since a still-open row already reflects
   // real time spent) against the 8h15m office-hours-minus-breaks target.
-  const todaysConsumedMinutes = todaysLogs.reduce((sum, l) => sum + Math.round((l.time_spent_seconds ?? 0) / 60), 0);
+  // 2026-12-04b — derived, not typed: today's worked time is the same
+  // sessions-minus-breaks figure shown as "Worked today" above. The Daily Work
+  // Report's own "Time Consumed" is what the employee entered; the two are no
+  // longer mixed into one verdict (that mix is what let one day show two
+  // numbers — see work-session.ts's reconcileWorkedDays).
+  const todaysConsumedMinutes = Math.round(workedToday.workedSeconds / 60);
   const todaysWorkHours = compareToExpected(todaysConsumedMinutes);
 
   // 2026-09-01 — "Today's Work -> Carry Forward": Incomplete Work is
@@ -309,16 +322,14 @@ export default async function AttendancePage({
 
   // 2026-09-02: "My Performance" self-view — own numbers only, this month.
   // Attendance/leave reuse the SAME `summary` shown in "This Month So Far"
-  // just above (never a second, disagreeing count). Work-report efficiency
-  // is built from `monthLogs` (every submitted report this month, grouped
-  // by day into minutes -> compareToExpected verdict — the identical
-  // function the "Today's Work" card above already uses).
-  const monthDailyMinutes = new Map<string, number>();
-  for (const l of monthLogs ?? []) {
-    const mins = Math.round((l.time_spent_seconds ?? 0) / 60);
-    monthDailyMinutes.set(l.log_date, (monthDailyMinutes.get(l.log_date) ?? 0) + mins);
-  }
-  const monthVerdicts: WorkHoursVerdict[] = Array.from(monthDailyMinutes.values()).map((mins) => compareToExpected(mins).verdict);
+  // just above (never a second, disagreeing count). Work efficiency uses the
+  // SAME derived worked time as the "Today's Work" card above: every day this
+  // month that saw a session, grouped per day into minutes ->
+  // compareToExpected verdict (see monthWorkedByDay above), never the typed
+  // "Time Consumed" on a report.
+  const monthVerdicts: WorkHoursVerdict[] = Array.from(monthWorkedByDay.values()).map((day) =>
+    compareToExpected(Math.round(day.workedSeconds / 60)).verdict
+  );
   const workingDaysThisMonth = summary.Present + summary.Late + summary["Half Day"];
 
   // Order value/growth — order-entry/sales staff only (see score.ts header
@@ -629,7 +640,7 @@ export default async function AttendancePage({
 
       <div className="mb-6 flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-white p-4">
         <div>
-          <div className="text-xs text-slate-400">Today&apos;s Work (Time Consumed only — estimates are never counted)</div>
+          <div className="text-xs text-slate-400">Today&apos;s Work (sessions − breaks — estimates are never counted)</div>
           <div className="text-lg font-semibold text-slate-900">{formatHM(todaysConsumedMinutes)}</div>
         </div>
         <div>
@@ -658,8 +669,8 @@ export default async function AttendancePage({
       </div>
       {todaysWorkHours.verdict === "anomaly" && (
         <div className="-mt-3 mb-6 rounded-xl border border-red-300 bg-red-50 px-4 py-2 text-xs text-red-800">
-          🚨 Today&apos;s total ({formatHM(todaysConsumedMinutes)}) is more than {formatHM(ANOMALY_THRESHOLD_MINUTES)} — that&apos;s past a normal
-          full day. This usually means a typo in the Hours box below (e.g. 50 instead of 5) — please check and fix the Time Consumed on each row.
+          🚨 Today&apos;s worked time ({formatHM(todaysConsumedMinutes)}) is more than {formatHM(ANOMALY_THRESHOLD_MINUTES)} — that&apos;s past a normal
+          full day. This usually means a session or a break was left running — please check today&apos;s Punch/Break entries below.
         </div>
       )}
 

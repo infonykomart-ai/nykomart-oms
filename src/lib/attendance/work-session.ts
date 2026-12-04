@@ -234,3 +234,117 @@ export function reconcileDay(input: ReconcileInput): ReconciledDay {
     status: sessionSpanList.length === 0 ? "No sessions" : "Worked",
   };
 }
+
+// 2026-12-04b — worked time per IST DAY from the raw rows.
+//
+// Phase 5's figures are derived (sessions minus breaks). The attendance page
+// and the Admin performance panel used to judge a day by the "Time Consumed"
+// the employee typed on the Daily Work Report, while the card next to it was
+// derived — so one day could show two different numbers and two different
+// verdicts. These wrap the SAME reconcileDay() arithmetic over the days a
+// screen needs (a month, a From/To range) so no page re-derives the rule.
+export type DayWorked = {
+  sessionSeconds: number;
+  breakSeconds: number;
+  workedSeconds: number;
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The real instant that starts an IST calendar date ("YYYY-MM-DD"). */
+export function istDayStartMs(date: string): number {
+  return Date.parse(`${date}T00:00:00+05:30`);
+}
+
+function workedDaysFor(
+  sessions: WorkSession[],
+  breaks: AttendanceBreak[],
+  dates: string[],
+  nowMs: number
+): Map<string, DayWorked> {
+  const days = new Map<string, DayWorked>();
+  for (const date of dates) {
+    const from = istDayStartMs(date);
+    if (!Number.isFinite(from)) continue;
+    const to = from + DAY_MS;
+    const daySessions = sessions.filter((session) => {
+      const start = sessionStartMs(session);
+      return start !== null && start < to && sessionEndMs(session) > from;
+    });
+    // A day nobody logged into has no worked figure at all — never a 0 to judge.
+    if (daySessions.length === 0) continue;
+    // Only the breaks that touch this day; reconcileDay clips the rest.
+    const dayBreaks = breaks.filter((brk) => {
+      const start = time(brk.startedAt);
+      if (start === null) return false;
+      const end = time(brk.endedAt) ?? Math.max(start, nowMs);
+      return start < to && end > from;
+    });
+    const day = reconcileDay({
+      sessions: daySessions,
+      breaks: dayBreaks,
+      nowMs,
+      dayStartMs: from,
+      dayEndMs: to,
+    });
+    days.set(date, {
+      sessionSeconds: day.sessionSeconds,
+      breakSeconds: day.breakSeconds,
+      workedSeconds: day.workedSeconds,
+    });
+  }
+  return days;
+}
+
+/** Worked figures per IST day for every date in `dates` that saw a session. */
+export function reconcileWorkedDays(input: {
+  sessions: WorkSession[];
+  breaks: AttendanceBreak[];
+  nowMs: number;
+  /** Inclusive IST dates ("YYYY-MM-DD") to produce figures for. */
+  dates: string[];
+}): Map<string, DayWorked> {
+  return workedDaysFor(input.sessions ?? [], input.breaks ?? [], input.dates ?? [], input.nowMs);
+}
+
+export type EmployeeWorkSession = WorkSession & { employeeId: string };
+export type EmployeeAttendanceBreak = AttendanceBreak & { employeeId: string };
+
+/** Worked figures per IST day, per employee — the team-wide performance view. */
+export function reconcileWorkedDaysByEmployee(input: {
+  sessions: EmployeeWorkSession[];
+  breaks: EmployeeAttendanceBreak[];
+  nowMs: number;
+  /** Inclusive IST dates ("YYYY-MM-DD") to produce figures for. */
+  dates: string[];
+}): Map<string, Map<string, DayWorked>> {
+  const sessionsByEmployee = new Map<string, WorkSession[]>();
+  for (const session of input.sessions ?? []) {
+    const list = sessionsByEmployee.get(session.employeeId) ?? [];
+    list.push({
+      startedAt: session.startedAt,
+      lastSeenAt: session.lastSeenAt,
+      endedAt: session.endedAt,
+    });
+    sessionsByEmployee.set(session.employeeId, list);
+  }
+  const breaksByEmployee = new Map<string, AttendanceBreak[]>();
+  for (const brk of input.breaks ?? []) {
+    const list = breaksByEmployee.get(brk.employeeId) ?? [];
+    list.push({ startedAt: brk.startedAt, endedAt: brk.endedAt });
+    breaksByEmployee.set(brk.employeeId, list);
+  }
+
+  const out = new Map<string, Map<string, DayWorked>>();
+  const employeeIds = new Set([...sessionsByEmployee.keys(), ...breaksByEmployee.keys()]);
+  for (const employeeId of employeeIds) {
+    const days = workedDaysFor(
+      sessionsByEmployee.get(employeeId) ?? [],
+      breaksByEmployee.get(employeeId) ?? [],
+      input.dates ?? [],
+      input.nowMs
+    );
+    if (days.size > 0) out.set(employeeId, days);
+  }
+  return out;
+}

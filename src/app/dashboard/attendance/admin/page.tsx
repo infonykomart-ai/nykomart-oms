@@ -1,11 +1,12 @@
 import { requireCapability } from "@/lib/auth/require-capability";
-import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
+import { createClient, createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { todayIST, addDaysToDateStr, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, summarizeCategories } from "@/lib/attendance/payroll";
 import { formatDuration, liveElapsedSeconds, liveElapsedSecondsForToday } from "@/lib/attendance/timer";
 import { shortReportText } from "@/lib/reports/short-text";
 import { EXPECTED_WORK_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
+import { reconcileWorkedDays, reconcileWorkedDaysByEmployee } from "@/lib/attendance/work-session";
 import {
   attendanceScore,
   leaveScore,
@@ -115,8 +116,8 @@ export default async function AttendanceAdminPage({
     // 2026-09-04: "kitna kaam kiya hai kitna nahi" — Task Completion Rate
     // panel below. Deliberately its OWN uncapped query (not a reuse of
     // `dailyLogs` above, which is `.limit(200)`-capped for the Team Daily
-    // Work Log display) — the same reasoning as the UNCAPPED `allMonthLogs`
-    // query further down for performance ranking: a capped read would
+    // Work Log display) — the same reasoning as the UNCAPPED sessions/breaks
+    // read further down for performance ranking: a capped read would
     // silently under-count a busy team/month here too. Scoped to the same
     // selectedCompanyId/monthStart/monthEnd as every other query on this
     // page, submitted rows only (drafts still being typed shouldn't count
@@ -266,27 +267,57 @@ export default async function AttendanceAdminPage({
     const perfPrevMonthStart = `${perfPrevMonth.y}-${String(perfPrevMonth.m).padStart(2, "0")}-01`;
     const perfPrevMonthEnd = `${perfPrevMonth.y}-${String(perfPrevMonth.m).padStart(2, "0")}-${String(daysInMonth(perfPrevMonth.y, perfPrevMonth.m)).padStart(2, "0")}`;
 
-    const [{ data: orderEntryRoleRows }, { data: allMonthLogs }, { data: ordersThisMonth }, { data: ordersPrevMonth }] = await Promise.all([
+    // 2026-12-04b — worked time per employee per day is DERIVED (sessions
+    // minus breaks), the same arithmetic as the employee's own page, read from
+    // the same two tables. The typed "Time Consumed" on the Daily Work Report
+    // no longer feeds the ranking's work-efficiency component, so the ranking
+    // and the employee's own card judge a day by the same figure.
+    const perfMonthDates: string[] = [];
+    for (let d = monthStart; d <= monthEnd; d = addDaysToDateStr(d, 1)) perfMonthDates.push(d);
+    const monthStartInstantIso = new Date(Date.parse(`${monthStart}T00:00:00+05:30`)).toISOString();
+    const monthEndExclusiveIso = new Date(Date.parse(`${addDaysToDateStr(monthEnd, 1)}T00:00:00+05:30`)).toISOString();
+    const rankUnchecked = createServiceRoleClientUnchecked();
+
+    const [{ data: orderEntryRoleRows }, { data: companyMonthSessions }, { data: companyMonthBreaks }, { data: ordersThisMonth }, { data: ordersPrevMonth }] = await Promise.all([
       supabase.from("role_capabilities").select("role_id").eq("capability_code", "order_entry"),
-      dwlSupabase
-        .from("daily_work_logs")
-        .select("employee_id, log_date, time_spent_seconds")
+      rankUnchecked
+        .from("employee_work_sessions")
+        .select("employee_id, started_at, last_seen_at, ended_at")
         .eq("company_id", selectedCompanyId)
-        .gte("log_date", monthStart)
-        .lte("log_date", monthEnd)
-        .not("submitted_at", "is", null),
+        .gte("started_at", monthStartInstantIso)
+        .lt("started_at", monthEndExclusiveIso),
+      rankUnchecked
+        .from("attendance_breaks")
+        .select("employee_id, started_at, ended_at")
+        .eq("company_id", selectedCompanyId)
+        .gte("started_at", monthStartInstantIso)
+        .lt("started_at", monthEndExclusiveIso),
       supabase.from("orders").select("entry_by_employee_id, order_value_usd").eq("company_id", selectedCompanyId).gte("order_date", monthStart).lte("order_date", monthEnd),
       supabase.from("orders").select("entry_by_employee_id, order_value_usd").eq("company_id", selectedCompanyId).gte("order_date", perfPrevMonthStart).lte("order_date", perfPrevMonthEnd),
     ]);
 
     const orderEntryRoleIds = new Set((orderEntryRoleRows ?? []).map((r) => r.role_id));
 
+    const workedByEmployeeDate = reconcileWorkedDaysByEmployee({
+      sessions: (companyMonthSessions ?? []).map((s) => ({
+        employeeId: s.employee_id,
+        startedAt: s.started_at,
+        lastSeenAt: s.last_seen_at,
+        endedAt: s.ended_at,
+      })),
+      breaks: (companyMonthBreaks ?? []).map((b) => ({
+        employeeId: b.employee_id,
+        startedAt: b.started_at,
+        endedAt: b.ended_at,
+      })),
+      nowMs: Date.parse(`${addDaysToDateStr(monthEnd, 1)}T00:00:00+05:30`),
+      dates: perfMonthDates,
+    });
     const minutesByEmployeeDate = new Map<string, Map<string, number>>();
-    for (const l of allMonthLogs ?? []) {
-      if (!minutesByEmployeeDate.has(l.employee_id)) minutesByEmployeeDate.set(l.employee_id, new Map());
-      const m = minutesByEmployeeDate.get(l.employee_id)!;
-      const mins = Math.round((l.time_spent_seconds ?? 0) / 60);
-      m.set(l.log_date, (m.get(l.log_date) ?? 0) + mins);
+    for (const [employeeId, byDate] of workedByEmployeeDate) {
+      const minutes = new Map<string, number>();
+      for (const [date, day] of byDate) minutes.set(date, Math.round(day.workedSeconds / 60));
+      minutesByEmployeeDate.set(employeeId, minutes);
     }
 
     const orderValueByEmployee = new Map<string, number>();
@@ -414,6 +445,32 @@ export default async function AttendanceAdminPage({
     : { data: null };
   const perfLogs = perfLogsData ?? [];
 
+  // 2026-12-04b — "Time Worked" per day is derived (sessions minus breaks),
+  // the same figure as the employee's own page and the Worked-today card.
+  // `perfLogs` above stays the list of what was submitted ("Reports
+  // Submitted"/"Report Details"); it no longer decides the hours.
+  const perfDatesInRange: string[] = [];
+  for (let d = perfFrom; d <= perfTo; d = addDaysToDateStr(d, 1)) perfDatesInRange.push(d);
+  const perfRangeFromIso = new Date(Date.parse(`${perfFrom}T00:00:00+05:30`)).toISOString();
+  const perfRangeToIso = new Date(Date.parse(`${addDaysToDateStr(perfTo, 1)}T00:00:00+05:30`)).toISOString();
+  const perfUnchecked = createServiceRoleClientUnchecked();
+  const [{ data: perfSessions }, { data: perfBreakRows }] = perfEmployeeId
+    ? await Promise.all([
+        perfUnchecked
+          .from("employee_work_sessions")
+          .select("started_at, last_seen_at, ended_at")
+          .eq("employee_id", perfEmployeeId)
+          .gte("started_at", perfRangeFromIso)
+          .lt("started_at", perfRangeToIso),
+        perfUnchecked
+          .from("attendance_breaks")
+          .select("started_at, ended_at")
+          .eq("employee_id", perfEmployeeId)
+          .gte("started_at", perfRangeFromIso)
+          .lt("started_at", perfRangeToIso),
+      ])
+    : [{ data: null }, { data: null }];
+
   // 2026-09-26 — "6h17m + 30m00s + 1h34m yaha 8h21m banta hai lekin Time
   // Worked 8h22m dikha raha hai": this used to round EACH report's
   // time_spent_seconds to the nearest minute individually
@@ -426,12 +483,18 @@ export default async function AttendanceAdminPage({
   // compounds with more rows. Fix: sum the RAW seconds for each day first,
   // and round only once, at the very end, per day — matching how a human
   // adding up the row durations by hand would actually compute it.
-  const perfDailySeconds = new Map<string, number>();
-  for (const l of perfLogs) {
-    perfDailySeconds.set(l.log_date, (perfDailySeconds.get(l.log_date) ?? 0) + (l.time_spent_seconds ?? 0));
-  }
+  const perfWorkedByDay = reconcileWorkedDays({
+    sessions: (perfSessions ?? []).map((s) => ({
+      startedAt: s.started_at,
+      lastSeenAt: s.last_seen_at,
+      endedAt: s.ended_at,
+    })),
+    breaks: (perfBreakRows ?? []).map((b) => ({ startedAt: b.started_at, endedAt: b.ended_at })),
+    nowMs: Date.parse(`${addDaysToDateStr(perfTo, 1)}T00:00:00+05:30`),
+    dates: perfDatesInRange,
+  });
   const perfDailyMinutes = new Map<string, number>(
-    Array.from(perfDailySeconds, ([date, secs]) => [date, Math.round(secs / 60)])
+    Array.from(perfWorkedByDay, ([date, day]) => [date, Math.round(day.workedSeconds / 60)])
   );
   const perfDates = Array.from(perfDailyMinutes.keys()).sort().reverse();
   const perfTotalMinutes = Array.from(perfDailyMinutes.values()).reduce((a, b) => a + b, 0);
@@ -886,7 +949,8 @@ export default async function AttendanceAdminPage({
             Pick an employee and a date range (default: last 7 days) to see submitted reports and time worked vs.
             expected — {formatHM(EXPECTED_WORK_MINUTES)}/day, based on {OFFICE_START_LABEL}–{OFFICE_END_LABEL} minus a
             30-min lunch and 15-min tea break. All time figures below (Total Time, Avg/Working Day, Time Worked) are
-            built only from what the employee entered as &quot;Time Consumed&quot; on each row — Estimated Time is
+            built from that day&apos;s login sessions minus its Break → Resume entries, floored at 0 — the same
+            figure the employee sees on their own Attendance page. Estimated Time and typed &quot;Time Consumed&quot; are
             never added into these numbers, and neither is any not-yet-Done task&apos;s time (see Pending Tasks below).
           </>
         }
@@ -971,7 +1035,7 @@ export default async function AttendanceAdminPage({
                     );
                   })}
                   {perfDates.length === 0 && (
-                    <tr><td colSpan={4} className={emptyRowClass}>No submitted reports in this range.</td></tr>
+                    <tr><td colSpan={4} className={emptyRowClass}>No sessions in this range.</td></tr>
                   )}
                 </tbody>
               </table>
