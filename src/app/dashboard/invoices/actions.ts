@@ -15,6 +15,7 @@ import { computeCurrencyConversion } from "@/lib/orders/currency";
 import { composeBuyerNameAndAddress } from "@/lib/compose-buyer-address";
 import type { Json } from "@/types/database";
 import { logEntryError } from "@/lib/error-log/log-entry-error";
+import { logInvoiceGenerate } from "@/lib/work-report/client";
 import { setOrderStatus } from "@/lib/orders/set-order-status";
 import { revalidatePath } from "next/cache";
 
@@ -657,15 +658,18 @@ export async function generateInvoice(_prev: InvoiceFormState, formData: FormDat
   });
 
   if (result.error || !result.invoice) return { error: result.error, success: null };
-  const failed = result.failedDispatchOrderIds?.length ?? 0;
+    const failed = result.failedDispatchOrderIds?.length ?? 0;
+  // 2026-12-05e — Log Employee Work Report for invoice generation
+  if (!result.error && result.invoice) {
+    await logInvoiceGenerate(employee.id, employee.name, result.invoice.order_id ?? null, result.invoice.id);
+  }
   return {
     error: null,
     success: {
       invoiceId: result.invoice.id,
       invoiceNo: result.invoice.invoice_no,
       warning: failed
-        ? `${failed} of ${orderIds.length} order${orderIds.length === 1 ? "" : "s"} could not be marked Dispatched — ` +
-          `set the status from the Orders page (the reason is in the error log).`
+        ? `${failed} of ${orderIds.length} order${orderIds.length === 1 ? "" : "s"} could not be marked Dispatched — ` +          `set the status from the Orders page (the reason is in the error log).`
         : undefined,
     },
   };
