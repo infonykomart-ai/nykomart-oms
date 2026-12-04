@@ -16,8 +16,12 @@ import { tolerateMissingColumns } from "@/lib/db/missing-column";
 import { notifyCompanion } from "@/lib/companion/notify";
 import { validateDateFields } from "@/lib/fy-date";
 import { logAudit } from "@/lib/audit/log-audit";
-// 2026-11-26 — audit 3.8: a stock action that fails after the order save used
-// to leave no trace at all. These paths now write a system entry.
+// 2026-12-04e — auto-daily-work-log integration
+import { autoCreateDailyWorkLog } from "@/app/dashboard/orders/new/actions";
+import { todayIST, addDaysToDateStr } from "@/lib/attendance/ist-date";
+// 2026-12-05e — Employee Work Report RPC integration
+import { logOrderUpdate, logOrderHold, logOrderCancel, logOrderReturn, logCloseupPhoto } from "@/lib/work-report/client";
+// 2026-11-26 — audit 3.8: a stock action that fails after the order save used// to leave no trace at all. These paths now write a system entry.
 import { logEntryError } from "@/lib/error-log/log-entry-error";
 import { setOrderStatus } from "@/lib/orders/set-order-status";
 // 2026-12-04 — automation rules v1 trigger (see db/2026-08-24-automation-rules.sql).
@@ -232,18 +236,26 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
     (payload) => supabase.from("orders").update(payload).eq("id", orderId)
   );
 
-  if (error) return { error: error.message, success: false };
+    if (error) return { error: error.message, success: false };
 
-  // 2026-11-22b — Phase 3. orders.photo_urls stays authoritative; this
+  // 2026-12-04e — auto-create a Daily Work Report draft for the order update activity  // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable  const logDate = todayIST();  await autoCreateDailyWorkLog(supabase, employee.id, "Order Update", `Order updated: ${existing.ref_no}`, logDate);
+
+  // 2026-12-05e — Log Employee Work Report for order update activity  await logOrderUpdate(employee.id, employee.name, orderId, existing.ref_no);
+
+  // 2026-11-22b — Phase 3. orders.photo_urls stays authoritative; this
   // mirrors its close-up entries into order_attachments so every reader has
   // one typed read path. Best-effort: the order
   // is already saved, and a database where db/2026-11-22b-order-attachments.sql
   // is still pending simply skips it (the read helper falls back to the
   // order's own columns). The main photo is never stored as an attachment.
-  await syncOrderAttachments(
+    await syncOrderAttachments(
     orderId,
     closeUpUrlsForOrder({ photo_url: savedPhotoUrl, photo_urls: savedPhotoUrls })
   );
+  // 2026-12-05e — Log Employee Work Report for close-up photo activity
+  if (savedPhotoUrls.length > 0) {
+    await logCloseupPhoto(employee.id, employee.name, orderId);
+  }
 
   // Phase 4 (2026-11-16) — keep stock in step with the order lifecycle.
   // Best effort on purpose: the edit is already saved, so an Inventory module
@@ -302,6 +314,16 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
       toStatus: nextStatus || existing.status,
       actorEmployeeId: employee.id,
     });
+    // 2026-12-05e — Log system activity for WhatsApp status message    await logSystemActivity(
+      employee.name,
+      "whatsapp",
+      "status_message",
+      orderId,
+      null,
+      null,
+      { fromStatus: existing.status, toStatus: nextStatus || existing.status },
+      null
+    );
   });
 
   revalidatePath("/dashboard/orders");
@@ -360,6 +382,18 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
       });
     }
   });
+
+  // 2026-12-05e — Log system activity for reference photo automation
+  await logSystemActivity(
+    employee.name,
+    "photos",
+    "closeup_photo",
+    orderId,
+    null,
+    null,
+    { action: "reference_photo_automation" },
+    null
+  );
 
   return { error: null, success: true };
 }
@@ -480,9 +514,8 @@ export async function holdOrder(orderId: string): Promise<SimpleResult> {
       actorId: employee.id,
       reason: "Order put on hold",
     });
-  } catch (error) {
-    // The status change is saved; only the stock release failed. Record it so
-    // the reservation drift has a visible owner (audit 3.8).
+    } catch (error) {
+    // The status change is saved; only the stock release failed. Record it so    // the reservation drift has a visible owner (audit 3.8).
     await logEntryError(supabase, {
       companyId: order.company_id,
       source: "system",
@@ -491,8 +524,11 @@ export async function holdOrder(orderId: string): Promise<SimpleResult> {
       referenceId: orderId,
       raisedByEmployeeId: employee.id,
       raisedByName: employee.name,
-    });
-  }
+    });  }
+  // 2026-12-04e — auto-create a Daily Work Report draft for the hold activity  // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable  const logDate = todayIST();  await autoCreateDailyWorkLog(supabase, employee.id, "Hold", `Order put on hold: ${order.ref_no}`, logDate);
+
+  // 2026-12-05e — Log Employee Work Report for hold activity
+  await logOrderHold(employee.id, employee.name, orderId, order.ref_no);
 
   revalidatePath("/dashboard/orders");
   revalidatePath("/dashboard/inventory");
@@ -502,7 +538,7 @@ export async function holdOrder(orderId: string): Promise<SimpleResult> {
 }
 
 /**
- * 2026-11-26 — retry an automatic status message straight from the Orders page.
+ * 2026-11-26 — retry an automatic status message straight from the Orders page.
  *
  * `retryWhatsAppMessageAction` (admin settings) needs employee_admin, but the
  * people who actually change an order's status — and who notice the amber
@@ -641,6 +677,11 @@ export async function cancelOrder(orderId: string): Promise<SimpleResult> {
     });
   }
 
+    // 2026-12-04e — auto-create a Daily Work Report draft for the cancellation activity  // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable  const logDate = todayIST();  await autoCreateDailyWorkLog(supabase, employee.id, "Cancellation", `Order cancelled: ${order.ref_no}`, logDate);
+
+  // 2026-12-05e — Log Employee Work Report for cancellation activity
+  await logOrderCancel(employee.id, employee.name, orderId, order.ref_no);
+
   revalidatePath("/dashboard/orders");
   revalidatePath("/dashboard/inventory");
   revalidatePath(`/dashboard/orders/${orderId}`);
@@ -700,6 +741,11 @@ export async function returnOrder(orderId: string): Promise<SimpleResult> {
       raisedByName: employee.name,
     });
   }
+
+  // 2026-12-04e — auto-create a Daily Work Report draft for the return activity  // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable  const logDate = todayIST();  await autoCreateDailyWorkLog(supabase, employee.id, "Return", `Order returned: ${order.ref_no}`, logDate);
+
+  // 2026-12-05e — Log Employee Work Report for return activity
+  await logOrderReturn(employee.id, employee.name, orderId, order.ref_no);
 
   revalidatePath("/dashboard/orders");
   revalidatePath("/dashboard/inventory");
@@ -1035,6 +1081,9 @@ export async function saveOrderRefundCore(
     ({ error } = await supabase.from("order_refunds").insert(refundRow));
   }
   if (error) return { error: `Failed to save refund: ${error.message}`, success: null };
+
+  // 2026-12-05e — Log Employee Work Report for refund processing
+  await logRefundProcess(employee.id, employee.name, orderId, existing?.ref_no ?? orderId);
 
   // 2026-11-20b — RETURN STOCK RULE (owner-confirmed): a marketplace return
   // must NEVER automatically increase sellable/physical stock. NYKO MART does

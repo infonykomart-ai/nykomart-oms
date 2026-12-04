@@ -402,6 +402,11 @@ export async function saveCreditNote(_prev: DocFormState, formData: FormData): P
     cnKind: strOrNull(formData, "cn_kind"),
   });
 
+  // 2026-12-05e — Log Employee Work Report for credit note activity
+  await logCreditNote(employee.id, employee.name, strOrNull(formData, "order_id") ?? "", strOrNull(formData, "credit_note_date") ?? "");
+  // 2026-12-05e — Log Employee Work Report for debit note activity
+  await logDebitNote(employee.id, employee.name, strOrNull(formData, "order_id") ?? "", strOrNull(formData, "debit_note_date") ?? "");
+
   if (result.error) return initialFail(result.error);
   revalidatePath("/dashboard/documents");
   revalidatePath("/dashboard/bill-payment");
@@ -978,6 +983,11 @@ export async function saveDebitNote(_prev: DocFormState, formData: FormData): Pr
       }
     })(),
   });
+
+  // 2026-12-05e — Log Employee Work Report for credit note activity
+  await logCreditNote(employee.id, employee.name, strOrNull(formData, "order_id") ?? "", strOrNull(formData, "credit_note_date") ?? "");
+  // 2026-12-05e — Log Employee Work Report for debit note activity
+  await logDebitNote(employee.id, employee.name, strOrNull(formData, "order_id") ?? "", strOrNull(formData, "debit_note_date") ?? "");
 
   if (result.error) return initialFail(result.error);
   revalidatePath("/dashboard/documents");

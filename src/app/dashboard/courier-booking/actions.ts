@@ -50,6 +50,7 @@ import { resolveCourierCredentials } from "@/lib/couriers/credentials";
 import { notifyCompanion } from "@/lib/companion/notify";
 import { countryCodeFor, stateCodeFor } from "@/lib/postal-lookup";
 import { logEntryError } from "@/lib/error-log/log-entry-error";
+import { logAwbAssignment, logCourierAssignment } from "@/lib/work-report/client";
 import { parseFullAddress, looksLikeFullAddress } from "@/lib/parse-full-address";
 import { computeValueBreakdown } from "@/lib/invoices/value-breakdown";
 

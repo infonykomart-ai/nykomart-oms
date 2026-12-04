@@ -271,9 +271,6 @@ function workedDaysFor(
       const start = sessionStartMs(session);
       return start !== null && start < to && sessionEndMs(session) > from;
     });
-    // A day nobody logged into has no worked figure at all — never a 0 to judge.
-    if (daySessions.length === 0) continue;
-    // Only the breaks that touch this day; reconcileDay clips the rest.
     const dayBreaks = breaks.filter((brk) => {
       const start = time(brk.startedAt);
       if (start === null) return false;

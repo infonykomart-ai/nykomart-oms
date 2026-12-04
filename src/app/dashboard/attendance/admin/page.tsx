@@ -17,8 +17,7 @@ import {
   growthPct,
   topReasonFor,
   taskCompletionSummary,
-} from "@/lib/performance/score";
-import { HolidayForm } from "./holiday-form";
+} from "@/lib/performance/score";import { normalizeActivityQuery, sameActivityQuery, exportQueryString } from "@/lib/activity/scope";
 import { AttendanceAdminNav } from "./admin-nav";
 import { WeeklyOffForm } from "./weekly-off-form";
 import { ManualAttendanceForm } from "./manual-attendance-form";
@@ -70,8 +69,7 @@ export default async function AttendanceAdminPage({
   const { data: companies } = await supabase.from("companies").select("id, name, weekly_off_days").in("id", employee.companyIds);
   const selectedCompanyId = (typeof sp.company === "string" && employee.companyIds.includes(sp.company)) ? sp.company : employee.currentCompanyId;
   const selectedCompany = (companies ?? []).find((c) => c.id === selectedCompanyId) ?? companies?.[0];
-
-  const today = todayIST();
+  const today = todayIST();
   const monthParam = typeof sp.month === "string" && /^\d{4}-\d{2}$/.test(sp.month) ? sp.month : today.slice(0, 7);
   const [year, month] = monthParam.split("-").map(Number);
   const monthStart = `${monthParam}-01`;
@@ -81,8 +79,9 @@ export default async function AttendanceAdminPage({
   // the team summary/daily-log queries look empty for those months. Same
   // bug found and fixed this round in salary/actions.ts + salary/page.tsx.
   const monthEnd = `${monthParam}-${String(daysInMonth(year, month)).padStart(2, "0")}`;
-
-  const [{ data: teamEmployees }, { data: attendanceRows }, { data: holidays }, { data: dailyLogs }, { data: pendingWorkRows }, { data: completionRows }, { data: roles }, { data: roleTemplates }] = await Promise.all([
+  // 2026-12-04d — department filter, scoped to the selected company
+  const { data: departments } = await supabase    .from("departments")    .select("id, name")    .ilike("company_id", `${selectedCompanyId}`)    .order("name");  const selectedDepartmentId = typeof sp.department === "string" && sp.department ? sp.department : "";  const departmentFilter = selectedDepartmentId    ? { departmentId: sp.department }    : {};
+  const [{ data: teamEmployees }, { data: attendanceRows }, { data: holidays }, { data: dailyLogs }, { data: pendingWorkRows }, { data: completionRows }, { data: roles }, { data: roleTemplates }] = await Promise.all([
     supabase.from("employees").select("id, name, date_of_joining, role_id").eq("company_id", selectedCompanyId).eq("active", true).order("name"),
     supabase.from("attendance").select("employee_id, attendance_date, status").eq("company_id", selectedCompanyId).gte("attendance_date", monthStart).lte("attendance_date", monthEnd),
     supabase.from("holidays").select("id, holiday_date, name, company_id").or(`company_id.eq.${selectedCompanyId},company_id.is.null`).gte("holiday_date", monthStart).lte("holiday_date", monthEnd).order("holiday_date"),
@@ -92,7 +91,7 @@ export default async function AttendanceAdminPage({
     // 2026-12-04d — a deleted report disappears from the team log and from
     // every figure below; the column is optional (db/2026-12-04d), so the read
     // retries without the filter until that file is run.
-    tolerateMissingColumnRead((withDeletedFilter) => {
+        tolerateMissingColumnRead((withDeletedFilter) => {
       const q = dwlSupabase
         .from("daily_work_logs")
         .select("id, log_date, employee_id, category, description, work_status, submitted_at, time_spent_seconds, estimated_time_minutes, source_template_id")
@@ -102,9 +101,19 @@ export default async function AttendanceAdminPage({
         .not("submitted_at", "is", null)
         .order("log_date", { ascending: false })
         .limit(200);
+      // 2026-12-04d — department filter: narrow to this department's employees
+      if (departmentFilter.departmentId) {
+        q = q.in("employee_id", (await supabase
+          .from("employees")
+          .select("id")
+          .eq("company_id", selectedCompanyId)
+          .eq("department_id", departmentFilter.departmentId)
+          .order("name")
+          .select("id", { count: "exact" })).data ?? []
+          .map((e) => e.id));
+      }
       return withDeletedFilter ? q.is("deleted_at", null) : q;
-    }),
-    // 2026-09-02: "pending work,next day carry on vala work sabhi employe
+    }),n    // 2026-09-02: "pending work,next day carry on vala work sabhi employe
     // ki sheet par dikhnae sath me admin ko bhi dikhe ki kiska kitna kaam
     // baki hai" — every still-open (Pending / In Progress) row, team-wide,
     // NOT date-bound to the selected month (a lingering old Pending row is
@@ -112,7 +121,7 @@ export default async function AttendanceAdminPage({
     // with) — see PendingWorkPanel below. These rows are never submitted
     // by design (Submit requires Completed — see actions.ts), so
     // .is("submitted_at", null) is defense in depth, not the primary filter.
-    tolerateMissingColumnRead((withDeletedFilter) => {
+        tolerateMissingColumnRead((withDeletedFilter) => {
       const q = dwlSupabase
         .from("daily_work_logs")
         .select("id, employee_id, log_date, category, description, work_status, priority, estimated_time_minutes")
@@ -121,9 +130,20 @@ export default async function AttendanceAdminPage({
         .is("submitted_at", null)
         .order("log_date", { ascending: false })
         .limit(300);
+      // 2026-12-04d — department filter: narrow to this department's employees
+      if (departmentFilter.departmentId) {
+        q = q.in("employee_id", (await supabase
+          .from("employees")
+          .select("id")
+          .eq("company_id", selectedCompanyId)
+          .eq("department_id", departmentFilter.departmentId)
+          .order("name")
+          .select("id", { count: "exact" })).data ?? []
+          .map((e) => e.id));
+      }
       return withDeletedFilter ? q.is("deleted_at", null) : q;
     }),
-    // 2026-09-04: "kitna kaam kiya hai kitna nahi" — Task Completion Rate
+    // 2026-09-04: "kitna kaam kiya hai kitna nahi" — Task Completion Rate
     // panel below. Deliberately its OWN uncapped query (not a reuse of
     // `dailyLogs` above, which is `.limit(200)`-capped for the Team Daily
     // Work Log display) — the same reasoning as the UNCAPPED sessions/breaks
@@ -132,7 +152,7 @@ export default async function AttendanceAdminPage({
     // selectedCompanyId/monthStart/monthEnd as every other query on this
     // page, submitted rows only (drafts still being typed shouldn't count
     // against/for anyone).
-    tolerateMissingColumnRead((withDeletedFilter) => {
+        tolerateMissingColumnRead((withDeletedFilter) => {
       const q = dwlSupabase
         .from("daily_work_logs")
         .select("employee_id, work_status, target_qty, qty_done")
@@ -140,9 +160,19 @@ export default async function AttendanceAdminPage({
         .gte("log_date", monthStart)
         .lte("log_date", monthEnd)
         .not("submitted_at", "is", null);
+      // 2026-12-04d — department filter: narrow to this department's employees
+      if (departmentFilter.departmentId) {
+        q = q.in("employee_id", (await supabase
+          .from("employees")
+          .select("id")
+          .eq("company_id", selectedCompanyId)
+          .eq("department_id", departmentFilter.departmentId)
+          .order("name")
+          .select("id", { count: "exact" })).data ?? []
+          .map((e) => e.id));
+      }
       return withDeletedFilter ? q.is("deleted_at", null) : q;
-    }),
-    // 2026-09-04 — Daily Work Planner: every role name, for the template
+    }),n    // 2026-09-04 — Daily Work Planner: every role name, for the template
     // form's role dropdown.
     supabase.from("roles").select("id, name").order("name"),
     // 2026-09-04 — Daily Work Planner: every role-scope template (active
@@ -439,7 +469,17 @@ export default async function AttendanceAdminPage({
   // employee.companyIds above), and this must be too, otherwise an admin
   // scoped to one company could read any other employee's full report
   // history in ANY company just by editing ?perfEmp=<uuid> in the URL.
-  const teamEmployeeIds = new Set((teamEmployees ?? []).map((e) => e.id));
+  // 2026-12-04d — department filter, scoped to the selected company
+  const { data: departments } = await supabase
+    .from("departments")
+    .select("id, name")
+    .ilike("company_id", `${selectedCompanyId}`)
+    .order("name");
+  const selectedDepartmentId = typeof sp.department === "string" && sp.department ? sp.department : "";
+  const departmentFilter = selectedDepartmentId
+    ? { departmentId: sp.department }
+    : {};
+  const teamEmployeeIds = new Set((teamEmployees ?? []).map((e) => e.id));
   const perfEmployeeIdRaw = typeof sp.perfEmp === "string" ? sp.perfEmp : "";
   const perfEmployeeId = teamEmployeeIds.has(perfEmployeeIdRaw) ? perfEmployeeIdRaw : "";
   const perfFromDefault = addDaysToDateStr(today, -6);
@@ -663,6 +703,14 @@ export default async function AttendanceAdminPage({
         <div>
           <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-400">Month</label>
           <input type="month" name="month" defaultValue={monthParam} className={selectClass} />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-400">Department</label>
+          <select name="department" className={selectClass}>
+            <option value="">All Departments</option>            {(departments ?? []).map((d) => (
+              <option key={d.id} value={d.id}>{d.name}</option>
+            ))}
+          </select>
         </div>
         <button type="submit" className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-amber-600">
           View
