@@ -24,6 +24,9 @@ import { TelegramConnectCard } from "./telegram-connect-card";
 import { telegramAttendanceMode, resolveTelegramBotUsername } from "@/lib/attendance/telegram-notify";
 import { DailyReportForm } from "./daily-report-form";
 import { RecentReportsList } from "./recent-reports-list";
+// 2026-12-04d — submitted reports stay correctable/deletable for 48 hours,
+// including the older ones only Report History lists.
+import { SubmittedReportManage } from "./submitted-report-manage";
 import { IncompleteWorkSection, type IncompleteLogRow } from "./incomplete-work-section";
 import { MyRecurringWorkForm, type MyRecurringItemRow } from "./my-recurring-work-form";
 import { AssignTaskForm } from "../tasks/assign-task-form";
@@ -206,28 +209,37 @@ export default async function AttendancePage({
         // remaining call site still using the old hardcoded day.
         .lte("holiday_date", `${year}-${String(month).padStart(2, "0")}-${String(daysInMonth(year, month)).padStart(2, "0")}`),
       supabase.from("employees").select("date_of_joining, telegram_chat_id").eq("id", employee.id).single(),
-      dwlSupabase
-        .from("daily_work_logs")
-        .select("id, log_date, category, description, target_qty, qty_done, work_status, remark_sku, updated_at, time_spent_seconds, estimated_time_minutes, carried_from_log_id, submitted_at, priority, carried_to_date, source_template_id")
-        .eq("employee_id", employee.id)
-        .order("log_date", { ascending: false })
-        .order("updated_at", { ascending: false })
-        .limit(30),
+      // 2026-12-04d — a deleted report disappears from every list; the
+      // deleted_at column only exists once db/2026-12-04d is run, so the read
+      // retries without the filter on a database that hasn't got it yet.
+      tolerateMissingColumnRead((withDeletedFilter) => {
+        const q = dwlSupabase
+          .from("daily_work_logs")
+          .select("id, log_date, category, description, target_qty, qty_done, work_status, remark_sku, updated_at, time_spent_seconds, estimated_time_minutes, carried_from_log_id, submitted_at, priority, carried_to_date, source_template_id")
+          .eq("employee_id", employee.id)
+          .order("log_date", { ascending: false })
+          .order("updated_at", { ascending: false })
+          .limit(30);
+        return withDeletedFilter ? q.is("deleted_at", null) : q;
+      }),
       // 2026-08-12 (round 6), extended 2026-09-02 into a real date-range
       // picker: "purane submited reports dekhne ka option ho" — every
       // submitted report between histFrom/histTo (default: last 30 days),
       // not limited to the last-30-ROWS window `recentLogs` covers (which
       // truncates by row count, not by date, so a busy month could hide
       // older days even within the same range).
-      dwlSupabase
-        .from("daily_work_logs")
-        .select("id, log_date, category, description, target_qty, qty_done, work_status, remark_sku, updated_at, time_spent_seconds, estimated_time_minutes, carried_from_log_id, submitted_at, priority, carried_to_date")
-        .eq("employee_id", employee.id)
-        .gte("log_date", histFrom)
-        .lte("log_date", histTo)
-        .not("submitted_at", "is", null)
-        .order("log_date", { ascending: false })
-        .order("submitted_at", { ascending: true }),
+      tolerateMissingColumnRead((withDeletedFilter) => {
+        const q = dwlSupabase
+          .from("daily_work_logs")
+          .select("id, log_date, category, description, target_qty, qty_done, work_status, remark_sku, updated_at, time_spent_seconds, estimated_time_minutes, carried_from_log_id, submitted_at, priority, carried_to_date")
+          .eq("employee_id", employee.id)
+          .gte("log_date", histFrom)
+          .lte("log_date", histTo)
+          .not("submitted_at", "is", null)
+          .order("log_date", { ascending: false })
+          .order("submitted_at", { ascending: true });
+        return withDeletedFilter ? q.is("deleted_at", null) : q;
+      }),
       // 2026-09-02: the editable window for the Daily Work Report form
       // itself — today plus the last 6 days (backdate), so a not-yet-
       // submitted or already-submitted row from within that window still
@@ -235,14 +247,17 @@ export default async function AttendancePage({
       // refresh. Separate from `recentLogs` above (which is a flat
       // most-recent-30 feed used for other things) so this is never
       // silently truncated by that unrelated limit.
-      dwlSupabase
-        .from("daily_work_logs")
-        .select("id, log_date, category, description, target_qty, qty_done, work_status, remark_sku, updated_at, time_spent_seconds, estimated_time_minutes, carried_from_log_id, submitted_at, priority, carried_to_date, source_template_id")
-        .eq("employee_id", employee.id)
-        .gte("log_date", minBackdate)
-        .lte("log_date", today)
-        .order("log_date", { ascending: false })
-        .order("updated_at", { ascending: false }),
+      tolerateMissingColumnRead((withDeletedFilter) => {
+        const q = dwlSupabase
+          .from("daily_work_logs")
+          .select("id, log_date, category, description, target_qty, qty_done, work_status, remark_sku, updated_at, time_spent_seconds, estimated_time_minutes, carried_from_log_id, submitted_at, priority, carried_to_date, source_template_id")
+          .eq("employee_id", employee.id)
+          .gte("log_date", minBackdate)
+          .lte("log_date", today)
+          .order("log_date", { ascending: false })
+          .order("updated_at", { ascending: false });
+        return withDeletedFilter ? q.is("deleted_at", null) : q;
+      }),
       // 2026-09-04 — Daily Work Planner: the employee's OWN personal
       // recurring items (scope='employee'), for MyRecurringWorkForm below.
       // Active AND inactive (inactive ones still show, greyed out, so the
@@ -755,6 +770,23 @@ export default async function AttendancePage({
                 <p className="mt-0.5 text-slate-600" title={l.description ?? undefined}>
                   {shortReportText(l.description)}
                 </p>
+                <div className="mt-1">
+                  <SubmittedReportManage
+                    report={{
+                      id: l.id,
+                      submittedAt: l.submitted_at,
+                      category: l.category,
+                      description: l.description ?? "",
+                      targetQty: l.target_qty ?? null,
+                      qtyDone: l.qty_done ?? null,
+                      workStatus: l.work_status,
+                      remarkSku: l.remark_sku ?? null,
+                      estimatedTimeMinutes: l.estimated_time_minutes ?? null,
+                      timeSpentSeconds: l.time_spent_seconds,
+                      priority: l.priority ?? "Medium",
+                    }}
+                  />
+                </div>
               </div>
             ))}
           </div>

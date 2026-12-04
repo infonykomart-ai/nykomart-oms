@@ -16,6 +16,9 @@
 // formatDuration(time_spent_seconds) (manually entered "Time Consumed"),
 // no more live-elapsed timer math.
 import { formatISTTime, formatDuration } from "@/lib/attendance/timer";
+// 2026-12-04d — a submitted report stays correctable/deletable for 48 hours
+// (server-enforced), with its own "who changed it" history.
+import { SubmittedReportManage } from "./submitted-report-manage";
 
 type ServerLog = {
   id: string;
@@ -27,6 +30,12 @@ type ServerLog = {
   time_spent_seconds: number;
   carried_from_log_id: string | null;
   submitted_at: string | null;
+  // Present on the rows the attendance page selects (2026-12-04d).
+  target_qty?: string | null;
+  qty_done?: string | null;
+  remark_sku?: string | null;
+  estimated_time_minutes?: number | null;
+  priority?: string;
 };
 
 const STATUS_BADGE: Record<string, string> = {
@@ -57,6 +66,21 @@ export function RecentReportsList({ logs }: { logs: ServerLog[] }) {
             <span className={`rounded-full px-2 py-0.5 font-medium ${STATUS_BADGE[l.work_status ?? ""] ?? "bg-slate-100 text-slate-500"}`}>
               {l.work_status ?? "—"}
             </span>
+            <SubmittedReportManage
+              report={{
+                id: l.id,
+                submittedAt: l.submitted_at,
+                category: l.category,
+                description: l.description ?? "",
+                targetQty: l.target_qty ?? null,
+                qtyDone: l.qty_done ?? null,
+                workStatus: l.work_status,
+                remarkSku: l.remark_sku ?? null,
+                estimatedTimeMinutes: l.estimated_time_minutes ?? null,
+                timeSpentSeconds: l.time_spent_seconds,
+                priority: l.priority ?? "Medium",
+              }}
+            />
           </div>
         ))}
       </div>

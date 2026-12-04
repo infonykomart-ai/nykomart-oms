@@ -16,6 +16,9 @@ import type { Database } from "@/types/database";
 import { istDateFromInstant, addDaysToDateStr } from "../attendance/ist-date";
 import { buildPeriodKpis, type PeriodKpis, type TaskForKpi, type WorkLogForKpi } from "./kpi";
 import { dayCount, type ResolvedPeriod } from "./period";
+// 2026-12-04d — a deleted (soft) report leaves these figures too; the
+// column is optional until db/2026-12-04d is run.
+import { tolerateMissingColumnRead } from "../db/missing-column";
 
 export type TrendPoint = { date: string; assigned: number; completed: number };
 
@@ -138,13 +141,16 @@ export async function buildPerformanceReport(
       .lte("created_at", instantTo(period))
       .order("created_at", { ascending: true })
       .limit(5000),
-    supabase
-      .from("daily_work_logs")
-      .select(LOG_COLS)
-      .eq("company_id", companyId)
-      .gte("log_date", period.from)
-      .lte("log_date", period.to)
-      .limit(5000),
+    tolerateMissingColumnRead((withDeletedFilter) => {
+      const q = supabase
+        .from("daily_work_logs")
+        .select(LOG_COLS)
+        .eq("company_id", companyId)
+        .gte("log_date", period.from)
+        .lte("log_date", period.to)
+        .limit(5000);
+      return withDeletedFilter ? q.is("deleted_at", null) : q;
+    }),
     supabase
       .from("tasks")
       .select(TASK_COLS)
@@ -153,13 +159,16 @@ export async function buildPerformanceReport(
       .lte("created_at", instantTo(previous))
       .order("created_at", { ascending: true })
       .limit(5000),
-    supabase
-      .from("daily_work_logs")
-      .select(LOG_COLS)
-      .eq("company_id", companyId)
-      .gte("log_date", previous.from)
-      .lte("log_date", previous.to)
-      .limit(5000),
+    tolerateMissingColumnRead((withDeletedFilter) => {
+      const q = supabase
+        .from("daily_work_logs")
+        .select(LOG_COLS)
+        .eq("company_id", companyId)
+        .gte("log_date", previous.from)
+        .lte("log_date", previous.to)
+        .limit(5000);
+      return withDeletedFilter ? q.is("deleted_at", null) : q;
+    }),
   ]);
 
   const staff = staffRows ?? [];

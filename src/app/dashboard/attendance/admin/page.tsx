@@ -89,15 +89,21 @@ export default async function AttendanceAdminPage({
     // 2026-08-11 (round 3): "md admin ke page par show ho jaye" — only
     // rows that have actually been submitted show here, not drafts still
     // being typed. See daily_work_logs.submitted_at.
-    dwlSupabase
-      .from("daily_work_logs")
-      .select("id, log_date, employee_id, category, description, work_status, submitted_at, time_spent_seconds, estimated_time_minutes, source_template_id")
-      .eq("company_id", selectedCompanyId)
-      .gte("log_date", monthStart)
-      .lte("log_date", monthEnd)
-      .not("submitted_at", "is", null)
-      .order("log_date", { ascending: false })
-      .limit(200),
+    // 2026-12-04d — a deleted report disappears from the team log and from
+    // every figure below; the column is optional (db/2026-12-04d), so the read
+    // retries without the filter until that file is run.
+    tolerateMissingColumnRead((withDeletedFilter) => {
+      const q = dwlSupabase
+        .from("daily_work_logs")
+        .select("id, log_date, employee_id, category, description, work_status, submitted_at, time_spent_seconds, estimated_time_minutes, source_template_id")
+        .eq("company_id", selectedCompanyId)
+        .gte("log_date", monthStart)
+        .lte("log_date", monthEnd)
+        .not("submitted_at", "is", null)
+        .order("log_date", { ascending: false })
+        .limit(200);
+      return withDeletedFilter ? q.is("deleted_at", null) : q;
+    }),
     // 2026-09-02: "pending work,next day carry on vala work sabhi employe
     // ki sheet par dikhnae sath me admin ko bhi dikhe ki kiska kitna kaam
     // baki hai" — every still-open (Pending / In Progress) row, team-wide,
@@ -106,14 +112,17 @@ export default async function AttendanceAdminPage({
     // with) — see PendingWorkPanel below. These rows are never submitted
     // by design (Submit requires Completed — see actions.ts), so
     // .is("submitted_at", null) is defense in depth, not the primary filter.
-    dwlSupabase
-      .from("daily_work_logs")
-      .select("id, employee_id, log_date, category, description, work_status, priority, estimated_time_minutes")
-      .eq("company_id", selectedCompanyId)
-      .in("work_status", ["Pending", "In Progress"])
-      .is("submitted_at", null)
-      .order("log_date", { ascending: false })
-      .limit(300),
+    tolerateMissingColumnRead((withDeletedFilter) => {
+      const q = dwlSupabase
+        .from("daily_work_logs")
+        .select("id, employee_id, log_date, category, description, work_status, priority, estimated_time_minutes")
+        .eq("company_id", selectedCompanyId)
+        .in("work_status", ["Pending", "In Progress"])
+        .is("submitted_at", null)
+        .order("log_date", { ascending: false })
+        .limit(300);
+      return withDeletedFilter ? q.is("deleted_at", null) : q;
+    }),
     // 2026-09-04: "kitna kaam kiya hai kitna nahi" — Task Completion Rate
     // panel below. Deliberately its OWN uncapped query (not a reuse of
     // `dailyLogs` above, which is `.limit(200)`-capped for the Team Daily
@@ -123,13 +132,16 @@ export default async function AttendanceAdminPage({
     // selectedCompanyId/monthStart/monthEnd as every other query on this
     // page, submitted rows only (drafts still being typed shouldn't count
     // against/for anyone).
-    dwlSupabase
-      .from("daily_work_logs")
-      .select("employee_id, work_status, target_qty, qty_done")
-      .eq("company_id", selectedCompanyId)
-      .gte("log_date", monthStart)
-      .lte("log_date", monthEnd)
-      .not("submitted_at", "is", null),
+    tolerateMissingColumnRead((withDeletedFilter) => {
+      const q = dwlSupabase
+        .from("daily_work_logs")
+        .select("employee_id, work_status, target_qty, qty_done")
+        .eq("company_id", selectedCompanyId)
+        .gte("log_date", monthStart)
+        .lte("log_date", monthEnd)
+        .not("submitted_at", "is", null);
+      return withDeletedFilter ? q.is("deleted_at", null) : q;
+    }),
     // 2026-09-04 — Daily Work Planner: every role name, for the template
     // form's role dropdown.
     supabase.from("roles").select("id, name").order("name"),
@@ -435,14 +447,17 @@ export default async function AttendanceAdminPage({
   const perfTo = typeof sp.perfTo === "string" && /^\d{4}-\d{2}-\d{2}$/.test(sp.perfTo) ? sp.perfTo : today;
 
   const { data: perfLogsData } = perfEmployeeId
-    ? await dwlSupabase
-        .from("daily_work_logs")
-        .select("id, log_date, category, description, work_status, time_spent_seconds, estimated_time_minutes, submitted_at")
-        .eq("employee_id", perfEmployeeId)
-        .gte("log_date", perfFrom)
-        .lte("log_date", perfTo)
-        .not("submitted_at", "is", null)
-        .order("log_date", { ascending: false })
+    ? await tolerateMissingColumnRead((withDeletedFilter) => {
+        const q = dwlSupabase
+          .from("daily_work_logs")
+          .select("id, log_date, category, description, work_status, time_spent_seconds, estimated_time_minutes, submitted_at")
+          .eq("employee_id", perfEmployeeId)
+          .gte("log_date", perfFrom)
+          .lte("log_date", perfTo)
+          .not("submitted_at", "is", null)
+          .order("log_date", { ascending: false });
+        return withDeletedFilter ? q.is("deleted_at", null) : q;
+      })
     : { data: null };
   const perfLogs = perfLogsData ?? [];
 

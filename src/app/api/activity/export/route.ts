@@ -26,6 +26,7 @@ export async function GET(request: Request) {
       from: url.searchParams.get("from") ?? undefined,
       to: url.searchParams.get("to") ?? undefined,
       employee: url.searchParams.get("employee") ?? undefined,
+      department: url.searchParams.get("department") ?? undefined,
       module: url.searchParams.get("module") ?? undefined,
       action: url.searchParams.get("action") ?? undefined,
     },
@@ -42,6 +43,18 @@ export async function GET(request: Request) {
     .order("completed_at", { ascending: false })
     .limit(query.limit);
 
+  // 2026-12-04d — the department filter resolves to that department's
+  // employees inside the caller's own company scope, exactly like the page does,
+  // so the CSV of a department is the rows the screen shows for it.
+  if (query.departmentId) {
+    const { data: deptEmployees } = await supabase
+      .from("employees")
+      .select("id")
+      .in("company_id", query.companyIds)
+      .eq("department_id", query.departmentId);
+    const ids = (deptEmployees ?? []).map((e) => e.id);
+    events = events.in("employee_id", ids.length ? ids : ["00000000-0000-0000-0000-000000000000"]);
+  }
   if (query.employeeId) events = events.eq("employee_id", query.employeeId);
   if (query.module) events = events.eq("module", query.module);
   if (query.action) events = events.ilike("action_code", `%${query.action}%`);

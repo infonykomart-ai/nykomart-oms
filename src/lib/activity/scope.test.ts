@@ -87,6 +87,33 @@ test("a different window is a different query — the check is not a no-op", () 
   assert.equal(sameActivityQuery(screen, other), false);
 });
 
+test("a department filter survives the export round trip and never widens the company scope", () => {
+  const department = "44444444-4444-4444-4444-444444444444";
+  const screen = normalizeActivityQuery({ department, module: "orders" }, { companyIds: companies, today });
+  assert.equal(screen.departmentId, department);
+  assert.deepEqual(screen.companyIds, companies);
+
+  const params = new URLSearchParams(exportQueryString(screen));
+  const exported = normalizeActivityQuery(
+    {
+      department: params.get("department") ?? undefined,
+      module: params.get("module") ?? undefined,
+    },
+    { companyIds: companies, today }
+  );
+  assert.equal(sameActivityQuery(screen, exported), true);
+  assert.equal(exported.departmentId, department);
+
+  // …and a different department is a different query (the check is not a no-op).
+  const other = normalizeActivityQuery(
+    { department: "55555555-5555-5555-5555-555555555555" },
+    { companyIds: companies, today }
+  );
+  assert.equal(sameActivityQuery(screen, other), false);
+  // A malformed department id is ignored instead of filtering everything out.
+  assert.equal(normalizeActivityQuery({ department: "ops" }, { companyIds: companies, today }).departmentId, null);
+});
+
 test("the CSV link only carries the filters that were actually used", () => {
   const query = normalizeActivityQuery({ module: "orders" }, { companyIds: companies, today });
   const params = new URLSearchParams(exportQueryString(query));

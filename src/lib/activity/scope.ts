@@ -27,6 +27,12 @@ export type ActivityFilterInput = {
   from?: string;
   to?: string;
   employee?: string;
+  // 2026-12-04d — department filter: a department is NOT a column on the
+  // activity table (it belongs to the employee), so the caller resolves it to
+  // that department's employees on the caller's own company scope and the
+  // query narrows to those ids. It narrows, never widens: the company scope
+  // below still applies unchanged.
+  department?: string;
   module?: string;
   action?: string;
 };
@@ -35,6 +41,8 @@ export type ActivityQuery = {
   companyIds: string[];
   /** Only this employee's rows, or null for everyone the caller may see. */
   employeeId: string | null;
+  /** Only rows of employees in this department, or null for all. */
+  departmentId: string | null;
   module: string;
   action: string;
   from: string;
@@ -75,6 +83,7 @@ export function normalizeActivityQuery(
   return {
     companyIds: [...new Set((options.companyIds ?? []).filter(Boolean))],
     employeeId: uuidish(input.employee),
+    departmentId: uuidish(input.department),
     module: text(input.module),
     action: text(input.action).replace(/[%_]/g, ""),
     from,
@@ -110,6 +119,7 @@ export function sameActivityQuery(a: ActivityQuery, b: ActivityQuery): boolean {
     a.from === b.from &&
     a.to === b.to &&
     a.employeeId === b.employeeId &&
+    a.departmentId === b.departmentId &&
     a.module === b.module &&
     a.action === b.action &&
     a.limit === b.limit &&
@@ -122,6 +132,7 @@ export function sameActivityQuery(a: ActivityQuery, b: ActivityQuery): boolean {
 export function exportQueryString(query: ActivityQuery): string {
   const params = new URLSearchParams({ from: query.from, to: query.to });
   if (query.employeeId) params.set("employee", query.employeeId);
+  if (query.departmentId) params.set("department", query.departmentId);
   if (query.module) params.set("module", query.module);
   if (query.action) params.set("action", query.action);
   return params.toString();

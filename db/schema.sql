@@ -4271,7 +4271,13 @@ CREATE TABLE daily_work_logs (
   -- double-submit hits the same unique-violation guard the automatic
   -- next-day carry-over already relies on) — no new index needed.
   priority             text NOT NULL DEFAULT 'Medium',  -- Low / Medium / High / Urgent — matches tasks.priority
-  carried_to_date      date
+  carried_to_date      date,
+  -- 2026-12-04d — submitted-report correction window (48h) + soft delete.
+  -- A deleted report is hidden from every list/aggregate/export; the row and
+  -- its daily_log_edit_history stay on record. Only
+  -- delete_submitted_daily_log() writes deleted_at.
+  deleted_at             timestamptz,
+  deleted_by_employee_id uuid REFERENCES employees(id)
 );
 CREATE INDEX idx_daily_work_logs_employee_date ON daily_work_logs(employee_id, log_date DESC);
 CREATE INDEX idx_daily_work_logs_company_date ON daily_work_logs(company_id, log_date DESC);
@@ -4282,6 +4288,155 @@ CREATE INDEX idx_daily_work_logs_company_date ON daily_work_logs(company_id, log
 CREATE UNIQUE INDEX idx_daily_work_logs_carried_from_unique
   ON daily_work_logs(carried_from_log_id) WHERE carried_from_log_id IS NOT NULL;
 CREATE INDEX idx_daily_work_logs_submitted ON daily_work_logs(company_id, submitted_at);
+CREATE INDEX idx_daily_work_logs_not_deleted
+  ON daily_work_logs(employee_id, log_date) WHERE deleted_at IS NULL;
+
+-- 2026-12-04d — submitted Daily Work Report edit/delete window (48h) + edit
+-- history. One row per correction: who changed a report and when. Written
+-- only by update_submitted_daily_log()/delete_submitted_daily_log() below,
+-- both measured from the row's OWN submitted_at and matched by employee_id.
+CREATE TABLE daily_log_edit_history (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  log_id         uuid NOT NULL REFERENCES daily_work_logs(id) ON DELETE CASCADE,
+  employee_id    uuid REFERENCES employees(id),
+  employee_name  text NOT NULL DEFAULT '',
+  action         text NOT NULL,
+  changed_fields text[] NOT NULL DEFAULT '{}',
+  changed_at     timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT daily_log_edit_history_action CHECK (action IN ('update', 'delete'))
+);
+CREATE INDEX idx_daily_log_edit_history_log ON daily_log_edit_history(log_id, changed_at DESC);
+
+ALTER TABLE daily_log_edit_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE daily_log_edit_history FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION daily_log_edit_window_hours()
+RETURNS int
+LANGUAGE sql
+IMMUTABLE
+AS $$ SELECT 48 $$;
+
+CREATE OR REPLACE FUNCTION update_submitted_daily_log(
+  p_log_id        uuid,
+  p_employee_id   uuid,
+  p_employee_name text,
+  p_changes       jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_log    daily_work_logs%ROWTYPE;
+  v_fields text[] := '{}';
+BEGIN
+  SELECT * INTO v_log
+    FROM daily_work_logs
+   WHERE id = p_log_id AND employee_id = p_employee_id;
+  IF NOT FOUND OR v_log.deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'DAILY_LOG_NOT_FOUND';
+  END IF;
+  IF v_log.submitted_at IS NULL THEN
+    RAISE EXCEPTION 'DAILY_LOG_NOT_SUBMITTED';
+  END IF;
+  IF now() - v_log.submitted_at > make_interval(hours => daily_log_edit_window_hours()) THEN
+    RAISE EXCEPTION 'DAILY_LOG_WINDOW_CLOSED';
+  END IF;
+  IF p_changes IS NULL OR p_changes = '{}'::jsonb THEN
+    RAISE EXCEPTION 'DAILY_LOG_NOTHING_TO_UPDATE';
+  END IF;
+
+  IF p_changes ? 'category'               THEN v_fields := array_append(v_fields, 'category'); END IF;
+  IF p_changes ? 'description'            THEN v_fields := array_append(v_fields, 'description'); END IF;
+  IF p_changes ? 'target_qty'             THEN v_fields := array_append(v_fields, 'target_qty'); END IF;
+  IF p_changes ? 'qty_done'               THEN v_fields := array_append(v_fields, 'qty_done'); END IF;
+  IF p_changes ? 'work_status'            THEN v_fields := array_append(v_fields, 'work_status'); END IF;
+  IF p_changes ? 'remark_sku'             THEN v_fields := array_append(v_fields, 'remark_sku'); END IF;
+  IF p_changes ? 'priority'               THEN v_fields := array_append(v_fields, 'priority'); END IF;
+  IF p_changes ? 'estimated_time_minutes' THEN v_fields := array_append(v_fields, 'estimated_time_minutes'); END IF;
+  IF p_changes ? 'time_spent_seconds'     THEN v_fields := array_append(v_fields, 'time_spent_seconds'); END IF;
+
+  IF array_length(v_fields, 1) IS NULL THEN
+    RAISE EXCEPTION 'DAILY_LOG_NOTHING_TO_UPDATE';
+  END IF;
+
+  UPDATE daily_work_logs
+     SET category = CASE WHEN p_changes ? 'category'
+                         THEN NULLIF(btrim(p_changes->>'category'), '') ELSE category END,
+         description = CASE WHEN p_changes ? 'description'
+                            THEN btrim(p_changes->>'description') ELSE description END,
+         target_qty = CASE WHEN p_changes ? 'target_qty'
+                           THEN NULLIF(btrim(p_changes->>'target_qty'), '') ELSE target_qty END,
+         qty_done = CASE WHEN p_changes ? 'qty_done'
+                         THEN NULLIF(btrim(p_changes->>'qty_done'), '') ELSE qty_done END,
+         work_status = CASE WHEN p_changes ? 'work_status'
+                            THEN NULLIF(p_changes->>'work_status', '') ELSE work_status END,
+         remark_sku = CASE WHEN p_changes ? 'remark_sku'
+                           THEN NULLIF(btrim(p_changes->>'remark_sku'), '') ELSE remark_sku END,
+         priority = CASE WHEN p_changes ? 'priority'
+                         THEN COALESCE(NULLIF(p_changes->>'priority', ''), priority) ELSE priority END,
+         estimated_time_minutes = CASE WHEN p_changes ? 'estimated_time_minutes'
+                                       THEN NULLIF(p_changes->>'estimated_time_minutes', '')::int
+                                       ELSE estimated_time_minutes END,
+         time_spent_seconds = CASE WHEN p_changes ? 'time_spent_seconds'
+                                   THEN GREATEST(0, LEAST(24 * 60 * 60, (p_changes->>'time_spent_seconds')::int))
+                                   ELSE time_spent_seconds END,
+         updated_at = now()
+   WHERE id = p_log_id;
+
+  INSERT INTO daily_log_edit_history (log_id, employee_id, employee_name, action, changed_fields, changed_at)
+  VALUES (p_log_id, p_employee_id, left(COALESCE(p_employee_name, ''), 120), 'update', v_fields, now());
+
+  RETURN jsonb_build_object('changedFields', to_jsonb(v_fields), 'updatedAt', now());
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION delete_submitted_daily_log(
+  p_log_id        uuid,
+  p_employee_id   uuid,
+  p_employee_name text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_log daily_work_logs%ROWTYPE;
+BEGIN
+  SELECT * INTO v_log
+    FROM daily_work_logs
+   WHERE id = p_log_id AND employee_id = p_employee_id;
+  IF NOT FOUND OR v_log.deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'DAILY_LOG_NOT_FOUND';
+  END IF;
+  IF v_log.submitted_at IS NULL THEN
+    RAISE EXCEPTION 'DAILY_LOG_NOT_SUBMITTED';
+  END IF;
+  IF now() - v_log.submitted_at > make_interval(hours => daily_log_edit_window_hours()) THEN
+    RAISE EXCEPTION 'DAILY_LOG_WINDOW_CLOSED';
+  END IF;
+
+  UPDATE daily_work_logs
+     SET deleted_at = now(),
+         deleted_by_employee_id = p_employee_id,
+         updated_at = now()
+   WHERE id = p_log_id;
+
+  INSERT INTO daily_log_edit_history (log_id, employee_id, employee_name, action, changed_fields, changed_at)
+  VALUES (p_log_id, p_employee_id, left(COALESCE(p_employee_name, ''), 120), 'delete', '{}', now());
+
+  RETURN jsonb_build_object('deletedAt', now());
+END;
+$$;
+
+REVOKE ALL ON FUNCTION daily_log_edit_window_hours() FROM PUBLIC;
+REVOKE ALL ON FUNCTION update_submitted_daily_log(uuid, uuid, text, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION delete_submitted_daily_log(uuid, uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION daily_log_edit_window_hours() TO service_role;
+GRANT EXECUTE ON FUNCTION update_submitted_daily_log(uuid, uuid, text, jsonb) TO service_role;
+GRANT EXECUTE ON FUNCTION delete_submitted_daily_log(uuid, uuid, text) TO service_role;
 
 -- 2026-09-04 — Daily Work Planner (fixed/recurring templates). Admin/HR
 -- builds a per-ROLE baseline (scope='role', matched to

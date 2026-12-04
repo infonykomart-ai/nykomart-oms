@@ -4744,6 +4744,51 @@ export type Database = {
         Relationships: [
         ];
       };
+      daily_log_edit_history: {
+        Row: {
+          id: string;
+          log_id: string;
+          employee_id: string | null;
+          employee_name: string;
+          action: string;
+          changed_fields: string[];
+          changed_at: string;
+        };
+        Insert: {
+          id?: string;
+          log_id: string;
+          employee_id?: string | null;
+          employee_name?: string;
+          action: string;
+          changed_fields?: string[];
+          changed_at?: string;
+        };
+        Update: {
+          id?: string;
+          log_id?: string;
+          employee_id?: string | null;
+          employee_name?: string;
+          action?: string;
+          changed_fields?: string[];
+          changed_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "daily_log_edit_history_log_id_fkey";
+            columns: ["log_id"];
+            isOneToOne: false;
+            referencedRelation: "daily_work_logs";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "daily_log_edit_history_employee_id_fkey";
+            columns: ["employee_id"];
+            isOneToOne: false;
+            referencedRelation: "employees";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       daily_work_logs: {
         Row: {
           id: string;
@@ -4771,6 +4816,9 @@ export type Database = {
           priority: string;
           carried_to_date: string | null;
           source_template_id: string | null;
+          // 2026-12-04d — soft delete of a submitted report + who did it.
+          deleted_at: string | null;
+          deleted_by_employee_id: string | null;
         };
         Insert: {
           id?: string;
@@ -4798,6 +4846,8 @@ export type Database = {
           priority?: string;
           carried_to_date?: string | null;
           source_template_id?: string | null;
+          deleted_at?: string | null;
+          deleted_by_employee_id?: string | null;
         };
         Update: {
           id?: string;
@@ -4825,6 +4875,8 @@ export type Database = {
           priority?: string;
           carried_to_date?: string | null;
           source_template_id?: string | null;
+          deleted_at?: string | null;
+          deleted_by_employee_id?: string | null;
         };
         Relationships: [
           {

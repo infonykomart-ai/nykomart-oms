@@ -40,6 +40,7 @@ export default async function ActivityLogPage({ searchParams }: { searchParams: 
       from: one(sp.from),
       to: one(sp.to),
       employee: one(sp.employee),
+      department: one(sp.department),
       module: one(sp.module),
       action: one(sp.action),
     },
@@ -48,33 +49,78 @@ export default async function ActivityLogPage({ searchParams }: { searchParams: 
   const from = filters.from;
   const to = filters.to;
   const employeeFilter = filters.employeeId ?? "";
+  const departmentFilter = filters.departmentId ?? "";
   const moduleFilter = filters.module;
   const actionFilter = filters.action;
 
   const fromIso = `${from}T00:00:00${IST_OFFSET}`;
   const toIso = `${to}T23:59:59.999${IST_OFFSET}`;
 
-  let query = supabase
-    .from("employee_activity_events")
-    .select(
-      "id, employee_id, employee_name, module, page_path, action_code, verb, entity_type, entity_id, entity_label, status, duration_seconds, duration_source, completed_at",
-      { count: "exact" }
-    )
-    .in("company_id", employee.companyIds)
-    .gte("completed_at", fromIso)
-    .lte("completed_at", toIso)
-    .order("completed_at", { ascending: false })
-    .limit(filters.limit);
-
-  if (employeeFilter) query = query.eq("employee_id", employeeFilter);
-  if (moduleFilter) query = query.eq("module", moduleFilter);
-  if (actionFilter) query = query.ilike("action_code", `%${actionFilter.replace(/[%_]/g, "")}%`);
-
-  const [{ data: events, count, error }, { data: employees }, { count: pending }, { count: failed }] = await Promise.all([
-    query,
-    supabase.from("employees").select("id, name").in("company_id", employee.companyIds).eq("active", true).order("name"),
+  // 2026-12-04d — the department filter's employee ids are resolved from the
+  // SAME caller-scoped employee list the <select> renders, so a department id
+  // typed into the URL can never reach another company's employees.
+  const [{ data: employees }, { data: departments }, { count: pending }, { count: failed }] = await Promise.all([
+    supabase
+      .from("employees")
+      .select("id, name, department_id")
+      .in("company_id", employee.companyIds)
+      .eq("active", true)
+      .order("name"),
+    supabase.from("departments").select("id, name, company_id").in("company_id", employee.companyIds).order("name"),
     supabase.from("activity_event_queue").select("id", { count: "exact", head: true }).eq("status", "pending"),
     supabase.from("activity_event_queue").select("id", { count: "exact", head: true }).eq("status", "failed"),
+  ]);
+
+  const departmentEmployees = departmentFilter
+    ? (employees ?? []).filter((e) => e.department_id === departmentFilter).map((e) => e.id)
+    : null;
+  // An empty department is an EMPTY result, not "no filter": an impossible
+  // employee id keeps that honest (and never matches anything).
+  const NO_EMPLOYEE_ID = "00000000-0000-0000-0000-000000000000";
+  const departmentEmployeeIds = departmentEmployees
+    ? departmentEmployees.length
+      ? departmentEmployees
+      : [NO_EMPLOYEE_ID]
+    : null;
+
+  const [{ data: events, count, error }, { data: dailyRaw }] = await Promise.all([
+    (() => {
+      let query = supabase
+        .from("employee_activity_events")
+        .select(
+          "id, employee_id, employee_name, module, page_path, action_code, verb, entity_type, entity_id, entity_label, status, duration_seconds, duration_source, completed_at",
+          { count: "exact" }
+        )
+        .in("company_id", employee.companyIds)
+        .gte("completed_at", fromIso)
+        .lte("completed_at", toIso)
+        .order("completed_at", { ascending: false })
+        .limit(filters.limit);
+      if (employeeFilter) query = query.eq("employee_id", employeeFilter);
+      if (departmentEmployeeIds) query = query.in("employee_id", departmentEmployeeIds);
+      if (moduleFilter) query = query.eq("module", moduleFilter);
+      if (actionFilter) query = query.ilike("action_code", `%${actionFilter.replace(/[%_]/g, "")}%`);
+      return query;
+    })(),
+    // 2026-12-02 — PHASE 3: the derived daily rollup for the same range (one
+    // row per employee per IST day). Rebuilt by the activity cron from the
+    // events above — never typed in, so it cannot drift from the log. Same
+    // department filter as the events list, so the two halves agree.
+    (() => {
+      let query = supabase
+        .from("employee_daily_reports")
+        .select(
+          "id, employee_id, report_date, events_total, active_minutes, orders_created, bills_created, failures, modules, first_event_at, last_event_at, task_seconds, tasks_completed"
+        )
+        .in("company_id", employee.companyIds)
+        .gte("report_date", from)
+        .lte("report_date", to)
+        .order("report_date", { ascending: false })
+        .order("events_total", { ascending: false })
+        .limit(200);
+      if (departmentEmployeeIds) query = query.in("employee_id", departmentEmployeeIds);
+      return query;
+    })(),
   ]);
 
   const rows = (events ?? []) as {
@@ -90,21 +136,6 @@ export default async function ActivityLogPage({ searchParams }: { searchParams: 
     duration_seconds: number | null;
     completed_at: string;
   }[];
-
-  // 2026-12-02 — PHASE 3: the derived daily rollup for the same range (one row
-  // per employee per IST day). Rebuilt by the activity cron from the events
-  // above — never typed in, so it cannot drift from the log.
-  const { data: dailyRaw } = await supabase
-    .from("employee_daily_reports")
-    .select(
-      "id, employee_id, report_date, events_total, active_minutes, orders_created, bills_created, failures, modules, first_event_at, last_event_at, task_seconds, tasks_completed"
-    )
-    .in("company_id", employee.companyIds)
-    .gte("report_date", from)
-    .lte("report_date", to)
-    .order("report_date", { ascending: false })
-    .order("events_total", { ascending: false })
-    .limit(200);
   const dailyRows = (dailyRaw ?? []) as {
     id: string;
     employee_id: string;
@@ -187,6 +218,20 @@ export default async function ActivityLogPage({ searchParams }: { searchParams: 
             {(employees ?? []).map((e) => (
               <option key={e.id} value={e.id}>
                 {e.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {/* 2026-12-04d — department filter, next to employee and date. It
+            narrows to that department's employees on the caller's own company
+            scope (resolved above), and the CSV link carries it unchanged. */}
+        <label className="text-xs text-slate-600">
+          Department
+          <select name="department" defaultValue={departmentFilter} className="mt-1 block min-w-40 rounded border border-slate-300 px-2 py-1 text-sm">
+            <option value="">All departments</option>
+            {(departments ?? []).map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
               </option>
             ))}
           </select>

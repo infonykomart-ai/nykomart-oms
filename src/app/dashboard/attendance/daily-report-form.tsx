@@ -37,31 +37,10 @@ import { useEffect, useRef, useState } from "react";
 import { upsertDailyLog, deleteDailyLog, saveAndSubmitDailyLog } from "./actions";
 import { formatDuration, formatISTTime } from "@/lib/attendance/timer";
 import { shortReportText } from "@/lib/reports/short-text";
+// 2026-12-04d — one shared list for the entry form AND the 48-hour
+// correction panel, so the two can never offer different Work Types.
+import { DAILY_WORK_CATEGORIES as CATEGORIES, DAILY_WORK_STATUSES as WORK_STATUSES } from "./work-categories";
 
-// 2026-08-17 — "TEAM WORK REPORT ME YE WORK OR UPDATE KARNE HAI" added a
-// batch of Etsy/marketplace-specific Work Type options. Appended after the
-// original list rather than merged into look-alike existing entries (e.g.
-// "Tracking Check" vs. the pre-existing "Tracking Update & Check", "Update
-// Social Media" vs. "Social Media") — deliberately not guessing which ones
-// are meant to replace/merge with an existing option, since that's a real
-// business decision, not a wording cleanup; both stay selectable until
-// confirmed otherwise.
-const CATEGORIES = [
-  "Technical Work", "Tracking Update & Check", "Inventory Management", "Product Photography",
-  "Product Uploading", "Listing Update", "Photo Edit", "Video Edit", "SEO", "Content / Blog",
-  "Social Media", "Order Management", "Mail & Inbox", "Accounts & Billing", "Shipping & Customs",
-  "Vendor & Stock", "Admin / Communication",
-  "Tracking Update", "Shipment Dispatch Process (Invoicing, Booking, Data Manage)", "Etsy Report",
-  "Mail to Inquiry", "Follow Etsy User", "Link Submission", "Ads Work", "Other Work", "Tracking Check",
-  "Order Update & Sheet Update (All Etsy Three Portals)", "Vendor Date", "Update Social Media",
-  "Other Work Language Update", "New Listing", "Update Listing New",
-  "Other",
-];
-const WORK_STATUSES = ["Pending", "In Progress", "Completed", "Next Day Carry On"];
-// "Carried Forward" is deliberately NOT in WORK_STATUSES above — it's a
-// terminal, system-set status (only ever written by carryForwardDailyLog,
-// see the Incomplete Work section), never a manually-selectable option in
-// this dropdown.
 // 2026-09-01 — "Today's Work -> Carry Forward": Priority didn't exist on
 // this table before — same Low/Medium/High/Urgent shape as tasks.priority
 // (the sibling Task Assignment feature on this same page).

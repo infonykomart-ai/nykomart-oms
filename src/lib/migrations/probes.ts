@@ -449,6 +449,16 @@ export async function probeMigrations(
         { name: "tasks.updated_at", promise: hasColumn(client, "tasks", "updated_at") },
       ]),
 
+    // 2026-12-04d — submitted Daily Work Report correction window (48h) +
+    // edit history. Without this file a submitted report can never be corrected
+    // or removed, and nothing records who changed it or when.
+    probe("db/2026-12-04d-daily-log-edit-window.sql", "Submitted Daily Work Report correction window (48h) + history",
+      "A submitted report is frozen forever — no correction and no delete at all, and nothing records who changed it and when.",
+      [
+        { name: "daily_log_edit_history table", promise: hasColumn(client, "daily_log_edit_history", "changed_fields") },
+        { name: "daily_work_logs.deleted_at", promise: hasColumn(client, "daily_work_logs", "deleted_at") },
+      ]),
+
     probe("db/2026-11-25-ad-spend-entry-audit.sql", "Store Ad Spend: entry edit + soft delete",
       "An edited day has no original creation time/author, and Delete physically removes the row instead of hiding it restorably.",
       [

@@ -639,6 +639,177 @@ export async function setMyRecurringItemActive(id: string, active: boolean): Pro
 }
 
 // ============================================================================
+// 2026-12-04d — submitted Daily Work Report correction window (48 hours) +
+// history.
+//
+// "report jo submit hogyi ho agar galt hui ho to edit delete modify change ka
+// option 48 hours par" — a submitted report used to be frozen forever. The
+// window and the write itself live in the DATABASE
+// (update_submitted_daily_log()/delete_submitted_daily_log()), measured from
+// the row's OWN submitted_at and matched by employee_id — so one login can
+// never correct another employee's report and a browser clock can never widen
+// it. These actions only check who may try, send the fields that actually
+// changed, and translate the database's refusal into words.
+// ============================================================================
+
+export type SubmittedLogEditInput = {
+  id: string;
+  category: string;
+  description: string;
+  targetQty: string;
+  qtyDone: string;
+  workStatus: string;
+  remarkSku: string;
+  estimatedTimeMinutes: string; // "" = not set
+  timeSpentMinutes: string; // "" = 0
+  priority: string;
+};
+
+export type SubmittedLogEditState = { error: string | null; success: boolean };
+
+export type SubmittedLogEditHistoryRow = {
+  id: string;
+  employeeName: string;
+  action: "update" | "delete";
+  changedFields: string[];
+  changedAt: string;
+};
+
+const DAILY_LOG_PRIORITIES = ["Low", "Medium", "High", "Urgent"];
+// A correction may pick any normal status, but never fabricate the terminal,
+// system-set carry-forward one (see work-categories.ts).
+const DAILY_LOG_CARRIED_FORWARD = "Carried Forward";
+
+function dailyLogWindowMessage(message: string): string {
+  if (message.includes("DAILY_LOG_WINDOW_CLOSED")) {
+    return "This report was submitted more than 48 hours ago — it can no longer be changed or deleted.";
+  }
+  if (message.includes("DAILY_LOG_NOT_SUBMITTED")) return "Only a submitted report can be corrected here.";
+  if (message.includes("DAILY_LOG_NOT_FOUND")) return "Report not found.";
+  if (message.includes("DAILY_LOG_NOTHING_TO_UPDATE")) return "Nothing changed.";
+  return message;
+}
+
+/** The caller's OWN submitted row, or null. Selecting no new column on purpose
+ *  (deleted_at) so this read still works before db/2026-12-04d has been run. */
+async function loadOwnSubmittedLog(id: string, employeeId: string) {
+  const supabase = createServiceRoleClient();
+  const { data } = await supabase
+    .from("daily_work_logs")
+    .select(
+      "employee_id, log_date, category, description, target_qty, qty_done, work_status, remark_sku, priority, estimated_time_minutes, time_spent_seconds, submitted_at"
+    )
+    .eq("id", id)
+    .maybeSingle();
+  if (!data) return null;
+  if (data.employee_id !== employeeId) return null;
+  if (!data.submitted_at) return null;
+  return data;
+}
+
+/** Correct a submitted report's own fields; only for 48 hours after submitting. */
+export async function updateSubmittedDailyLog(input: SubmittedLogEditInput): Promise<SubmittedLogEditState> {
+  const employee = await getAuthedEmployee();
+  const existing = await loadOwnSubmittedLog(input.id, employee.id);
+  if (!existing) return { error: "Report not found.", success: false };
+
+  const description = input.description.trim();
+  if (!description) return { error: "Description can't be empty.", success: false };
+
+  // Only the fields that actually changed are sent, so the history records the
+  // correction rather than every field on the form.
+  const changes: Record<string, string | number> = {};
+  if (description !== existing.description) changes.description = description;
+  const category = input.category.trim();
+  if (category !== (existing.category ?? "")) changes.category = category;
+  const priority = DAILY_LOG_PRIORITIES.includes(input.priority) ? input.priority : existing.priority;
+  if (priority !== existing.priority) changes.priority = priority;
+  const targetQty = input.targetQty.trim();
+  if (targetQty !== (existing.target_qty ?? "")) changes.target_qty = targetQty;
+  const qtyDone = input.qtyDone.trim();
+  if (qtyDone !== (existing.qty_done ?? "")) changes.qty_done = qtyDone;
+  const remarkSku = input.remarkSku.trim();
+  if (remarkSku !== (existing.remark_sku ?? "")) changes.remark_sku = remarkSku;
+  const workStatus = input.workStatus.trim();
+  if (workStatus && workStatus !== DAILY_LOG_CARRIED_FORWARD && workStatus !== (existing.work_status ?? "")) {
+    changes.work_status = workStatus;
+  }
+  const estimatedMinutes = input.estimatedTimeMinutes
+    ? Math.max(0, Math.min(24 * 60, parseInt(input.estimatedTimeMinutes, 10) || 0))
+    : 0;
+  if (estimatedMinutes !== (existing.estimated_time_minutes ?? 0)) changes.estimated_time_minutes = estimatedMinutes;
+  const consumedMinutes = input.timeSpentMinutes
+    ? Math.max(0, Math.min(24 * 60, parseInt(input.timeSpentMinutes, 10) || 0))
+    : 0;
+  if (consumedMinutes * 60 !== existing.time_spent_seconds) changes.time_spent_seconds = consumedMinutes * 60;
+
+  if (Object.keys(changes).length === 0) return { error: null, success: true };
+
+  const supabase = createServiceRoleClient();
+  // The generated Database type predates these functions, so the call is typed
+  // here — same approach as updateTask above.
+  const client = supabase as unknown as {
+    rpc: (name: string, params: Record<string, unknown>) => Promise<{ error: { message: string } | null }>;
+  };
+  const { error } = await client.rpc("update_submitted_daily_log", {
+    p_log_id: input.id,
+    p_employee_id: employee.id,
+    p_employee_name: employee.name,
+    p_changes: changes,
+  });
+  if (error) return { error: dailyLogWindowMessage(error.message), success: false };
+
+  revalidatePath("/dashboard/attendance");
+  revalidatePath("/dashboard/attendance/admin");
+  return { error: null, success: true };
+}
+
+/** Delete a submitted report (soft: the row and its history stay), 48h window. */
+export async function deleteSubmittedDailyLog(id: string): Promise<SubmittedLogEditState> {
+  const employee = await getAuthedEmployee();
+  const existing = await loadOwnSubmittedLog(id, employee.id);
+  if (!existing) return { error: "Report not found.", success: false };
+
+  const supabase = createServiceRoleClient();
+  const client = supabase as unknown as {
+    rpc: (name: string, params: Record<string, unknown>) => Promise<{ error: { message: string } | null }>;
+  };
+  const { error } = await client.rpc("delete_submitted_daily_log", {
+    p_log_id: id,
+    p_employee_id: employee.id,
+    p_employee_name: employee.name,
+  });
+  if (error) return { error: dailyLogWindowMessage(error.message), success: false };
+
+  revalidatePath("/dashboard/attendance");
+  revalidatePath("/dashboard/attendance/admin");
+  return { error: null, success: true };
+}
+
+/** Who corrected this report, and when — newest first. Read-only. */
+export async function getSubmittedLogEdits(id: string): Promise<SubmittedLogEditHistoryRow[]> {
+  const employee = await getAuthedEmployee();
+  const supabase = createServiceRoleClient();
+  const { data: log } = await supabase.from("daily_work_logs").select("employee_id").eq("id", id).maybeSingle();
+  if (!log || log.employee_id !== employee.id) return [];
+
+  const { data } = await supabase
+    .from("daily_log_edit_history")
+    .select("id, employee_name, action, changed_fields, changed_at")
+    .eq("log_id", id)
+    .order("changed_at", { ascending: false })
+    .limit(20);
+
+  return (data ?? []).map((row) => ({
+    id: row.id,
+    employeeName: row.employee_name || "—",
+    action: row.action === "delete" ? "delete" : "update",
+    changedFields: row.changed_fields ?? [],
+    changedAt: row.changed_at ?? "",
+  }));
+}
+
+// ============================================================================
 // 2026-09-30 — Telegram punch notifications, self-serve connect (employee's
 // OWN account only — no special capability beyond being signed in, same as
 // the Daily Work Report above). The employee opens the t.me deep link
