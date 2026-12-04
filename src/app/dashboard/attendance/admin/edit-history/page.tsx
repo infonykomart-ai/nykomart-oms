@@ -1,6 +1,8 @@
-"use client";
+// 2026-12-04d — dashboard for the new daily_log_edit_history table.
+// Shows who corrected or deleted submitted Daily Work Reports, when, and what fields changed.
+// Only visible to attendance_admin-capable users.
+// Server Component — in src/app/ so no "use client"; App Router APIs (cookies, after) are safe here.
 
-import { useEffect, useState } from "react";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { formatISTTime } from "@/lib/attendance/timer";
@@ -14,50 +16,35 @@ type EditHistoryRow = {
   changedAt: string;
 };
 
-export default function EditHistoryPage() {
-  const employee = requireCapability("attendance_admin");
-  const [rows, setRows] = useState<EditHistoryRow[]>([]);
-  const [loading, setLoading] = useState(true);
+export default async function EditHistoryPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
+  const employee = await requireCapability("attendance_admin");
+  const supabase = createServiceRoleClient();
 
-  useEffect(() => {
-    async function load() {
-      const supabase = createServiceRoleClient();
+  // Fetch the edit history joined with employee names
+  const { data, error } = await supabase
+    .from("daily_log_edit_history")
+    .select(
+      "id, employee_name, action, changed_fields, changed_at, daily_work_logs!inner(employee_id, submitted_at, category, description)"
+    )
+    .order("changed_at", { ascending: false })
+    .limit(100);
 
-      const { data, error } = await supabase
-        .from("daily_log_edit_history")
-        .select(
-          "id, employee_name, action, changed_fields, changed_at, daily_work_logs!inner(employee_id, submitted_at, category, description)"
-        )
-        .order("changed_at", { ascending: false })
-        .limit(100);
-
-      if (error) {
-        console.error("Failed to load edit history:", error);
-        setRows([]);
-      } else {
-        setRows(
-          (data ?? []).map((row) => ({
-            id: row.id,
-            employeeName: row.employee_name || "—",
-            action: row.action === "delete" ? "delete" : "update",
-            changedFields: row.changed_fields ?? [],
-            changedAt: row.changed_at ?? "",
-          }))
-        );
-      }
-      setLoading(false);
-    }
-
-    load();
-  }, [employee]);
-
-  if (loading) {
-    return (
-      <div className="p-8 text-center">
-        <p>Loading edit history...</p>
-      </div>
-    );
+  if (error) {
+    console.error("Failed to load edit history:", error);
+    return <p className="p-8 text-center text-red-500">Failed to load edit history: {error.message}</p>;
   }
+
+  const rows = (data ?? []).map((row) => ({
+    id: row.id,
+    employeeName: row.employee_name || "—",
+    action: row.action === "delete" ? "delete" : "update",
+    changedFields: row.changed_fields ?? [],
+    changedAt: row.changed_at ?? "",
+  }));
 
   if (rows.length === 0) {
     return (
