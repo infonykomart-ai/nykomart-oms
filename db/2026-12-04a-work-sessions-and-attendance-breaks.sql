@@ -119,6 +119,32 @@ COMMENT ON TABLE attendance_breaks IS
   'Phase 5 (2026-12-04a). Break intervals inside a working day: started_at → ended_at, seconds recomputed from the timestamps. Replaces the invented 30+15 minute constants in work-hours.ts.';
 
 -- ---------------------------------------------------------------------------
+-- 2b. company_id NOT NULL — idempotent
+--
+-- The first version of this migration created company_id NULLABLE, which the
+-- RLS company-scope audit (src/lib/security/rls-company-scope.test.ts) rejects:
+-- every table that carries company_id must scope by it. A database that already
+-- ran that version therefore needs the fix applied, and re-running this file must
+-- not fail on a database that is already correct (SET NOT NULL is a no-op then).
+-- Existing rows are backfilled from the employee's own company first; the RPCs
+-- above already COALESCE(p_company_id, employee's company), so no insert breaks.
+-- ---------------------------------------------------------------------------
+UPDATE employee_work_sessions s
+   SET company_id = e.company_id
+  FROM employees e
+ WHERE e.id = s.employee_id
+   AND s.company_id IS NULL;
+
+UPDATE attendance_breaks b
+   SET company_id = e.company_id
+  FROM employees e
+ WHERE e.id = b.employee_id
+   AND b.company_id IS NULL;
+
+ALTER TABLE employee_work_sessions ALTER COLUMN company_id SET NOT NULL;
+ALTER TABLE attendance_breaks ALTER COLUMN company_id SET NOT NULL;
+
+-- ---------------------------------------------------------------------------
 -- 3. Sessions — start / heartbeat / end (the only writers)
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION start_work_session(
