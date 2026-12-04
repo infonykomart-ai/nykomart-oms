@@ -1,5 +1,6 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient, createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
+import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import { todayIST, addDaysToDateStr, daysInMonth, datesInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, summarizeCategories, type DayCategory } from "@/lib/attendance/payroll";
 import { carryOverPendingDailyLogs } from "@/lib/attendance/carry-over";
@@ -443,25 +444,28 @@ export default async function AttendancePage({
       supabase.from("employees").select("id, name, company_id").eq("active", true).order("name"),
       supabase.from("companies").select("id, name"),
       supabase.from("stores").select("name").in("company_id", employee.companyIds).eq("active", true).order("name"),
-      taskSupabase
-        .from("tasks")
-        .select("id, website, category, priority, deadline, status, description, created_at, timer_started_at, time_spent_seconds, first_started_at, last_paused_at, assigned_by_employee_id, break_seconds")
-        .eq("assigned_to_employee_id", employee.id)
-        // 2026-12-04c — a deleted task is hidden everywhere but its history.
-        .is("deleted_at", null)
+      // 2026-12-04c — a soft-deleted task is hidden everywhere but its
+      // history. Tolerated until db/2026-12-04c is run: a missing column must
+      // degrade this feature only, never empty the list (missing-column.ts).
+      tolerateMissingColumnRead((withDeletedAt) => {
+        const query = taskSupabase
+          .from("tasks")
+          .select("id, website, category, priority, deadline, status, description, created_at, timer_started_at, time_spent_seconds, first_started_at, last_paused_at, assigned_by_employee_id, break_seconds")
+          .eq("assigned_to_employee_id", employee.id);
         // 2026-10-09 — base order only; TaskList re-sorts into the
         // assignment-order priority list (carried-forward first, earliest
-        // assigned on top, Done last — see tasks/priority-order.ts). Was
-        // status ASC + created_at DESC, which floated Done tasks to the top
-        // and newest-first — the opposite of the priority rule.
-        .order("created_at", { ascending: true }),
-      taskSupabase
-        .from("tasks")
-        .select("id, category, priority, status, description, deadline, time_spent_seconds, timer_started_at, assigned_to_employee_id, created_at")
-        .eq("assigned_by_employee_id", employee.id)
-        .is("deleted_at", null)
-        .order("created_at", { ascending: false })
-        .limit(50),
+        // assigned on top, Done last — see tasks/priority-order.ts).
+        return (withDeletedAt ? query.is("deleted_at", null) : query).order("created_at", { ascending: true });
+      }),
+      tolerateMissingColumnRead((withDeletedAt) => {
+        const query = taskSupabase
+          .from("tasks")
+          .select("id, category, priority, status, description, deadline, time_spent_seconds, timer_started_at, assigned_to_employee_id, created_at")
+          .eq("assigned_by_employee_id", employee.id);
+        return (withDeletedAt ? query.is("deleted_at", null) : query)
+          .order("created_at", { ascending: false })
+          .limit(50);
+      }),
     ]);
 
     const employeeName = new Map((taskEmployeesData ?? []).map((e) => [e.id, e.name]));

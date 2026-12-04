@@ -1,5 +1,6 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
+import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import { todayIST } from "@/lib/attendance/ist-date";
 import { TaskRouteClient } from "./TaskRouteClient";
 
@@ -30,16 +31,19 @@ export default async function TasksPage() {
       .in("company_id", employee.companyIds)
       .eq("active", true)
       .order("name"),
-    supabase
-      .from("tasks")
-      .select(
-        "id, assigned_by_employee_id, assigned_to_employee_id, website, category, priority, deadline, status, description, created_at, timer_started_at, time_spent_seconds, first_started_at, last_paused_at, break_seconds"
-      )
-      .eq("assigned_to_employee_id", employee.id)
-      // 2026-12-04c — a deleted task is hidden everywhere but its history.
-      .is("deleted_at", null)
-      .order("created_at", { ascending: true })
-      .limit(200),
+    // 2026-12-04c — soft-deleted tasks are hidden; tolerated until the dated
+    // file is run so a missing column can never empty this list.
+    tolerateMissingColumnRead((withDeletedAt) => {
+      const query = supabase
+        .from("tasks")
+        .select(
+          "id, assigned_by_employee_id, assigned_to_employee_id, website, category, priority, deadline, status, description, created_at, timer_started_at, time_spent_seconds, first_started_at, last_paused_at, break_seconds"
+        )
+        .eq("assigned_to_employee_id", employee.id);
+      return (withDeletedAt ? query.is("deleted_at", null) : query)
+        .order("created_at", { ascending: true })
+        .limit(200);
+    }),
   ]);
 
   const assigners = new Map(

@@ -1,5 +1,6 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient, createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
+import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { todayIST, addDaysToDateStr, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, summarizeCategories } from "@/lib/attendance/payroll";
@@ -537,22 +538,26 @@ export default async function AttendanceAdminPage({
     // and each query keeps its own explicit company scoping.
     const taskSupabase = createServiceRoleClient();
     const [{ data: tasksData }, { data: liveNowData }] = await Promise.all([
-      taskSupabase
-        .from("tasks")
-        .select("id, website, category, priority, deadline, status, description, created_at, timer_started_at, time_spent_seconds, assigned_by_employee_id, assigned_to_employee_id")
-        .eq("company_id", selectedCompanyId)
-        // 2026-12-04c — a deleted task is hidden; its history stays.
-        .is("deleted_at", null)
-        .order("created_at", { ascending: false })
-        .limit(200),
+      // 2026-12-04c — soft-deleted tasks are hidden; tolerated until the dated
+      // file is run (a missing column must not empty the admin lists).
+      tolerateMissingColumnRead((withDeletedAt) => {
+        const query = taskSupabase
+          .from("tasks")
+          .select("id, website, category, priority, deadline, status, description, created_at, timer_started_at, time_spent_seconds, assigned_by_employee_id, assigned_to_employee_id")
+          .eq("company_id", selectedCompanyId);
+        return (withDeletedAt ? query.is("deleted_at", null) : query)
+          .order("created_at", { ascending: false })
+          .limit(200);
+      }),
       // Live Now — across every company this login can see, not just the
       // selected one, so a company switch never hides someone who's mid-task.
-      taskSupabase
-        .from("tasks")
-        .select("id, description, timer_started_at, time_spent_seconds, assigned_to_employee_id, company_id")
-        .in("company_id", employee.companyIds)
-        .is("deleted_at", null)
-        .not("timer_started_at", "is", null),
+      tolerateMissingColumnRead((withDeletedAt) => {
+        const query = taskSupabase
+          .from("tasks")
+          .select("id, description, timer_started_at, time_spent_seconds, assigned_to_employee_id, company_id")
+          .in("company_id", employee.companyIds);
+        return (withDeletedAt ? query.is("deleted_at", null) : query).not("timer_started_at", "is", null);
+      }),
     ]);
     tasks = tasksData ?? [];
     liveNow = liveNowData ?? [];
@@ -588,13 +593,15 @@ export default async function AttendanceAdminPage({
     }
 
     if (perfEmployeeId) {
-      const { data: pendingTasksData } = await taskSupabase
-        .from("tasks")
-        .select("id, description, category, priority, status, deadline, timer_started_at, time_spent_seconds")
-                  .eq("assigned_to_employee_id", perfEmployeeId)
-          .is("deleted_at", null)
+      const { data: pendingTasksData } = await tolerateMissingColumnRead((withDeletedAt) => {
+        const query = taskSupabase
+          .from("tasks")
+          .select("id, description, category, priority, status, deadline, timer_started_at, time_spent_seconds")
+          .eq("assigned_to_employee_id", perfEmployeeId);
+        return (withDeletedAt ? query.is("deleted_at", null) : query)
           .neq("status", "Done")
           .order("created_at", { ascending: false });
+      });
       perfPendingTasks = pendingTasksData ?? [];
     }
   }

@@ -97,3 +97,19 @@ export async function tolerateMissingColumns<P extends object, R extends { error
   for (const column of columns) stripped = withoutColumn(stripped, column) as P;
   return attempt(stripped);
 }
+
+/**
+ * 2026-12-04c — the READ counterpart, for a list that selects or filters on a
+ * brand-new column (tasks.deleted_at): run it with the column and, when the
+ * ONLY failure is that this database hasn't got it yet, run it once more
+ * without it. The list keeps showing its rows; only the new feature (hiding
+ * soft-deleted tasks) is degraded until the dated SQL file is run — which is
+ * exactly the rule at the top of this file.
+ */
+export async function tolerateMissingColumnRead<R extends { error: DbError }>(
+  attempt: (includeColumn: boolean) => PromiseLike<R>
+): Promise<R> {
+  const first = await attempt(true);
+  if (!isMissingSchemaPiece(first.error)) return first;
+  return attempt(false);
+}
