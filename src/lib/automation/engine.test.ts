@@ -105,9 +105,11 @@ test("a real transition fires each matching rule exactly once", async () => {
   fireOrderStatusChanged(client, transition, schedule);
   assert.equal(scheduled.length, 1, "one status change = one scheduled fire");
 
-  // Nothing is written before the scheduled task runs.
-  assert.deepEqual(calls.orderUpdates, []);
-  assert.deepEqual(calls.logInserts, []);
+  // Nothing is written before the scheduled task runs. Counted, not compared
+  // with `[]`: node's deepEqual is an assertion signature and would narrow the
+  // recorded arrays to `never[]` for the rest of the test.
+  assert.equal(calls.orderUpdates.length, 0, "no order write before the fire runs");
+  assert.equal(calls.logInserts.length, 0, "no log before the fire runs");
 
   await scheduled[0]();
 
@@ -138,9 +140,9 @@ test("saving the same status again schedules nothing", async () => {
 
   assert.equal(scheduled.length, 0);
   assert.equal(calls.ruleQueries, 0);
-  assert.deepEqual(calls.orderUpdates, []);
-  assert.deepEqual(calls.logInserts, []);
-  assert.deepEqual(calls.ruleUpdates, []);
+  assert.equal(calls.orderUpdates.length, 0);
+  assert.equal(calls.logInserts.length, 0);
+  assert.equal(calls.ruleUpdates.length, 0);
 });
 
 test("an order with no previous status is not a transition", async () => {
@@ -153,5 +155,5 @@ test("an order with no previous status is not a transition", async () => {
 
   assert.equal(scheduled.length, 0);
   assert.equal(calls.ruleQueries, 0);
-  assert.deepEqual(calls.logInserts, []);
+  assert.equal(calls.logInserts.length, 0);
 });

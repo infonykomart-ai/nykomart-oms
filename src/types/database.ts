@@ -1140,6 +1140,56 @@ export type Database = {
           },
         ];
       };
+      // Phase 5 (2026-12-04a) — break intervals inside a working day.
+      // seconds is recomputed from started_at/ended_at, never typed in.
+      attendance_breaks: {
+        Row: {
+          id: string;
+          employee_id: string;
+          company_id: string | null;
+          attendance_date: string;
+          started_at: string;
+          ended_at: string | null;
+          seconds: number;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          employee_id: string;
+          company_id?: string | null;
+          attendance_date: string;
+          started_at?: string;
+          ended_at?: string | null;
+          seconds?: number;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          employee_id?: string;
+          company_id?: string | null;
+          attendance_date?: string;
+          started_at?: string;
+          ended_at?: string | null;
+          seconds?: number;
+          created_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "attendance_breaks_company_id_fkey";
+            columns: ["company_id"];
+            isOneToOne: false;
+            referencedRelation: "companies";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "attendance_breaks_employee_id_fkey";
+            columns: ["employee_id"];
+            isOneToOne: false;
+            referencedRelation: "employees";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       audit_log: {
         Row: {
           id: string;
@@ -6535,6 +6585,59 @@ export type Database = {
           created_at?: string;
         };
         Relationships: [];
+      };
+      // Phase 5 (2026-12-04a) — one row per login per tab. An open session
+      // ends at last_seen_at (or at ended_at when it closed cleanly).
+      employee_work_sessions: {
+        Row: {
+          id: string;
+          employee_id: string;
+          company_id: string | null;
+          session_key: string;
+          started_at: string;
+          last_seen_at: string;
+          ended_at: string | null;
+          end_reason: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          employee_id: string;
+          company_id?: string | null;
+          session_key: string;
+          started_at?: string;
+          last_seen_at?: string;
+          ended_at?: string | null;
+          end_reason?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          employee_id?: string;
+          company_id?: string | null;
+          session_key?: string;
+          started_at?: string;
+          last_seen_at?: string;
+          ended_at?: string | null;
+          end_reason?: string | null;
+          created_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "employee_work_sessions_company_id_fkey";
+            columns: ["company_id"];
+            isOneToOne: false;
+            referencedRelation: "companies";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "employee_work_sessions_employee_id_fkey";
+            columns: ["employee_id"];
+            isOneToOne: false;
+            referencedRelation: "employees";
+            referencedColumns: ["id"];
+          },
+        ];
       };
       employees: {
         Row: {

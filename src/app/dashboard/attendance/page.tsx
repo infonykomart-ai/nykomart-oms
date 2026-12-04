@@ -110,7 +110,10 @@ export default async function AttendancePage({
       endedAt: s.ended_at,
     })),
     breaks: breakRows.map((b) => ({ startedAt: b.started_at, endedAt: b.ended_at })),
-    nowMs: Date.now(),
+    // No clock is read during render (react-hooks/purity): an OPEN break is
+    // clipped to the session spans anyway, so the day's end is the honest cap
+    // and the figure is identical to one taken at "now".
+    nowMs: dayStartMs + 24 * 60 * 60 * 1000,
     dayStartMs,
     dayEndMs: dayStartMs + 24 * 60 * 60 * 1000,
   });

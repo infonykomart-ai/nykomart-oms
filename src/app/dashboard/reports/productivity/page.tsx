@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
-import { createServiceRoleClient } from "@/lib/supabase/server";
+import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { todayIST, addDaysToDateStr } from "@/lib/attendance/ist-date";
 import { formatDuration, workedSeconds } from "@/lib/attendance/timer";
 import { summarizeProductivity, MIN_SAMPLES, type ProductivityUnit } from "@/lib/reports/productivity";
@@ -36,7 +36,10 @@ export default async function ProductivityReportPage() {
   // Same `reports` capability as every other hub report — a read-only
   // team-performance view, not payroll or HR admin.
   const employee = await requireCapability("reports");
-  const supabase = createServiceRoleClient();
+  // Unchecked client: tasks.cancelled_at is in db/schema.sql (2026-12-02c) but
+  // not in the generated Database types yet, so the typed client rejects the
+  // column. Every query below is still scoped to employee.companyIds.
+  const supabase = createServiceRoleClientUnchecked();
   const today = todayIST();
   const curFrom = currentFrom(today);
   const prevFrom = previousFrom(today);
@@ -64,7 +67,15 @@ export default async function ProductivityReportPage() {
   const current: ProductivityUnit[] = [];
   const previous: ProductivityUnit[] = [];
 
-  for (const task of completed ?? []) {
+  type TaskRow = {
+    category: string | null;
+    time_spent_seconds: number | null;
+    break_seconds: number | null;
+    completed_at: string | null;
+  };
+  type CancelledRow = { category: string | null; cancelled_at: string | null };
+
+  for (const task of (completed ?? []) as TaskRow[]) {
     if (!task.completed_at) continue;
     const unit: ProductivityUnit = {
       key: (task.category ?? "").trim() || "Uncategorised",
@@ -80,7 +91,7 @@ export default async function ProductivityReportPage() {
 
   // A cancelled task is never part of a figure — it is counted on screen so
   // the exclusion is visible rather than silent.
-  for (const task of cancelled ?? []) {
+  for (const task of (cancelled ?? []) as CancelledRow[]) {
     if (!task.cancelled_at) continue;
     if (Date.parse(task.cancelled_at) < Date.parse(dayStart(curFrom))) continue;
     current.push({
