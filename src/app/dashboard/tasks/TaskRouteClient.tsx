@@ -5,6 +5,7 @@ import { startTaskTimer, pauseTaskTimer, markTaskDone, startTaskBreak, endTaskBr
 import { formatDuration, workedSeconds } from "@/lib/attendance/timer";
 import { sortTasksByPriority, isCarriedForwardTask } from "./priority-order";
 import { AssignTaskForm } from "./assign-task-form";
+import { TaskManage } from "./task-manage";
 
 // /dashboard/tasks Client component. Three blocks:
 //   1. My Tasks — Start/Pause/Done watch, ordered by creation time
@@ -194,6 +195,19 @@ export function TaskRouteClient({
                     <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">☕ On break</span>
                   )}
                 </div>
+                {/* 2026-12-04c — edit/delete inside the 48-hour window, plus
+                    who changed this task and when (see ./task-manage.tsx). */}
+                <TaskManage
+                  task={{
+                    id: t.id,
+                    createdAt: t.created_at,
+                    description: t.description,
+                    category: t.category,
+                    priority: t.priority,
+                    deadline: t.deadline,
+                    website: t.website,
+                  }}
+                />
                 <div className="mt-2 flex gap-2">
                   <button
                     type="button"

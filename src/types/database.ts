@@ -11624,6 +11624,51 @@ export type Database = {
           },
         ];
       };
+      task_edit_history: {
+        Row: {
+          id: string;
+          task_id: string;
+          employee_id: string | null;
+          employee_name: string;
+          action: string;
+          changed_fields: string[];
+          changed_at: string;
+        };
+        Insert: {
+          id?: string;
+          task_id: string;
+          employee_id?: string | null;
+          employee_name?: string;
+          action: string;
+          changed_fields?: string[];
+          changed_at?: string;
+        };
+        Update: {
+          id?: string;
+          task_id?: string;
+          employee_id?: string | null;
+          employee_name?: string;
+          action?: string;
+          changed_fields?: string[];
+          changed_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "task_edit_history_task_id_fkey";
+            columns: ["task_id"];
+            isOneToOne: false;
+            referencedRelation: "tasks";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "task_edit_history_employee_id_fkey";
+            columns: ["employee_id"];
+            isOneToOne: false;
+            referencedRelation: "employees";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       tasks: {
         Row: {
           id: string;
@@ -11644,6 +11689,11 @@ export type Database = {
           last_paused_at: string | null;
           /** Phase 5 (2026-12-02g): closed break time; worked = time_spent - this. */
           break_seconds: number;
+          /** 2026-12-04c: stamped by update_task_details() on every edit. */
+          updated_at: string;
+          /** 2026-12-04c: soft delete — hidden from lists, history kept. */
+          deleted_at: string | null;
+          deleted_by_employee_id: string | null;
         };
         Insert: {
           id?: string;
@@ -11663,6 +11713,9 @@ export type Database = {
           first_started_at?: string | null;
           last_paused_at?: string | null;
           break_seconds?: number;
+          updated_at?: string;
+          deleted_at?: string | null;
+          deleted_by_employee_id?: string | null;
         };
         Update: {
           id?: string;
@@ -11682,6 +11735,9 @@ export type Database = {
           first_started_at?: string | null;
           last_paused_at?: string | null;
           break_seconds?: number;
+          updated_at?: string;
+          deleted_at?: string | null;
+          deleted_by_employee_id?: string | null;
         };
         Relationships: [
           {

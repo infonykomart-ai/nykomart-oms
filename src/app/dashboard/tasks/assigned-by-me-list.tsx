@@ -13,6 +13,7 @@
 // without needing a page refresh.
 import { useEffect, useState, useTransition } from "react";
 import { cancelTask } from "./actions";
+import { TaskManage } from "./task-manage";
 import { liveElapsedSeconds, formatDuration } from "@/lib/attendance/timer";
 
 export type AssignedTaskRow = {
@@ -25,6 +26,8 @@ export type AssignedTaskRow = {
   assignedToName: string;
   timeSpentSeconds: number;
   timerStartedAt: string | null;
+  /** 2026-12-04c — the assigner can edit/delete for 48 hours from this. */
+  createdAt: string;
 };
 
 const STATUS_BADGE: Record<string, string> = {
@@ -87,6 +90,21 @@ export function AssignedByMeList({ tasks }: { tasks: AssignedTaskRow[] }) {
               Cancel
             </button>
           )}
+          {/* 2026-12-04c — the ASSIGNER can edit/delete their own task for
+              48 hours, and reads who changed it and when. */}
+          <div className="w-full">
+            <TaskManage
+              task={{
+                id: t.id,
+                createdAt: t.createdAt,
+                description: t.description,
+                category: t.category,
+                priority: t.priority,
+                deadline: t.deadline,
+                website: null,
+              }}
+            />
+          </div>
         </div>
       ))}
     </div>

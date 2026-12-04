@@ -692,3 +692,169 @@ export async function cancelTask(id: string): Promise<TaskStatusActionResult> {
     timeSpentSeconds: after?.time_spent_seconds ?? existing.time_spent_seconds,
   };
 }
+
+// ---------------------------------------------------------------------------
+// 2026-12-04c — edit / delete inside the 48-hour window, plus the history.
+//
+// "Task auto or manual jo add hoga usko 48 hours tak edit or delete kiya ja
+// sake, aur kisne kab edit kiya hai with time vo bhi" — this is that window.
+//
+// The window and the write itself live in the DATABASE
+// (update_task_details()/delete_task_within_window()), measured from the row's
+// OWN created_at — so a back-dated task counts from its back date and a
+// browser clock can never widen it. These actions only check who may try,
+// normalise the form values, and translate the database's refusal into words.
+// ---------------------------------------------------------------------------
+export type TaskEditInput = {
+  description: string;
+  category: string;
+  priority: string;
+  deadline: string; // "" = none
+  website: string;
+};
+
+export type TaskEditState = { error: string | null; success: boolean };
+
+export type TaskEditHistoryRow = {
+  id: string;
+  employeeName: string;
+  action: "update" | "delete";
+  changedFields: string[];
+  changedAt: string;
+};
+
+const TASK_PRIORITIES = ["Low", "Medium", "High", "Urgent"];
+
+function taskWindowMessage(message: string): string {
+  if (message.includes("TASK_EDIT_WINDOW_CLOSED")) {
+    return "This task is more than 48 hours old — it can no longer be edited.";
+  }
+  if (message.includes("TASK_DELETE_WINDOW_CLOSED")) {
+    return "This task is more than 48 hours old — it can no longer be deleted.";
+  }
+  if (message.includes("TASK_NOT_FOUND")) return "Task not found.";
+  if (message.includes("TASK_NOTHING_TO_UPDATE")) return "Nothing changed.";
+  return message;
+}
+
+/** Load a task the signed-in employee is allowed to change (assigner or assignee). */
+async function loadOwnedTask(
+  id: string,
+  employeeId: string
+): Promise<{
+  assigned_by_employee_id: string;
+  assigned_to_employee_id: string;
+  description: string;
+  category: string | null;
+  priority: string;
+  deadline: string | null;
+  website: string | null;
+} | null> {
+  const supabase = createServiceRoleClient();
+  const { data } = await supabase
+    .from("tasks")
+    .select("assigned_by_employee_id, assigned_to_employee_id, description, category, priority, deadline, website")
+    .eq("id", id)
+    .is("deleted_at", null)
+    .maybeSingle();
+  if (!data) return null;
+  // Only the two people on the task may change it — an unrelated employee
+  // must not be able to edit/delete any task id from the URL.
+  if (data.assigned_by_employee_id !== employeeId && data.assigned_to_employee_id !== employeeId) return null;
+  return data;
+}
+
+/** Edit a task's own fields; allowed for 48 hours after it was added. */
+export async function updateTask(id: string, input: TaskEditInput): Promise<TaskEditState> {
+  const employee = await requireCapability("task_management");
+  const existing = await loadOwnedTask(id, employee.id);
+  if (!existing) return { error: "Task not found.", success: false };
+
+  const description = input.description.trim();
+  if (!description) return { error: "Description can't be empty.", success: false };
+
+  // Only the fields that actually changed are sent, so the history records
+  // what was edited rather than every field on the form.
+  const changes: Record<string, string> = {};
+  if (description !== existing.description) changes.description = description;
+  const category = input.category.trim();
+  if (category !== (existing.category ?? "")) changes.category = category;
+  const priority = TASK_PRIORITIES.includes(input.priority) ? input.priority : existing.priority;
+  if (priority !== existing.priority) changes.priority = priority;
+  const deadline = /^\d{4}-\d{2}-\d{2}$/.test(input.deadline) ? input.deadline : "";
+  if (deadline !== (existing.deadline ?? "")) changes.deadline = deadline;
+  const website = input.website.trim();
+  if (website !== (existing.website ?? "")) changes.website = website;
+
+  if (Object.keys(changes).length === 0) return { error: null, success: true };
+
+  const supabase = createServiceRoleClient();
+  // The generated Database type predates these two functions, so the call is
+  // typed here — same approach as callTaskStatusRpc above.
+  const client = supabase as unknown as {
+    rpc: (name: string, params: Record<string, unknown>) => Promise<{ error: { message: string } | null }>;
+  };
+  const { error } = await client.rpc("update_task_details", {
+    p_task_id: id,
+    p_employee_id: employee.id,
+    p_employee_name: employee.name,
+    p_changes: changes,
+  });
+  if (error) return { error: taskWindowMessage(error.message), success: false };
+
+  revalidatePath("/dashboard/tasks");
+  revalidatePath("/dashboard/attendance");
+  revalidatePath("/dashboard/attendance/admin");
+  return { error: null, success: true };
+}
+
+/** Delete a task (soft: the row and its history stay); 48 hours after adding. */
+export async function deleteTask(id: string): Promise<TaskEditState> {
+  const employee = await requireCapability("task_management");
+  const existing = await loadOwnedTask(id, employee.id);
+  if (!existing) return { error: "Task not found.", success: false };
+
+  const supabase = createServiceRoleClient();
+  const client = supabase as unknown as {
+    rpc: (name: string, params: Record<string, unknown>) => Promise<{ error: { message: string } | null }>;
+  };
+  const { error } = await client.rpc("delete_task_within_window", {
+    p_task_id: id,
+    p_employee_id: employee.id,
+    p_employee_name: employee.name,
+  });
+  if (error) return { error: taskWindowMessage(error.message), success: false };
+
+  revalidatePath("/dashboard/tasks");
+  revalidatePath("/dashboard/attendance");
+  revalidatePath("/dashboard/attendance/admin");
+  return { error: null, success: true };
+}
+
+/** Who changed this task, and when — newest first. Read-only. */
+export async function getTaskEdits(id: string): Promise<TaskEditHistoryRow[]> {
+  const employee = await requireCapability("task_management");
+  const supabase = createServiceRoleClient();
+  const { data: task } = await supabase
+    .from("tasks")
+    .select("assigned_by_employee_id, assigned_to_employee_id")
+    .eq("id", id)
+    .maybeSingle();
+  if (!task) return [];
+  if (task.assigned_by_employee_id !== employee.id && task.assigned_to_employee_id !== employee.id) return [];
+
+  const { data } = await supabase
+    .from("task_edit_history")
+    .select("id, employee_name, action, changed_fields, changed_at")
+    .eq("task_id", id)
+    .order("changed_at", { ascending: false })
+    .limit(20);
+
+  return (data ?? []).map((row) => ({
+    id: row.id,
+    employeeName: row.employee_name || "—",
+    action: row.action === "delete" ? "delete" : "update",
+    changedFields: row.changed_fields ?? [],
+    changedAt: row.changed_at ?? "",
+  }));
+}

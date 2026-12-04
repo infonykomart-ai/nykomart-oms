@@ -4365,11 +4365,135 @@ CREATE TABLE tasks (
   timer_started_at          timestamptz,
   time_spent_seconds        int NOT NULL DEFAULT 0,
   first_started_at          timestamptz,
-  last_paused_at            timestamptz
+  last_paused_at            timestamptz,
+  -- 2026-12-04c — edit/delete window (48h from created_at) + history.
+  updated_at                timestamptz NOT NULL DEFAULT now(),
+  deleted_at                timestamptz,
+  deleted_by_employee_id    uuid REFERENCES employees(id)
 );
 CREATE INDEX idx_tasks_assigned_to ON tasks(assigned_to_employee_id, status);
 CREATE INDEX idx_tasks_assigned_by ON tasks(assigned_by_employee_id);
 CREATE INDEX idx_tasks_company ON tasks(company_id, status);
+
+-- 2026-12-04c — task edit/delete window (48h) + edit history.
+-- One row per update/delete: who changed a task and when. Written only by
+-- update_task_details()/delete_task_within_window() below, service role only.
+CREATE TABLE task_edit_history (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  task_id        uuid NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  employee_id    uuid REFERENCES employees(id),
+  employee_name  text NOT NULL DEFAULT '',
+  action         text NOT NULL,
+  changed_fields text[] NOT NULL DEFAULT '{}',
+  changed_at     timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT task_edit_history_action CHECK (action IN ('update', 'delete'))
+);
+CREATE INDEX idx_task_edit_history_task ON task_edit_history(task_id, changed_at DESC);
+
+ALTER TABLE task_edit_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE task_edit_history FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION task_edit_window_hours()
+RETURNS int
+LANGUAGE sql
+IMMUTABLE
+AS $$ SELECT 48 $$;
+
+COMMENT ON FUNCTION task_edit_window_hours() IS
+  '2026-12-04c. The edit/delete window, in hours, measured from tasks.created_at (so a back-dated task counts from its back date).';
+
+CREATE OR REPLACE FUNCTION update_task_details(
+  p_task_id      uuid,
+  p_employee_id  uuid,
+  p_employee_name text,
+  p_changes      jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_task   tasks%ROWTYPE;
+  v_fields text[] := '{}';
+BEGIN
+  SELECT * INTO v_task FROM tasks WHERE id = p_task_id;
+  IF NOT FOUND OR v_task.deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'TASK_NOT_FOUND';
+  END IF;
+  IF now() - v_task.created_at > make_interval(hours => task_edit_window_hours()) THEN
+    RAISE EXCEPTION 'TASK_EDIT_WINDOW_CLOSED';
+  END IF;
+  IF p_changes IS NULL OR p_changes = '{}'::jsonb THEN
+    RAISE EXCEPTION 'TASK_NOTHING_TO_UPDATE';
+  END IF;
+
+  IF p_changes ? 'description' THEN v_fields := array_append(v_fields, 'description'); END IF;
+  IF p_changes ? 'category'    THEN v_fields := array_append(v_fields, 'category'); END IF;
+  IF p_changes ? 'priority'    THEN v_fields := array_append(v_fields, 'priority'); END IF;
+  IF p_changes ? 'deadline'    THEN v_fields := array_append(v_fields, 'deadline'); END IF;
+  IF p_changes ? 'website'     THEN v_fields := array_append(v_fields, 'website'); END IF;
+
+  IF array_length(v_fields, 1) IS NULL THEN
+    RAISE EXCEPTION 'TASK_NOTHING_TO_UPDATE';
+  END IF;
+
+  UPDATE tasks
+     SET description = COALESCE(NULLIF(p_changes->>'description', ''), description),
+         category    = CASE WHEN p_changes ? 'category' THEN NULLIF(p_changes->>'category', '') ELSE category END,
+         priority    = COALESCE(NULLIF(p_changes->>'priority', ''), priority),
+         deadline    = CASE WHEN p_changes ? 'deadline' THEN NULLIF(p_changes->>'deadline', '')::date ELSE deadline END,
+         website     = CASE WHEN p_changes ? 'website' THEN NULLIF(p_changes->>'website', '') ELSE website END,
+         updated_at  = now()
+   WHERE id = p_task_id;
+
+  INSERT INTO task_edit_history (task_id, employee_id, employee_name, action, changed_fields, changed_at)
+  VALUES (p_task_id, p_employee_id, left(COALESCE(p_employee_name, ''), 120), 'update', v_fields, now());
+
+  RETURN jsonb_build_object('updatedAt', now(), 'changedFields', to_jsonb(v_fields));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION delete_task_within_window(
+  p_task_id       uuid,
+  p_employee_id   uuid,
+  p_employee_name text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_task tasks%ROWTYPE;
+BEGIN
+  SELECT * INTO v_task FROM tasks WHERE id = p_task_id;
+  IF NOT FOUND OR v_task.deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'TASK_NOT_FOUND';
+  END IF;
+  IF now() - v_task.created_at > make_interval(hours => task_edit_window_hours()) THEN
+    RAISE EXCEPTION 'TASK_DELETE_WINDOW_CLOSED';
+  END IF;
+
+  UPDATE tasks
+     SET deleted_at = now(),
+         deleted_by_employee_id = p_employee_id,
+         updated_at = now()
+   WHERE id = p_task_id;
+
+  INSERT INTO task_edit_history (task_id, employee_id, employee_name, action, changed_fields, changed_at)
+  VALUES (p_task_id, p_employee_id, left(COALESCE(p_employee_name, ''), 120), 'delete', '{}', now());
+
+  RETURN jsonb_build_object('deletedAt', now());
+END;
+$$;
+
+REVOKE ALL ON FUNCTION task_edit_window_hours() FROM PUBLIC;
+REVOKE ALL ON FUNCTION update_task_details(uuid, uuid, text, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION delete_task_within_window(uuid, uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION task_edit_window_hours() TO service_role;
+GRANT EXECUTE ON FUNCTION update_task_details(uuid, uuid, text, jsonb) TO service_role;
+GRANT EXECUTE ON FUNCTION delete_task_within_window(uuid, uuid, text) TO service_role;
 
 -- 2026-09-09 — additive per-IST-day breakdown of tasks.time_spent_seconds
 -- (never the source of truth for the lifetime total — see

@@ -439,6 +439,16 @@ export async function probeMigrations(
 
     // 2026-11-25 — Daily Entry edit + soft delete. Without it, edits have no
     // creation facts to keep, and delete has to stay a hard DELETE.
+    // 2026-12-04c — task edit/delete window + edit history. Without this
+    // file a task can be cancelled but never edited or deleted, and nothing
+    // records who changed it or when.
+    probe("db/2026-12-04c-task-edit-window-and-history.sql", "Task edit/delete window (48h) + edit history",
+      "A task can only be cancelled or reopened — no edit and no delete at all, and nothing records who changed a task and when.",
+      [
+        { name: "task_edit_history table", promise: hasColumn(client, "task_edit_history", "changed_fields") },
+        { name: "tasks.updated_at", promise: hasColumn(client, "tasks", "updated_at") },
+      ]),
+
     probe("db/2026-11-25-ad-spend-entry-audit.sql", "Store Ad Spend: entry edit + soft delete",
       "An edited day has no original creation time/author, and Delete physically removes the row instead of hiding it restorably.",
       [

@@ -541,6 +541,8 @@ export default async function AttendanceAdminPage({
         .from("tasks")
         .select("id, website, category, priority, deadline, status, description, created_at, timer_started_at, time_spent_seconds, assigned_by_employee_id, assigned_to_employee_id")
         .eq("company_id", selectedCompanyId)
+        // 2026-12-04c — a deleted task is hidden; its history stays.
+        .is("deleted_at", null)
         .order("created_at", { ascending: false })
         .limit(200),
       // Live Now — across every company this login can see, not just the
@@ -549,6 +551,7 @@ export default async function AttendanceAdminPage({
         .from("tasks")
         .select("id, description, timer_started_at, time_spent_seconds, assigned_to_employee_id, company_id")
         .in("company_id", employee.companyIds)
+        .is("deleted_at", null)
         .not("timer_started_at", "is", null),
     ]);
     tasks = tasksData ?? [];
@@ -588,9 +591,10 @@ export default async function AttendanceAdminPage({
       const { data: pendingTasksData } = await taskSupabase
         .from("tasks")
         .select("id, description, category, priority, status, deadline, timer_started_at, time_spent_seconds")
-        .eq("assigned_to_employee_id", perfEmployeeId)
-        .neq("status", "Done")
-        .order("created_at", { ascending: false });
+                  .eq("assigned_to_employee_id", perfEmployeeId)
+          .is("deleted_at", null)
+          .neq("status", "Done")
+          .order("created_at", { ascending: false });
       perfPendingTasks = pendingTasksData ?? [];
     }
   }

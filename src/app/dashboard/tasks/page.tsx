@@ -36,6 +36,8 @@ export default async function TasksPage() {
         "id, assigned_by_employee_id, assigned_to_employee_id, website, category, priority, deadline, status, description, created_at, timer_started_at, time_spent_seconds, first_started_at, last_paused_at, break_seconds"
       )
       .eq("assigned_to_employee_id", employee.id)
+      // 2026-12-04c — a deleted task is hidden everywhere but its history.
+      .is("deleted_at", null)
       .order("created_at", { ascending: true })
       .limit(200),
   ]);

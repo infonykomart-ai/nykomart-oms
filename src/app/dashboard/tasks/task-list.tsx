@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { startTaskTimer, pauseTaskTimer, markTaskDone, cancelOwnTask, reopenOwnTask, startTaskBreak, endTaskBreak } from "./actions";
 import { liveElapsedSeconds, liveElapsedSecondsForToday, liveWorkedSeconds, formatDuration, formatISTTime } from "@/lib/attendance/timer";
 import { sortTasksByPriority, isCarriedForwardTask } from "./priority-order";
+import { TaskManage } from "./task-manage";
 
 export type TaskRow = {
   id: string;
@@ -209,6 +210,19 @@ export function TaskList({ tasks }: { tasks: TaskRow[] }) {
               </div>
             </div>
           </div>
+          {/* 2026-12-04c — edit/delete inside the 48-hour window, plus who
+              changed this task and when (see ./task-manage.tsx). */}
+          <TaskManage
+            task={{
+              id: t.id,
+              createdAt: t.created_at,
+              description: t.description,
+              category: t.category,
+              priority: t.priority,
+              deadline: t.deadline,
+              website: t.website,
+            }}
+          />
           {t.status === "Cancelled" && (
             <div className="mt-2 flex gap-2">
               <button
