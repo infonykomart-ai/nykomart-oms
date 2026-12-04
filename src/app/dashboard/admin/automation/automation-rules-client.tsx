@@ -23,6 +23,12 @@ export type AutomationRuleRow = {
   created_at: string;
 };
 
+export type AutomationLogRow = {
+  result: string;
+  detail: string | null;
+  fired_at: string;
+};
+
 const initial: SimpleResult = { error: null };
 const inputClass =
   "w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 outline-none focus:border-slate-500 focus:ring-1 focus:ring-slate-500";
@@ -31,9 +37,11 @@ const labelClass = "mb-1 block text-xs font-medium text-slate-600";
 export function AutomationRulesClient({
   companies,
   rules,
+  logs,
 }: {
   companies: { id: string; name: string }[];
   rules: AutomationRuleRow[];
+  logs: Record<string, AutomationLogRow[]>;
 }) {
   const [state, formAction, pending] = useActionState(createAutomationRule, initial);
   const conditionFields = CONDITION_FIELDS_BY_TRIGGER["order.status_changed"];
@@ -112,14 +120,22 @@ export function AutomationRulesClient({
       <div className="space-y-3">
         {rules.length === 0 && <p className="text-sm text-slate-400">No rules yet.</p>}
         {rules.map((rule) => (
-          <RuleCard key={rule.id} rule={rule} companies={companies} />
+          <RuleCard key={rule.id} rule={rule} companies={companies} logs={logs[rule.id] ?? []} />
         ))}
       </div>
     </div>
   );
 }
 
-function RuleCard({ rule, companies }: { rule: AutomationRuleRow; companies: { id: string; name: string }[] }) {
+function RuleCard({
+  rule,
+  companies,
+  logs,
+}: {
+  rule: AutomationRuleRow;
+  companies: { id: string; name: string }[];
+  logs: AutomationLogRow[];
+}) {
   const [isPending, startTransition] = useTransition();
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState("");
@@ -170,6 +186,22 @@ function RuleCard({ rule, companies }: { rule: AutomationRuleRow; companies: { i
             Fired {rule.fire_count} time{rule.fire_count === 1 ? "" : "s"}
             {rule.last_fired_at ? ` — last ${new Date(rule.last_fired_at).toLocaleString("en-IN")}` : ""}
           </p>
+          {logs.length > 0 && (
+            <div className="mt-2 space-y-1 rounded-lg bg-slate-50 px-2 py-1.5">
+              <p className="text-xs font-medium text-slate-600">Recent fires</p>
+              <ul className="space-y-0.5">
+                {logs.map((log, i) => (
+                  <li key={`${log.fired_at}-${i}`} className="text-xs">
+                    <span className={log.result === "error" ? "font-semibold text-red-600" : "font-medium text-emerald-700"}>
+                      {log.result === "error" ? "error" : "applied"}
+                    </span>{" "}
+                    <span className="text-slate-400">{new Date(log.fired_at).toLocaleString("en-IN")}</span>
+                    {log.detail && <span className="block text-red-600">{log.detail}</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
         <div className="flex shrink-0 gap-2 text-xs">
           <button
