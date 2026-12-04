@@ -11,10 +11,21 @@
 // correct). fireEvent() never throws — a bad/misconfigured rule logs an
 // error row and moves on, it never breaks the real action that fired the
 // event.
+import { after } from "next/server";
 import type { createServiceRoleClient } from "@/lib/supabase/server";
 import type { Condition, ActionSpec, TriggerType, OrderStatusChangedEvent } from "./types";
 
 type ServiceClient = ReturnType<typeof createServiceRoleClient>;
+
+function defaultSchedule(task: () => Promise<void>): void {
+  try {
+    after(task);
+  } catch {
+    // Outside a request scope (script, cron helper, test): there is no
+    // response to run after, so run it now. fireEvent never throws.
+    void task();
+  }
+}
 
 function resolveField(event: Record<string, unknown>, field: string): string {
   const v = event[field];
@@ -64,6 +75,27 @@ async function executeAction(supabase: ServiceClient, orderId: string, action: A
  * Never throws — call it fire-and-forget from the real action after that
  * action's own write already succeeded.
  */
+/**
+ * 2026-12-04 — the trigger the migration's header documents ("fired from
+ * holdOrder/cancelOrder") was never actually wired: `fireEvent` had no caller,
+ * so every rule sat idle and fire_count stayed 0 forever.
+ *
+ * Call this only AFTER the caller's own status write succeeded, and only for a
+ * real transition (the old status is the one the row actually held). It is
+ * scheduled after the response like the status WhatsApp message, and fireEvent
+ * never throws, so a misconfigured rule can never fail the status change.
+ */
+export function fireOrderStatusChanged(
+  supabase: ServiceClient,
+  event: OrderStatusChangedEvent,
+  schedule: (task: () => Promise<void>) => void = defaultSchedule
+): void {
+  if (!event.oldStatus || event.oldStatus === event.newStatus) return;
+  schedule(async () => {
+    await fireEvent(supabase, "order.status_changed", event);
+  });
+}
+
 export async function fireEvent(
   supabase: ServiceClient,
   triggerType: TriggerType,

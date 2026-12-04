@@ -20,6 +20,8 @@ import { logAudit } from "@/lib/audit/log-audit";
 // to leave no trace at all. These paths now write a system entry.
 import { logEntryError } from "@/lib/error-log/log-entry-error";
 import { setOrderStatus } from "@/lib/orders/set-order-status";
+// 2026-12-04 — automation rules v1 trigger (see db/2026-08-24-automation-rules.sql).
+import { fireOrderStatusChanged } from "@/lib/automation/engine";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { randomUUID } from "node:crypto";
@@ -439,7 +441,7 @@ export async function holdOrder(orderId: string): Promise<SimpleResult> {
 
   const { data: order } = await supabase
     .from("orders")
-    .select("id, company_id, invoice_id, status")
+    .select("id, company_id, invoice_id, status, ref_no")
     .eq("id", orderId)
     .single();
   if (!order || !employee.companyIds.includes(order.company_id)) {
@@ -458,6 +460,18 @@ export async function holdOrder(orderId: string): Promise<SimpleResult> {
     actorEmployeeId: employee.id,
   });
   if (statusResult.error) return { error: statusResult.error, success: false };
+
+  // 2026-12-04 — automation rules v1: fire order.status_changed. The
+  // migration's header names holdOrder/cancelOrder as the trigger's source, but
+  // it was never wired — rules never ran. Only after the write above
+  // succeeded, and only for a real transition.
+  fireOrderStatusChanged(supabase, {
+    orderId,
+    companyId: order.company_id,
+    refNo: order.ref_no ?? "",
+    oldStatus: statusResult.previousStatus ?? "",
+    newStatus: "Hold",
+  });
 
   // Phase 4 — a held order no longer needs its stock promised.
   try {
@@ -581,7 +595,7 @@ export async function cancelOrder(orderId: string): Promise<SimpleResult> {
 
   const { data: order } = await supabase
     .from("orders")
-    .select("id, company_id")
+    .select("id, company_id, ref_no")
     .eq("id", orderId)
     .single();
   if (!order || !employee.companyIds.includes(order.company_id)) {
@@ -595,6 +609,16 @@ export async function cancelOrder(orderId: string): Promise<SimpleResult> {
     actorEmployeeId: employee.id,
   });
   if (statusResult.error) return { error: statusResult.error, success: false };
+
+  // 2026-12-04 — automation rules v1: fire order.status_changed (same as
+  // holdOrder above). After the write succeeded, real transitions only.
+  fireOrderStatusChanged(supabase, {
+    orderId,
+    companyId: order.company_id,
+    refNo: order.ref_no ?? "",
+    oldStatus: statusResult.previousStatus ?? "",
+    newStatus: "Cancelled",
+  });
 
   // Phase 4 — release the cancelled order's reservation and open requirements.
   try {
