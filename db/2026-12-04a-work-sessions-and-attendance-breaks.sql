@@ -50,7 +50,7 @@ BEGIN;
 CREATE TABLE IF NOT EXISTS employee_work_sessions (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   employee_id  uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
-  company_id   uuid REFERENCES companies(id) ON DELETE SET NULL,
+  company_id   uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
   session_key  text NOT NULL,
   started_at   timestamptz NOT NULL DEFAULT now(),
   last_seen_at timestamptz NOT NULL DEFAULT now(),
@@ -90,7 +90,7 @@ COMMENT ON TABLE employee_work_sessions IS
 CREATE TABLE IF NOT EXISTS attendance_breaks (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   employee_id     uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
-  company_id      uuid REFERENCES companies(id) ON DELETE SET NULL,
+  company_id      uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
   attendance_date date NOT NULL,
   started_at      timestamptz NOT NULL DEFAULT now(),
   ended_at        timestamptz,
@@ -139,8 +139,17 @@ BEGIN
     RAISE EXCEPTION 'start_work_session: a session key is required';
   END IF;
 
+  -- company_id is NOT NULL (the RLS company-scope loop covers every NOT NULL
+  -- company table automatically): fall back to the employee's own company when
+  -- the caller has no current-company cookie, so a heartbeat never fails.
   INSERT INTO employee_work_sessions (employee_id, company_id, session_key, started_at, last_seen_at)
-  VALUES (p_employee_id, p_company_id, v_key, now(), now())
+  VALUES (
+    p_employee_id,
+    COALESCE(p_company_id, (SELECT e.company_id FROM employees e WHERE e.id = p_employee_id)),
+    v_key,
+    now(),
+    now()
+  )
   ON CONFLICT (employee_id, session_key) DO UPDATE
      SET last_seen_at = now()
    WHERE employee_work_sessions.ended_at IS NULL
@@ -295,7 +304,12 @@ BEGIN
   END IF;
 
   INSERT INTO attendance_breaks (employee_id, company_id, attendance_date, started_at)
-  VALUES (p_employee_id, COALESCE(p_company_id, v_att.company_id), v_day, now())
+  VALUES (
+    p_employee_id,
+    COALESCE(p_company_id, (SELECT e.company_id FROM employees e WHERE e.id = p_employee_id)),
+    v_day,
+    now()
+  )
   ON CONFLICT (employee_id) WHERE ended_at IS NULL DO NOTHING
   RETURNING * INTO v_row;
 

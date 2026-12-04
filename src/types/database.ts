@@ -1146,7 +1146,7 @@ export type Database = {
         Row: {
           id: string;
           employee_id: string;
-          company_id: string | null;
+          company_id: string;
           attendance_date: string;
           started_at: string;
           ended_at: string | null;
@@ -1156,7 +1156,7 @@ export type Database = {
         Insert: {
           id?: string;
           employee_id: string;
-          company_id?: string | null;
+          company_id?: string;
           attendance_date: string;
           started_at?: string;
           ended_at?: string | null;
@@ -1166,7 +1166,7 @@ export type Database = {
         Update: {
           id?: string;
           employee_id?: string;
-          company_id?: string | null;
+          company_id?: string;
           attendance_date?: string;
           started_at?: string;
           ended_at?: string | null;
@@ -6592,7 +6592,7 @@ export type Database = {
         Row: {
           id: string;
           employee_id: string;
-          company_id: string | null;
+          company_id: string;
           session_key: string;
           started_at: string;
           last_seen_at: string;
@@ -6603,7 +6603,7 @@ export type Database = {
         Insert: {
           id?: string;
           employee_id: string;
-          company_id?: string | null;
+          company_id?: string;
           session_key: string;
           started_at?: string;
           last_seen_at?: string;
@@ -6614,7 +6614,7 @@ export type Database = {
         Update: {
           id?: string;
           employee_id?: string;
-          company_id?: string | null;
+          company_id?: string;
           session_key?: string;
           started_at?: string;
           last_seen_at?: string;

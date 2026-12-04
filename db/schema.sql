@@ -1561,7 +1561,7 @@ CREATE INDEX idx_automation_rule_logs_rule ON automation_rule_logs(rule_id, fire
 CREATE TABLE employee_work_sessions (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   employee_id  uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
-  company_id   uuid REFERENCES companies(id) ON DELETE SET NULL,
+  company_id   uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
   session_key  text NOT NULL,
   started_at   timestamptz NOT NULL DEFAULT now(),
   last_seen_at timestamptz NOT NULL DEFAULT now(),
@@ -1577,7 +1577,7 @@ CREATE INDEX idx_work_sessions_open ON employee_work_sessions(last_seen_at) WHER
 CREATE TABLE attendance_breaks (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   employee_id     uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
-  company_id      uuid REFERENCES companies(id) ON DELETE SET NULL,
+  company_id      uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
   attendance_date date NOT NULL,
   started_at      timestamptz NOT NULL DEFAULT now(),
   ended_at        timestamptz,
