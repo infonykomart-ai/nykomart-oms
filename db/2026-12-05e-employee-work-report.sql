@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS employee_work_reports (
 
   -- Audit metadata
   created_at          timestamptz NOT NULL DEFAULT now(),
-  updated_at          timestamptz NOT NULL DEFAULT nowTAIN; -- not used, keeping for schema parity
+  updated_at          timestamptz NOT NULL DEFAULT now(); -- not used, keeping for schema parity
 
 -- ---------------------------------------------------------------------------
 -- 3. Indexes for dashboard filtering
