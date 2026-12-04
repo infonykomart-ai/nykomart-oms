@@ -196,6 +196,7 @@ export const MIGRATION_FILES: MigrationManifestEntry[] = [
   { file: "db/2026-12-02d-auto-tasks.sql", sha256: "47fcd9c0d291692f4e9e942a6baded85991ffee135e26b3ff73a2723c23db31f", seq: 185 },
   { file: "db/2026-12-02f-archive-etsy-seo.sql", sha256: "fd5bcd937562883d8e70e817daadf57880e795ebfbd215daeb64c89359c9a008", seq: 186 },
   { file: "db/2026-12-02g-task-breaks.sql", sha256: "653d197d412f92a079e437ad2708f4722ebc43d8f070a43a1fc21d9d1ca9696e", seq: 187 },
+  { file: "db/2026-12-04a-work-sessions-and-attendance-breaks.sql", sha256: "c35b8061cf7450ca7d262f954e18a7049db26da65caab159717adf82a07cfb39", seq: 188 },
 ];
 
 /** Lookup for the ledger comparison; null when the file is not in the manifest. */

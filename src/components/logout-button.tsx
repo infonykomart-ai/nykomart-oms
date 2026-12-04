@@ -31,6 +31,22 @@ export function LogoutButton() {
         ) {
           return;
         }
+        // 2026-12-04a (Phase 5) — close today's work session too, while the
+        // cookie is still valid. Same best-effort contract as the punch: a
+        // failed beacon must never keep someone signed in. The server only
+        // records reason 'logout' here, and closes any missed session at its
+        // last heartbeat instead.
+        try {
+          const key = sessionStorage.getItem("oms.activity.session") ?? "";
+          if (key) {
+            navigator.sendBeacon?.(
+              "/api/attendance/session",
+              new Blob([JSON.stringify({ event: "end", sessionKey: key })], { type: "application/json" })
+            );
+          }
+        } catch {
+          /* storage/sendBeacon unavailable — the idle sweep closes it instead */
+        }
         await punchOutOnLogout().catch(() => {});
         await supabase.auth.signOut();
         router.push("/login");

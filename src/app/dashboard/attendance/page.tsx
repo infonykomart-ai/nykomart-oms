@@ -5,6 +5,7 @@ import { categorizeMonth, summarizeCategories, type DayCategory } from "@/lib/at
 import { carryOverPendingDailyLogs } from "@/lib/attendance/carry-over";
 import { materializeWorkPlanTemplatesForToday } from "@/lib/attendance/work-plan-templates";
 import { formatDuration } from "@/lib/attendance/timer";
+import { reconcileDay } from "@/lib/attendance/work-session";
 import { shortReportText } from "@/lib/reports/short-text";
 import { EXPECTED_WORK_MINUTES, ANOMALY_THRESHOLD_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
 import {
@@ -68,6 +69,51 @@ export default async function AttendancePage({
   const dwlSupabase = createServiceRoleClient();
   const today = todayIST();
   const [year, month] = today.split("-").map(Number);
+
+  // 2026-12-04a (Phase 5) — today's sessions and breaks, read through the
+  // unchecked service-role client (neither table is in the generated Database
+  // types yet) and ALWAYS scoped to this employee. The worked figure is
+  // derived here, never read from a stored column: sessions minus breaks,
+  // with a crashed tab ending at its last heartbeat.
+  const brkSupabase = createServiceRoleClientUnchecked();
+  const dayStartMs = Date.parse(`${today}T00:00:00+05:30`);
+  const dayStartIso = new Date(dayStartMs).toISOString();
+  const [{ data: mySessions }, { data: myBreaks }, { data: openBreak }] = await Promise.all([
+    brkSupabase
+      .from("employee_work_sessions")
+      .select("started_at, last_seen_at, ended_at")
+      .eq("employee_id", employee.id)
+      .gte("started_at", dayStartIso)
+      .order("started_at", { ascending: false }),
+    brkSupabase
+      .from("attendance_breaks")
+      .select("started_at, ended_at")
+      .eq("employee_id", employee.id)
+      .gte("started_at", dayStartIso),
+    brkSupabase
+      .from("attendance_breaks")
+      .select("id, started_at")
+      .eq("employee_id", employee.id)
+      .is("ended_at", null)
+      .maybeSingle(),
+  ]);
+  const sessionRows = (mySessions ?? []) as {
+    started_at: string;
+    last_seen_at: string;
+    ended_at: string | null;
+  }[];
+  const breakRows = (myBreaks ?? []) as { started_at: string; ended_at: string | null }[];
+  const workedToday = reconcileDay({
+    sessions: sessionRows.map((s) => ({
+      startedAt: s.started_at,
+      lastSeenAt: s.last_seen_at,
+      endedAt: s.ended_at,
+    })),
+    breaks: breakRows.map((b) => ({ startedAt: b.started_at, endedAt: b.ended_at })),
+    nowMs: Date.now(),
+    dayStartMs,
+    dayEndMs: dayStartMs + 24 * 60 * 60 * 1000,
+  });
   const monthStart = `${year}-${String(month).padStart(2, "0")}-01`;
   const sp = await searchParams;
   // 2026-09-02: "purane submited reports dekhne ka option ho" — replaced
@@ -517,8 +563,25 @@ export default async function AttendancePage({
               <div className="text-xs text-slate-400">Status</div>
               <div className="font-medium text-slate-900">{todayRow?.status ?? "Not punched in yet"}</div>
             </div>
+            <div>
+              <div className="text-xs text-slate-400">Worked today</div>
+              <div className="font-medium text-slate-900">
+                {workedToday.status === "No sessions" ? "—" : formatDuration(workedToday.workedSeconds)}
+              </div>
+            </div>
           </div>
-          <PunchButtons punchedIn={!!todayRow?.punch_in} punchedOut={!!todayRow?.punch_out} />
+          {workedToday.status !== "No sessions" && (
+            <p className="mb-3 text-xs text-slate-400">
+              {formatDuration(workedToday.sessionSeconds)} in sessions − {formatDuration(workedToday.breakSeconds)} breaks
+              {workedToday.recoveredSessions > 0 &&
+                ` · ${workedToday.recoveredSessions} session(s) ended at their last heartbeat (no logout)`}
+            </p>
+          )}
+          <PunchButtons
+            punchedIn={!!todayRow?.punch_in}
+            punchedOut={!!todayRow?.punch_out}
+            onBreak={!!openBreak}
+          />
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4">

@@ -26,6 +26,10 @@ import { ModuleTabsProvider, ModuleTabBar } from "@/components/module-tabs";
 // 2026-12-02 — page-view beacon for the employee activity system. Mounted
 // once here so no individual page needs any tracking code.
 import { PageViewTracker } from "@/components/activity/page-view-tracker";
+// 2026-12-04a (Phase 5) — work sessions: start per tab, heartbeat while
+// visible. Mounted here for the same reason as the page-view beacon: no page
+// needs its own session code.
+import { WorkSessionHeartbeat } from "@/components/attendance/work-session-heartbeat";
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
   let employee;
@@ -421,6 +425,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
             </ThemedShell>
           </ThemeProvider>
           {!embed && <PageViewTracker />}
+          {!embed && <WorkSessionHeartbeat />}
           {!embed && <MessageToastProvider meId={employee.id} employeesById={employeesById} />}
           {!embed && (
             <MessengerPopup

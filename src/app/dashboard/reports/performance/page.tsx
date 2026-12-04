@@ -78,9 +78,16 @@ export default async function PerformanceReportPage({
             {data.summary.submission.logged} work-log entr{data.summary.submission.logged === 1 ? "y" : "ies"}.
           </p>
         </div>
-        <Link href="/dashboard/reports" className="shrink-0 text-sm text-slate-500 hover:underline">
-          ← Back to Reports
-        </Link>
+        <div className="flex shrink-0 items-center gap-3 text-sm">
+          {/* 2026-12-04b (Phase 6) — the like-for-like view: same work,
+              same category, minimum sample size. */}
+          <Link href="/dashboard/reports/productivity" className="text-slate-500 hover:underline">
+            Productivity →
+          </Link>
+          <Link href="/dashboard/reports" className="text-slate-500 hover:underline">
+            ← Back to Reports
+          </Link>
+        </div>
       </div>
 
       <PerformanceReportClient

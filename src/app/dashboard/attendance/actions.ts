@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireCapability, getAuthedEmployee } from "@/lib/auth/require-capability";
-import { createServiceRoleClient } from "@/lib/supabase/server";
+import { createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { recordPunchIn, recordPunchOut } from "@/lib/attendance/punch";
 import { todayIST, addDaysToDateStr } from "@/lib/attendance/ist-date";
 // 2026-09-30 — punch notifications moved WhatsApp → personal Telegram DM
@@ -51,6 +51,37 @@ export async function manualPunchOut(_prev: SimpleActionState, formData: FormDat
   const result = await recordPunchOut(supabase, employee.id, parsePunchGeo(formData));
   if (!result.ok) return { error: result.error, success: false };
   if (result.noPunchInFound) return { error: "Punch in first before punching out.", success: false };
+  revalidatePath("/dashboard/attendance");
+  return { error: null, success: true };
+}
+
+/**
+ * 2026-12-04a (Phase 5) — ☕ Break / ▶ Resume work for the day.
+ *
+ * A break is a stored interval (attendance_breaks), not a paused punch: the
+ * punch stays open so attendance is unchanged, and net working time is
+ * sessions minus these intervals (src/lib/attendance/work-session.ts). Scoped
+ * to the signed-in employee only — never an id from the browser — and the
+ * RPCs refuse to start a break outside an open working day.
+ */
+export async function manualBreakStart(_prev: SimpleActionState, _formData: FormData): Promise<SimpleActionState> {
+  const employee = await requireCapability("attendance_punch");
+  const supabase = createServiceRoleClientUnchecked();
+  const { error } = await supabase.rpc("start_attendance_break", {
+    p_employee_id: employee.id,
+    p_company_id: employee.currentCompanyId,
+  });
+  if (error) return { error: error.message, success: false };
+  revalidatePath("/dashboard/attendance");
+  return { error: null, success: true };
+}
+
+/** ▶ Resume work — closes the employee's open break; a double click closes nothing twice. */
+export async function manualBreakEnd(_prev: SimpleActionState, _formData: FormData): Promise<SimpleActionState> {
+  const employee = await requireCapability("attendance_punch");
+  const supabase = createServiceRoleClientUnchecked();
+  const { error } = await supabase.rpc("end_attendance_break", { p_employee_id: employee.id });
+  if (error) return { error: error.message, success: false };
   revalidatePath("/dashboard/attendance");
   return { error: null, success: true };
 }

@@ -14,6 +14,7 @@ import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { addDaysToDateStr, todayIST } from "@/lib/attendance/ist-date";
 import { MODULE_LABELS, type ActivityModule } from "@/lib/activity/registry";
+import { exportQueryString, normalizeActivityQuery } from "@/lib/activity/scope";
 
 type Search = { [key: string]: string | string[] | undefined };
 
@@ -29,11 +30,26 @@ export default async function ActivityLogPage({ searchParams }: { searchParams: 
   const supabase = createServiceRoleClientUnchecked();
 
   const today = todayIST();
-  const from = one(sp.from) || today;
-  const to = one(sp.to) || today;
-  const employeeFilter = one(sp.employee);
-  const moduleFilter = one(sp.module);
-  const actionFilter = one(sp.action).trim();
+
+  // 2026-12-04c (Phase 7) — ONE normalisation shared with the CSV export
+  // (src/lib/activity/scope.ts): the file is the screen, because both build
+  // their query from the same function and the same query string. The company
+  // scope below is the caller's own and can never be widened by a filter.
+  const filters = normalizeActivityQuery(
+    {
+      from: one(sp.from),
+      to: one(sp.to),
+      employee: one(sp.employee),
+      module: one(sp.module),
+      action: one(sp.action),
+    },
+    { companyIds: employee.companyIds, today }
+  );
+  const from = filters.from;
+  const to = filters.to;
+  const employeeFilter = filters.employeeId ?? "";
+  const moduleFilter = filters.module;
+  const actionFilter = filters.action;
 
   const fromIso = `${from}T00:00:00${IST_OFFSET}`;
   const toIso = `${to}T23:59:59.999${IST_OFFSET}`;
@@ -48,7 +64,7 @@ export default async function ActivityLogPage({ searchParams }: { searchParams: 
     .gte("completed_at", fromIso)
     .lte("completed_at", toIso)
     .order("completed_at", { ascending: false })
-    .limit(300);
+    .limit(filters.limit);
 
   if (employeeFilter) query = query.eq("employee_id", employeeFilter);
   if (moduleFilter) query = query.eq("module", moduleFilter);
@@ -123,9 +139,19 @@ export default async function ActivityLogPage({ searchParams }: { searchParams: 
             separately and never counted as work.
           </p>
         </div>
-        <Link href="/dashboard/admin/audit-log" className="text-sm text-slate-500 hover:underline">
-          🕵️ Audit Log (who changed what) →
-        </Link>
+        <div className="flex items-center gap-3 text-sm">
+          {/* 2026-12-04c (Phase 7) — the CSV of THIS view: same capability,
+              same scope and same filters (see /api/activity/export). */}
+          <a
+            href={`/api/activity/export?${exportQueryString(filters)}`}
+            className="text-slate-500 hover:underline"
+          >
+            ⬇ CSV of this view
+          </a>
+          <Link href="/dashboard/admin/audit-log" className="text-slate-500 hover:underline">
+            🕵️ Audit Log (who changed what) →
+          </Link>
+        </div>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

@@ -80,6 +80,26 @@ export async function GET(request: Request) {
     });
   }
 
+  // 2026-12-04a (Phase 5) — close work sessions nobody has touched for the
+  // idle threshold. They end at their LAST heartbeat (never at "now"), so the
+  // silence after a crashed tab is not credited as work. A failure here must
+  // not fail the drain, exactly like the daily rebuild below.
+  let idleSessionsClosed = 0;
+  const { data: staleClosed, error: staleError } = await supabase.rpc("close_stale_work_sessions", {
+    p_idle_seconds: 900,
+  });
+  if (staleError) {
+    console.error("[attendance] close_stale_work_sessions failed", staleError.message);
+    await logEntryError(createServiceRoleClient(), {
+      source: "system",
+      reason: `Idle work-session sweep failed: ${staleError.message}`,
+      referenceType: "employee_work_sessions",
+      raisedByName: "System",
+    });
+  } else if (typeof staleClosed === "number") {
+    idleSessionsClosed = staleClosed;
+  }
+
   // 2026-12-02 — PHASE 3: rebuild the derived daily reports for the last two
   // IST days in the same scheduled run, so the numbers on the Activity Log's
   // daily table are never a day behind. A failure here must not fail the drain
@@ -101,5 +121,5 @@ export async function GET(request: Request) {
     });
   }
 
-  return NextResponse.json({ ok: true, processed, failed, daily });
+  return NextResponse.json({ ok: true, processed, failed, idleSessionsClosed, daily });
 }

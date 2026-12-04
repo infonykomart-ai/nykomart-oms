@@ -1556,6 +1556,38 @@ CREATE TABLE automation_rule_logs (
 );
 CREATE INDEX idx_automation_rule_logs_rule ON automation_rule_logs(rule_id, fired_at DESC);
 
+-- Phase 5 (2026-12-04a) — work sessions + attendance breaks. Worked time is
+-- derived on read (sessions union minus breaks union), never stored.
+CREATE TABLE employee_work_sessions (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  employee_id  uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  company_id   uuid REFERENCES companies(id) ON DELETE SET NULL,
+  session_key  text NOT NULL,
+  started_at   timestamptz NOT NULL DEFAULT now(),
+  last_seen_at timestamptz NOT NULL DEFAULT now(),
+  ended_at     timestamptz,
+  end_reason   text,
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX uniq_work_sessions_key ON employee_work_sessions(employee_id, session_key);
+CREATE INDEX idx_work_sessions_employee_day ON employee_work_sessions(employee_id, started_at DESC);
+CREATE INDEX idx_work_sessions_company_day ON employee_work_sessions(company_id, started_at DESC);
+CREATE INDEX idx_work_sessions_open ON employee_work_sessions(last_seen_at) WHERE ended_at IS NULL;
+
+CREATE TABLE attendance_breaks (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  employee_id     uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  company_id      uuid REFERENCES companies(id) ON DELETE SET NULL,
+  attendance_date date NOT NULL,
+  started_at      timestamptz NOT NULL DEFAULT now(),
+  ended_at        timestamptz,
+  seconds         int NOT NULL DEFAULT 0,
+  created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_attendance_breaks_employee_day ON attendance_breaks(employee_id, started_at DESC);
+CREATE INDEX idx_attendance_breaks_company_day ON attendance_breaks(company_id, started_at DESC);
+CREATE UNIQUE INDEX uniq_attendance_breaks_open ON attendance_breaks(employee_id) WHERE ended_at IS NULL;
+
 CREATE TABLE freight_bill_awb_assignments (
   id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   freight_bill_id   uuid NOT NULL REFERENCES freight_bills(id),

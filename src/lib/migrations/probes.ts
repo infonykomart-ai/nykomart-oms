@@ -1565,6 +1565,17 @@ export async function probeMigrations(
         { name: "task_breaks.seconds", promise: hasColumn(client, "task_breaks", "seconds") },
         { name: "employee_daily_reports.break_seconds", promise: hasColumn(client, "employee_daily_reports", "break_seconds") },
       ]),
+    // 2026-12-04a — Phase 5 work sessions + attendance breaks. Until this file
+    // is run both tables are missing, and the attendance page's "Worked today"
+    // figure has no sessions or breaks to read (it prints "—", never a guess).
+    probe("db/2026-12-04a-work-sessions-and-attendance-breaks.sql", "Work sessions + attendance breaks (Phase 5)",
+      "The attendance page has no session or break data: \"Worked today\" stays empty and a Break/Resume click cannot be stored.",
+      [
+        { name: "employee_work_sessions.started_at", promise: hasColumn(client, "employee_work_sessions", "started_at") },
+        { name: "employee_work_sessions.last_seen_at", promise: hasColumn(client, "employee_work_sessions", "last_seen_at") },
+        { name: "attendance_breaks.started_at", promise: hasColumn(client, "attendance_breaks", "started_at") },
+        { name: "attendance_breaks.seconds", promise: hasColumn(client, "attendance_breaks", "seconds") },
+      ]),
   ]);
 }
 

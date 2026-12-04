@@ -204,7 +204,143 @@ description:
 - `time_spent_seconds` is 0 for a task nobody started — no time is invented for
   a task that was never timed.
 
+## Phase 5 — work sessions + attendance breaks (2026-12-04a)
+
+`db/2026-12-04a-work-sessions-and-attendance-breaks.sql` (rollback in
+`db/rollback/`) adds the two things the Phase 1 audit found missing entirely:
+
+- `employee_work_sessions` — one row per login per TAB (`session_key` from the
+  same per-tab key the page-view tracker uses), `last_seen_at` refreshed by a
+  60-second heartbeat while the tab is visible. A tab that vanishes ends at its
+  LAST heartbeat, never at the moment someone notices: that is the missing-logout
+  recovery, and the silence after it is not work.
+- `attendance_breaks` — one row per Break → Resume, at most one OPEN break per
+  employee (partial unique index), so a double click or a second tab cannot open
+  two breaks. Punching out CLOSES an open break automatically.
+
+Worked time is derived, never stored: `src/lib/attendance/work-session.ts`
+unions the session spans (two tabs open at once = ONE stretch of work), unions
+the break spans, keeps only the break time that falls INSIDE a session, and
+subtracts it, floored at 0. An approved leave day is 0
+worked seconds; a day with no sessions is "No sessions", not "0 hours of work".
+
+Wiring: the heartbeat client (`src/components/attendance/work-session-heartbeat.tsx`,
+mounted once in `dashboard/layout.tsx`) posts to
+`/api/attendance/session` (start / heartbeat / end). Logout sends the `end`
+beacon; `GET /api/cron/activity-drain` calls `close_stale_work_sessions()`
+every 10 minutes, which ends an idle session at its last heartbeat with reason
+`idle`. The attendance page shows "Worked today" = sessions − breaks, with the
+count of sessions that ended without a logout, and a ☕ Break / ▶ Resume
+button next to Punch In/Out.
+
+### Checks
+
+- `src/lib/attendance/work-session.test.ts` — 11 arithmetic cases (two tabs,
+  crashed tab, stale, break subtraction, break longer than the session, open
+  break, overlapping breaks, leave, empty day, midnight split, touching spans,
+  clock skew, unreadable timestamps).
+- `src/lib/attendance/activity-scenarios.test.ts` — the 20 login/logout/break/
+  leave/midnight/idle scenarios the Phase 1 plan lists, through the real
+  functions.
+
+## Phase 6 — productivity, like for like (2026-12-04b)
+
+`src/lib/reports/productivity.ts` + the screen at `/dashboard/reports/productivity`
+(linked from Performance & KPIs). The Phase 6 gate — comparable tasks only, no
+trend under 5 samples, cancelled work excluded — is enforced in the library, not
+in the page:
+
+- a task's category is its comparison key, so a Rug 4x6 and a kurti order are
+  never averaged together;
+- worked seconds = `time_spent_seconds − break_seconds` (Phase 5), floored at 0,
+  so a long lunch cannot look like output;
+- under `MIN_SAMPLES = 5` completed tasks the row prints **insufficient data**
+  and no trend is shown; a trend also needs the previous period at 5 samples;
+- a cancelled task is excluded and counted on screen; an unmeasured task (0
+  seconds) is excluded too instead of dragging the average down.
+
+Last 7 IST days against the 7 before them — the gate's own window.
+
+### Checks
+
+- `src/lib/reports/productivity.test.ts` — 7 tests, including the hand-checked
+  example: 7 rugs totalling 2640s → average 377s, and no trend without a
+  previous period.
+
+## Phase 7 — whose data, and the file is the screen (2026-12-04c)
+
+- `src/lib/activity/scope.ts` is the ONE normalisation for the admin Activity
+  Log, its CSV export and the employee view. It always carries the caller's
+  company ids, so no filter — including an employee id typed into the URL — can
+  widen the scope.
+- The employee view forces the employee id to the signed-in employee
+  (`employeeActivityQuery`), so a URL id is overwritten, never trusted.
+- **Exports match the screen structurally:** `/api/activity/export` and
+  `/dashboard/admin/activity` both call `normalizeActivityQuery()` with the same
+  query string, the same company scope and the same 300-row limit. The CSV link
+  on the page is that exact query string; turning the page's filters into 1,000
+  rows in the file is not possible without changing the code.
+- The employee's own numbers appear on `/dashboard/attendance` ("Worked today"),
+  scoped to their own id server-side.
+
+### Checks
+
+- `src/lib/activity/scope.test.ts` — 7 tests: employee isolation, no widening
+  through a filter, malformed ids ignored, reversed range collapsed, bad dates
+  falling back to today, the export equalling the screen, the CSV link carrying
+  only the filters used.
+
+## Phase 8 — the scenario gate, and how to deploy it
+
+- The 20 scenarios are run by `src/lib/attendance/activity-scenarios.test.ts`
+  through the real functions the database and the screens use. Honest scope:
+  they prove the arithmetic and the scoping; they do not press buttons in a
+  browser.
+- Regression guard: `npm test` also covers the existing attendance/task/report
+  suites, so a change here cannot quietly break them.
+
+### Deployment checklist (in order)
+
+1. **Back up:** full `pg_dump` (schema + data) of project
+   `coowiuszsjxtnfismmfw`, kept outside the repo, with the restore command
+   recorded.
+2. **Apply the migrations** in Admin → Database / Migration Status order (or the
+   Supabase SQL editor), one at a time and in this order:
+   `db/2026-12-02a-activity-events.sql` → `2026-12-02b-daily-reports.sql` →
+   `2026-12-02c-task-sessions.sql` → `2026-12-02d-auto-tasks.sql` →
+   `2026-12-02g-task-breaks.sql` → **`2026-12-04a-work-sessions-and-attendance-breaks.sql`**.
+3. **Confirm each one really ran** (never trust a "DONE"): the Migration
+   Status page lists `employee_work_sessions` + `attendance_breaks` probes as
+   applied, and `select to_regclass('employee_work_sessions');` returns the table.
+4. **Deploy the app** (Vercel production + the Git push that triggers it) and
+   open `/dashboard/attendance` as an employee: Punch In, ☕ Break, ▶ Resume,
+   Punch Out — "Worked today" equals sessions − breaks.
+5. **Check the crons:** `/api/cron/activity-drain` returns
+   `idleSessionsClosed` and a `daily` block; `/api/activity/export?...` downloads
+   the same rows the Activity Log shows.
+6. **Rollback plan, if any step misbehaves:** deploy the previous commit
+   (Vercel → Promote the earlier deployment) and run
+   `db/rollback/2026-12-04a-work-sessions-and-attendance-breaks-down.sql`,
+   which removes only the trigger, the seven functions and the two tables —
+   `attendance`, `tasks` and every earlier activity table are untouched. No
+   data in an existing table was altered by 2026-12-04a, so the rollback loses
+   only session/break rows collected after it was applied (export them first
+   with `copy (select * from employee_work_sessions) to stdout csv header` if
+   they must be kept).
+
+### Known limits
+
+- The 20 scenarios are proven at the function level, not in a browser.
+- A missing logout is recovered at the last heartbeat, so a session's true end
+  is never known: the figure is honest, not exact.
+- The admin Activity Log's department filter is not exposed yet; company scope
+  and the employee/module/date/action filters are.
+- Reconciliation reads sessions and breaks on demand; there is no stored
+  per-day session table to reconcile against yet (the daily report keeps its own
+  task/break columns from Phase 5 of 2026-12-02g).
+
 ## Next
 
-Phase 5: break records on top of the sessions (start/end break, counted out of
-the worked time), then the performance page on the finished numbers.
+Phase 5, 6, 7 and 8 are delivered as above. The remaining work is real-use
+tuning: department-scoped manager views, and a stored per-day session summary
+if the read-time reconciliation ever gets slow.
