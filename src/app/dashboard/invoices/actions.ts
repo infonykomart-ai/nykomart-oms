@@ -661,7 +661,12 @@ export async function generateInvoice(_prev: InvoiceFormState, formData: FormDat
     const failed = result.failedDispatchOrderIds?.length ?? 0;
   // 2026-12-05e — Log Employee Work Report for invoice generation
   if (!result.error && result.invoice) {
-    await logInvoiceGenerate(employee.id, employee.name, result.invoice.order_id ?? null, result.invoice.id);
+    await logInvoiceGenerate(
+      employee.id,
+      employee.name,
+      (result.invoice as { order_id?: string | null }).order_id ?? null,
+      result.invoice.id
+    );
   }
   return {
     error: null,

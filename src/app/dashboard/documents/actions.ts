@@ -34,6 +34,8 @@
 
 import { requireCapability, requireAnyCapability, type AuthedEmployee } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
+// 2026-12-05e — Employee Work Report RPC integration for credit/debit notes.
+import { logCreditNote, logDebitNote } from "@/lib/work-report/client";
 import { parseSizeToSqFt } from "@/lib/size-parser";
 import { allocateTotal, debitNoteTotal, money2, resolveDebitNoteAdjustmentAmount } from "@/lib/notes/gst-allocation";
 import {

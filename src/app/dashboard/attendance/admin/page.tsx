@@ -22,6 +22,7 @@ import {
 import { normalizeActivityQuery, sameActivityQuery, exportQueryString } from "@/lib/activity/scope";
 import { AttendanceAdminNav } from "./admin-nav";
 import { WeeklyOffForm } from "./weekly-off-form";
+import { HolidayForm } from "./holiday-form";
 import { ManualAttendanceForm } from "./manual-attendance-form";
 import { RemoveHolidayButton } from "./remove-holiday-button";
 import { PendingWorkPanel, type PendingWorkGroup } from "./pending-work-panel";
@@ -559,6 +560,16 @@ export default async function AttendanceAdminPage({
   const perfDailyMinutes = new Map<string, number>(
     Array.from(perfWorkedByDay, ([date, day]) => [date, Math.round(day.workedSeconds / 60)])
   );
+  // 2026-12-04c — Task Time: aggregate time_spent_seconds from submitted
+  // daily_work_logs entries (the employee's reported work). This is SEPARATE
+  // from session time — they measure different things and must not be added.
+  // Resolved BEFORE perfDates below, which unions in these report dates.
+  const perfTaskTotals = perfEmployeeId
+    ? await dailyWorkLogsTotalTime(perfEmployeeId, perfFrom, perfTo, true)
+    : { taskTimeSeconds: 0, taskEntryCount: 0, taskTimeByDate: new Map<string, number>() };
+  const perfTaskTimeMinutes = Math.round(perfTaskTotals.taskTimeSeconds / 60);
+  const perfTaskEntryCount = perfTaskTotals.taskEntryCount;
+
   // 2026-12-04d — a day now counts if it has EITHER a session OR a
   // submitted report, so a day with only a report (no punch) still shows up
   // instead of disappearing from this table.
@@ -566,15 +577,6 @@ export default async function AttendanceAdminPage({
     new Set([...perfDailyMinutes.keys(), ...perfTaskTotals.taskTimeByDate.keys()])
   ).sort().reverse();
   const perfTotalMinutes = Array.from(perfDailyMinutes.values()).reduce((a, b) => a + b, 0);
-
-  // 2026-12-04c — Task Time: aggregate time_spent_seconds from submitted
-  // daily_work_logs entries (the employee's reported work). This is SEPARATE
-  // from session time — they measure different things and must not be added.
-  const perfTaskTotals = perfEmployeeId
-    ? await dailyWorkLogsTotalTime(perfEmployeeId, perfFrom, perfTo, true)
-    : { taskTimeSeconds: 0, taskEntryCount: 0, taskTimeByDate: new Map() };
-  const perfTaskTimeMinutes = Math.round(perfTaskTotals.taskTimeSeconds / 60);
-  const perfTaskEntryCount = perfTaskTotals.taskEntryCount;
 
   // 2026-12-04c — Days Worked now counts days with submitted reports,
   // not just days with sessions. A day with sessions but no submitted

@@ -99,7 +99,12 @@ export async function inwardAction(formData: FormData): Promise<void> {
 
   if (result.error) failed(target, result.error);
   // 2026-12-05e — Log Employee Work Report for stock-in activity
-  await logStockIn(employee.id, employee.name, null, result.data?.reference || null);
+  await logStockIn(
+    employee.id,
+    employee.name,
+    null,
+    (result.data as { reference?: string | null } | null)?.reference || null
+  );
   revalidatePath(BASE, "layout");
   done(target, `Stock received — ${result.data!.pcs} PCS / ${result.data!.sqft} SQ FT now on hand.`);
 }

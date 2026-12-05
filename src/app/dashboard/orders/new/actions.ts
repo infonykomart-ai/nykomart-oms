@@ -123,7 +123,9 @@ function parseItems(formData: FormData): { items: ParsedItem[] | null; error: st
     const skuLabel = String(raw.skuLabel ?? "").trim();
     const sizeLabel = String(raw.sizeLabel ?? "").trim();
     const colour = String(raw.colour ?? "").trim();
-    const photoType = String(raw.photoType ?? "").trim();
+    const photoTypeRaw = String(raw.photoType ?? "").trim();
+    const photoType: "Dispatch" | "Website" | null =
+      photoTypeRaw === "Dispatch" || photoTypeRaw === "Website" ? photoTypeRaw : null;
     const photoUrl = String(raw.photoUrl ?? "").trim();
     // 2026-09-18 — extra photo links from order-form.tsx's ItemBlock; the
     // FIRST photo comes in as photoUrl (same single field as before), the
@@ -170,11 +172,12 @@ function parseItems(formData: FormData): { items: ParsedItem[] | null; error: st
       dimensionWidth,
       dimensionUnit,
       colour: colour || null,
-      photoType: photoType === "Dispatch" || photoType === "Website" ? photoType : null,
+      photoType,
       photoUrl: photoUrl || null,
       photoUrls: [photoUrl, ...extraPhotoUrls].filter(Boolean).filter((u, i, a) => a.indexOf(u) === i),
       tasselFringes: raw.tasselFringes === true,
       orderCurrency: orderCurrency || "USD",
+      orderValueOriginal,
     });
   }
   return { items, error: null };
@@ -339,6 +342,7 @@ export async function createOrderCore(
       return {
         error: `"${baseRefNo}" is already in use — enter a different number, or leave it blank (it will auto-match if this buyer already has an order today).`,
         refNo: null,
+        orderId: null,
       };
     }
   }

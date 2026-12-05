@@ -48,10 +48,7 @@ export async function dailyWorkLogsTotalTime(
     .not("submitted_at", "is", null)
     .order("log_date", { ascending: true });
 
-  const filteredQuery =
-    completedOnly
-      ? query.is("work_status", "Completed")
-      : query;
+  const filteredQuery = completedOnly ? query.eq("work_status", "Completed") : query;
 
   const { data } = await filteredQuery;
   const rows = (data ?? []) as {

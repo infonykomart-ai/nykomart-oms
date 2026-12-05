@@ -102,7 +102,7 @@ export async function createReturnRequest(
   const supabase = createServiceRoleClient();
   const { data: order, error: orderError } = await supabase
     .from("orders")
-    .select("id, company_id, status")
+    .select("id, company_id, status, ref_no")
     .eq("id", input.orderId)
     .maybeSingle();
   if (orderError) return { ok: false, error: orderError.message };
