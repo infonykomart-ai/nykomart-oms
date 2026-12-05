@@ -22,6 +22,12 @@ import { formatISTTime } from "@/lib/attendance/timer";
 
 const PRIORITIES = ["Low", "Medium", "High", "Urgent"];
 
+// 2026-12-05 — read once when this client module loads, never during render:
+// react-hooks/purity rejects a clock read in the component body, and this only
+// decides whether to OFFER the buttons (the database still refuses a stale
+// edit and the refusal is shown).
+const NOW_AT_LOAD_MS = Date.now();
+
 export type SubmittedReportRow = {
   id: string;
   submittedAt: string | null;
@@ -65,7 +71,7 @@ export function SubmittedReportManage({ report }: { report: SubmittedReportRow }
   });
 
   // Server-authoritative; this only decides whether to offer the buttons.
-  if (!canCorrectSubmittedReport(report.submittedAt, Date.now())) return null;
+  if (!canCorrectSubmittedReport(report.submittedAt, NOW_AT_LOAD_MS)) return null;
 
   function set<K extends keyof typeof fields>(key: K, value: string) {
     setFields((prev) => ({ ...prev, [key]: value }));
