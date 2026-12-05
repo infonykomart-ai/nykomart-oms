@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   EXPECTED_WORK_MINUTES,
   compareToExpected,
+  expectedWorkMinutesForPunchIn,
   expectedWorkMinutesFromPunchIn,
   istMinutesOfDay,
 } from "./work-hours";
@@ -27,6 +28,18 @@ test("the comparison uses the expected target it is given", () => {
   assert.equal(compareToExpected(8 * 60 + 5, 8 * 60 + 5).verdict, "ahead");
   assert.equal(compareToExpected(2 * 60 + 30, 8 * 60 + 5).deltaMinutes, 2 * 60 + 30 - (8 * 60 + 5));
   assert.equal(compareToExpected(2 * 60 + 30).verdict, "short");
+});
+
+test("a day's expected target falls back to the full shift without a punch in", () => {
+  assert.equal(expectedWorkMinutesForPunchIn(null), EXPECTED_WORK_MINUTES);
+  assert.equal(expectedWorkMinutesForPunchIn(undefined), EXPECTED_WORK_MINUTES);
+  assert.equal(expectedWorkMinutesForPunchIn("not a date"), EXPECTED_WORK_MINUTES);
+});
+
+test("a day's expected target starts at its own punch in", () => {
+  assert.equal(expectedWorkMinutesForPunchIn("2026-12-05T09:40:00+05:30"), 8 * 60 + 5);
+  assert.equal(expectedWorkMinutesForPunchIn("2026-12-05T04:10:00Z"), 8 * 60 + 5);
+  assert.equal(expectedWorkMinutesForPunchIn("2026-12-05T09:30:00+05:30"), EXPECTED_WORK_MINUTES);
 });
 
 test("an IST timestamp reads back as its IST minutes of day", () => {

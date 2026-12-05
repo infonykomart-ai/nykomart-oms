@@ -6,7 +6,7 @@ import { todayIST, addDaysToDateStr, daysInMonth } from "@/lib/attendance/ist-da
 import { categorizeMonth, summarizeCategories } from "@/lib/attendance/payroll";
 import { formatDuration, liveElapsedSeconds, liveElapsedSecondsForToday } from "@/lib/attendance/timer";
 import { shortReportText } from "@/lib/reports/short-text";
-import { EXPECTED_WORK_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
+import { EXPECTED_WORK_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, expectedWorkMinutesForPunchIn, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
 import { attendanceDayBounds, reconcileWorkedDays, reconcileWorkedDaysByEmployee } from "@/lib/attendance/work-session";
 import { dailyWorkLogsTotalTime } from "@/lib/attendance/daily-work-time";
 import {
@@ -367,9 +367,13 @@ export default async function AttendanceAdminPage({
     const orderEntryRoleIds = new Set((orderEntryRoleRows ?? []).map((r) => r.role_id));
 
     const rankBoundsByEmployeeDate = new Map<string, { from: number; to: number }>();
+    // 2026-12-05 — each employee's own punch in per day, so the ranking
+    // grades a late arrival the same way the employee's card does.
+    const punchInByEmployeeDate = new Map<string, string | null>();
     for (const row of companyMonthAttendance ?? []) {
       const rowDayStart = Date.parse(`${row.attendance_date}T00:00:00+05:30`);
       if (!Number.isFinite(rowDayStart)) continue;
+      punchInByEmployeeDate.set(`${row.employee_id}|${row.attendance_date}`, row.punch_in);
       rankBoundsByEmployeeDate.set(
         `${row.employee_id}|${row.attendance_date}`,
         attendanceDayBounds({
@@ -420,7 +424,9 @@ export default async function AttendanceAdminPage({
       .map(({ employee: e, summary: s }) => {
         const isOrderEntry = orderEntryRoleIds.has(e.role_id);
         const empMinutesByDate = minutesByEmployeeDate.get(e.id) ?? new Map<string, number>();
-        const verdicts: WorkHoursVerdict[] = Array.from(empMinutesByDate.values()).map((mins) => compareToExpected(mins).verdict);
+        const verdicts: WorkHoursVerdict[] = Array.from(empMinutesByDate.entries()).map(([date, mins]) =>
+          compareToExpected(mins, expectedWorkMinutesForPunchIn(punchInByEmployeeDate.get(`${e.id}|${date}`) ?? null)).verdict
+        );
         const workingDays = s.Present + s.Late + s["Half Day"];
 
         const attendance = attendanceScore(s);
@@ -569,9 +575,12 @@ export default async function AttendanceAdminPage({
     : [{ data: null }, { data: null }, { data: null }];
 
   const perfBoundsByDate = new Map<string, { from: number; to: number }>();
+  // 2026-12-05 — that day's own punch in, for the Expected column below.
+  const perfPunchInByDate = new Map<string, string | null>();
   for (const row of perfAttendanceRows ?? []) {
     const dayStart = Date.parse(`${row.attendance_date}T00:00:00+05:30`);
     if (!Number.isFinite(dayStart)) continue;
+    perfPunchInByDate.set(row.attendance_date, row.punch_in);
     perfBoundsByDate.set(
       row.attendance_date,
       attendanceDayBounds({
@@ -1124,7 +1133,8 @@ export default async function AttendanceAdminPage({
         description={
           <>
             Pick an employee and a date range (default: last 7 days) to see submitted reports and time worked vs.
-            expected — {formatHM(EXPECTED_WORK_MINUTES)}/day, based on {OFFICE_START_LABEL}–{OFFICE_END_LABEL} minus a
+            expected — {formatHM(EXPECTED_WORK_MINUTES)}/day from an on-time start, otherwise from that day&apos;s own
+            punch in (a 9:40 AM punch in expects 8h 05m) — based on {OFFICE_START_LABEL}–{OFFICE_END_LABEL} minus a
             30-min lunch and 15-min tea break.
             <br /><br />
             <b>Three time metrics are shown separately:</b>
@@ -1192,13 +1202,16 @@ export default async function AttendanceAdminPage({
                     // Status grades the REPORTED time when the day has a report;
                     // session time is the evidence shown beside it, never added.
                     const gradedMins = taskMins > 0 ? taskMins : mins;
-                    const cmp = compareToExpected(gradedMins);
+                    // 2026-12-05 — graded against the target that begins at
+                    // this day's own punch in, same as the employee's card.
+                    const expectedMins = expectedWorkMinutesForPunchIn(perfPunchInByDate.get(d) ?? null);
+                    const cmp = compareToExpected(gradedMins, expectedMins);
                     return (
                       <tr key={d} className={tbodyRowClass}>
                         <td className={`${tdClass} font-medium text-slate-800`}>{d}</td>
                         <td className={`${numTdClass} font-medium text-slate-900`}>{formatHM(taskMins)}</td>
                         <td className={`${numTdClass} font-medium text-amber-700`}>{formatHM(mins)}</td>
-                        <td className={`${numTdClass} text-slate-400`}>{formatHM(EXPECTED_WORK_MINUTES)}</td>
+                        <td className={`${numTdClass} text-slate-400`}>{formatHM(expectedMins)}</td>
                         <td className={tdClass}>
                           <Pill
                             tone={

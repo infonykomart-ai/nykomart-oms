@@ -16,7 +16,7 @@
 // Early In/Out, Overtime, Mis Punch) additionally read the raw attendance
 // row for that date.
 import { categorizeMonth, type DayCategory } from "./payroll";
-import { EXPECTED_WORK_MINUTES } from "./work-hours";
+import { expectedWorkMinutesForPunchIn } from "./work-hours";
 
 export type ReportKey =
   | "summary"
@@ -227,7 +227,9 @@ export function buildMonthlyReport({
           rows.push({ date: fmtDate(d.date), employee: emp.name, company: emp.company_name, punch_out: istTimeLabel(att.punch_out), minutes_early: OFFICE_END_MIN - mins });
         }
       } else if (reportKey === "overtime" && att?.work_hours != null) {
-        const extraMinutes = Math.round(att.work_hours * 60 - EXPECTED_WORK_MINUTES);
+        // 2026-12-05 — overtime is measured against the target starting at
+        // that day's own punch in, same as the employee's card.
+        const extraMinutes = Math.round(att.work_hours * 60 - expectedWorkMinutesForPunchIn(att.punch_in));
         if (extraMinutes > 15) {
           rows.push({
             date: fmtDate(d.date), employee: emp.name, company: emp.company_name,

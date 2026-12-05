@@ -8,7 +8,7 @@ import { materializeWorkPlanTemplatesForToday } from "@/lib/attendance/work-plan
 import { formatDuration, formatISTTime } from "@/lib/attendance/timer";
 import { attendanceDayBounds, reconcileDay, reconcileWorkedDays } from "@/lib/attendance/work-session";
 import { shortReportText } from "@/lib/reports/short-text";
-import { EXPECTED_WORK_MINUTES, ANOMALY_THRESHOLD_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, expectedWorkMinutesFromPunchIn, istMinutesOfDay, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
+import { EXPECTED_WORK_MINUTES, ANOMALY_THRESHOLD_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, expectedWorkMinutesFromPunchIn, expectedWorkMinutesForPunchIn, istMinutesOfDay, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
 import {
   attendanceScore,
   leaveScore,
@@ -154,9 +154,14 @@ export default async function AttendancePage({
   // and the SAME arithmetic as `workedToday` above, so a day's verdict can
   // never come from one source while the card next to it comes from another.
   const monthBoundsByDate = new Map<string, { from: number; to: number }>();
+  // 2026-12-05 — each day's own punch in, so the month grades a late
+  // arrival against the window they were actually present for, exactly like
+  // today's card above.
+  const monthPunchInByDate = new Map<string, string | null>();
   for (const row of myMonthAttendance ?? []) {
     const rowDayStart = Date.parse(`${row.attendance_date}T00:00:00+05:30`);
     if (!Number.isFinite(rowDayStart)) continue;
+    monthPunchInByDate.set(row.attendance_date, row.punch_in);
     monthBoundsByDate.set(
       row.attendance_date,
       attendanceDayBounds({
@@ -403,8 +408,8 @@ export default async function AttendancePage({
   // month that saw a session, grouped per day into minutes ->
   // compareToExpected verdict (see monthWorkedByDay above), never the typed
   // "Time Consumed" on a report.
-  const monthVerdicts: WorkHoursVerdict[] = Array.from(monthWorkedByDay.values()).map((day) =>
-    compareToExpected(Math.round(day.workedSeconds / 60)).verdict
+  const monthVerdicts: WorkHoursVerdict[] = Array.from(monthWorkedByDay.entries()).map(([date, day]) =>
+    compareToExpected(Math.round(day.workedSeconds / 60), expectedWorkMinutesForPunchIn(monthPunchInByDate.get(date) ?? null)).verdict
   );
   const workingDaysThisMonth = summary.Present + summary.Late + summary["Half Day"];
 
