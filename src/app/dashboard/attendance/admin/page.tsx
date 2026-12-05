@@ -338,7 +338,7 @@ export default async function AttendanceAdminPage({
     const monthEndExclusiveIso = new Date(Date.parse(`${addDaysToDateStr(monthEnd, 1)}T00:00:00+05:30`)).toISOString();
     const rankUnchecked = createServiceRoleClientUnchecked();
 
-    const [{ data: orderEntryRoleRows }, { data: companyMonthSessions }, { data: companyMonthBreaks }, { data: ordersThisMonth }, { data: ordersPrevMonth }] = await Promise.all([
+    const [{ data: orderEntryRoleRows }, { data: companyMonthSessions }, { data: companyMonthBreaks }, { data: companyMonthAttendance }, { data: ordersThisMonth }, { data: ordersPrevMonth }] = await Promise.all([
       supabase.from("role_capabilities").select("role_id").eq("capability_code", "order_entry"),
       rankUnchecked
         .from("employee_work_sessions")
@@ -352,11 +352,35 @@ export default async function AttendanceAdminPage({
         .eq("company_id", selectedCompanyId)
         .gte("started_at", monthStartInstantIso)
         .lt("started_at", monthEndExclusiveIso),
+      // 2026-12-05 — the SAME day bounds as every other attendance
+      // screen: each employee's own punch in/out per day, so an overnight
+      // session is not credited in the leaderboard before the punch in.
+      supabase
+        .from("attendance")
+        .select("employee_id, attendance_date, punch_in, punch_out")
+        .eq("company_id", selectedCompanyId)
+        .gte("attendance_date", monthStart)
+        .lte("attendance_date", monthEnd),
       supabase.from("orders").select("entry_by_employee_id, order_value_usd").eq("company_id", selectedCompanyId).gte("order_date", monthStart).lte("order_date", monthEnd),
       supabase.from("orders").select("entry_by_employee_id, order_value_usd").eq("company_id", selectedCompanyId).gte("order_date", perfPrevMonthStart).lte("order_date", perfPrevMonthEnd),
     ]);
 
     const orderEntryRoleIds = new Set((orderEntryRoleRows ?? []).map((r) => r.role_id));
+
+    const rankBoundsByEmployeeDate = new Map<string, { from: number; to: number }>();
+    for (const row of companyMonthAttendance ?? []) {
+      const rowDayStart = Date.parse(`${row.attendance_date}T00:00:00+05:30`);
+      if (!Number.isFinite(rowDayStart)) continue;
+      rankBoundsByEmployeeDate.set(
+        `${row.employee_id}|${row.attendance_date}`,
+        attendanceDayBounds({
+          dayStartMs: rowDayStart,
+          dayEndMs: rowDayStart + 24 * 60 * 60 * 1000,
+          punchIn: row.punch_in,
+          punchOut: row.punch_out,
+        })
+      );
+    }
 
     const workedByEmployeeDate = reconcileWorkedDaysByEmployee({
       sessions: (companyMonthSessions ?? []).map((s) => ({
@@ -372,6 +396,7 @@ export default async function AttendanceAdminPage({
       })),
       nowMs: Date.parse(`${addDaysToDateStr(monthEnd, 1)}T00:00:00+05:30`),
       dates: perfMonthDates,
+      dayBoundsByEmployeeDate: rankBoundsByEmployeeDate,
     });
     const minutesByEmployeeDate = new Map<string, Map<string, number>>();
     for (const [employeeId, byDate] of workedByEmployeeDate) {

@@ -87,7 +87,7 @@ export default async function AttendancePage({
   // rows, never from the typed "Time Consumed" on the Daily Work Report.
   const monthStartStr = `${year}-${String(month).padStart(2, "0")}-01`;
   const monthStartIso = new Date(Date.parse(`${monthStartStr}T00:00:00+05:30`)).toISOString();
-  const [{ data: mySessions }, { data: myBreaks }, { data: openBreak }] = await Promise.all([
+  const [{ data: mySessions }, { data: myBreaks }, { data: openBreak }, { data: myMonthAttendance }] = await Promise.all([
     brkSupabase
       .from("employee_work_sessions")
       .select("started_at, last_seen_at, ended_at")
@@ -105,6 +105,15 @@ export default async function AttendancePage({
       .eq("employee_id", employee.id)
       .is("ended_at", null)
       .maybeSingle(),
+    // 2026-12-05 — every day this month gets the SAME day bounds as today's
+    // card: without these, an overnight session is clipped into the next day
+    // from midnight and the month's per-day figures disagree with the card.
+    supabase
+      .from("attendance")
+      .select("attendance_date, punch_in, punch_out")
+      .eq("employee_id", employee.id)
+      .gte("attendance_date", monthStartStr)
+      .lte("attendance_date", today),
   ]);
   const sessionRows = (mySessions ?? []) as {
     started_at: string;
@@ -145,6 +154,20 @@ export default async function AttendancePage({
   // 2026-12-04b — every day this month that saw a session, from the SAME rows
   // and the SAME arithmetic as `workedToday` above, so a day's verdict can
   // never come from one source while the card next to it comes from another.
+  const monthBoundsByDate = new Map<string, { from: number; to: number }>();
+  for (const row of myMonthAttendance ?? []) {
+    const rowDayStart = Date.parse(`${row.attendance_date}T00:00:00+05:30`);
+    if (!Number.isFinite(rowDayStart)) continue;
+    monthBoundsByDate.set(
+      row.attendance_date,
+      attendanceDayBounds({
+        dayStartMs: rowDayStart,
+        dayEndMs: rowDayStart + 24 * 60 * 60 * 1000,
+        punchIn: row.punch_in,
+        punchOut: row.punch_out,
+      })
+    );
+  }
   const monthWorkedByDay = reconcileWorkedDays({
     sessions: sessionRows.map((s) => ({
       startedAt: s.started_at,
@@ -154,6 +177,7 @@ export default async function AttendancePage({
     breaks: breakRows.map((b) => ({ startedAt: b.started_at, endedAt: b.ended_at })),
     nowMs: dayStartMs + 24 * 60 * 60 * 1000,
     dates: datesInMonth(year, month).filter((d) => d >= monthStartStr && d <= today),
+    dayBoundsByDate: monthBoundsByDate,
   });
   const monthStart = `${year}-${String(month).padStart(2, "0")}-01`;
   const sp = await searchParams;

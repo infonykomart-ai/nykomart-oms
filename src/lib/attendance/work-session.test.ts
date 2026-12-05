@@ -6,6 +6,7 @@ import {
   isSessionStale,
   mergeSpans,
   reconcileDay,
+  reconcileWorkedDaysByEmployee,
   sessionEndMs,
   spanSeconds,
 } from "./work-session";
@@ -224,6 +225,30 @@ test("a missing punch in/out keeps the plain day window", () => {
 
   assert.equal(bounds.from, at("2026-12-04T18:30:00.000Z"));
   assert.equal(bounds.to, at("2026-12-05T18:30:00.000Z"));
+});
+
+test("each employee's own punch in bounds the ranking day", () => {
+  const bounds = attendanceDayBounds({
+    dayStartMs: at("2026-12-04T18:30:00.000Z"),
+    dayEndMs: at("2026-12-05T18:30:00.000Z"),
+    punchIn: "2026-12-05T04:10:00.000Z", // 09:40 IST
+    punchOut: null,
+  });
+  const ranking = reconcileWorkedDaysByEmployee({
+    sessions: [
+      // The overnight tab belongs to employee A and is clipped to A's own
+      // punch in; employee B has no punch row, so B keeps the plain day.
+      { employeeId: "A", startedAt: "2026-12-04T04:10:00.000Z", lastSeenAt: "2026-12-05T06:05:00.000Z", endedAt: null },
+      { employeeId: "B", startedAt: "2026-12-05T04:10:00.000Z", lastSeenAt: "2026-12-05T06:05:00.000Z", endedAt: null },
+    ],
+    breaks: [],
+    nowMs: at("2026-12-05T06:05:00.000Z"),
+    dates: ["2026-12-05"],
+    dayBoundsByEmployeeDate: new Map([["A|2026-12-05", bounds]]),
+  });
+
+  assert.equal(ranking.get("A")?.get("2026-12-05")?.workedSeconds, 115 * 60);
+  assert.equal(ranking.get("B")?.get("2026-12-05")?.workedSeconds, 115 * 60);
 });
 
 test("spans that touch are one span; a gap between them is not work", () => {
