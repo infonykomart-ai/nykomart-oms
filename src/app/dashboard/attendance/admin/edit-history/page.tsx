@@ -8,20 +8,8 @@ import { createServiceRoleClient } from "@/lib/supabase/server";
 import { formatISTTime } from "@/lib/attendance/timer";
 import Link from "next/link";
 
-type EditHistoryRow = {
-  id: string;
-  employeeName: string;
-  action: "update" | "delete";
-  changedFields: string[];
-  changedAt: string;
-};
-
-export default async function EditHistoryPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
-}) {
-  const employee = await requireCapability("attendance_admin");
+export default async function EditHistoryPage() {
+  await requireCapability("attendance_admin");
   const supabase = createServiceRoleClient();
 
   // Fetch the edit history joined with employee names
@@ -110,7 +98,7 @@ export default async function EditHistoryPage({
         <p>
           History is retained even if a report is soft-deleted (<code>deleted_at</code> is set).
           Only the <code>update_submitted_daily_log()</code> and <code>delete_submitted_daily_log()</code>
-          RPCs write to this table, and only within the 48-hour window measured from the row's
+          RPCs write to this table, and only within the 48-hour window measured from the row&apos;s
           own <code>submitted_at</code>.
         </p>
       </div>

@@ -127,7 +127,7 @@ export default function EditHistoryPage() {
         <p>
           History is retained even if a report is soft-deleted (<code>deleted_at</code> is set).
           Only the <code>update_submitted_daily_log()</code> and <code>delete_submitted_daily_log()</code>
-          RPCs write to this table, and only within the 48-hour window measured from the row's
+          RPCs write to this table, and only within the 48-hour window measured from the row&apos;s
           own <code>submitted_at</code>.
         </p>
       </div>

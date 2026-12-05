@@ -81,7 +81,6 @@ export default async function AttendancePage({
   // with a crashed tab ending at its last heartbeat.
   const brkSupabase = createServiceRoleClientUnchecked();
   const dayStartMs = Date.parse(`${today}T00:00:00+05:30`);
-  const dayStartIso = new Date(dayStartMs).toISOString();
   // 2026-12-04b — read the whole month's sessions and breaks in the same
   // pass: the per-day verdicts in "My Performance" are derived from THESE
   // rows, never from the typed "Time Consumed" on the Daily Work Report.

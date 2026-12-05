@@ -7,7 +7,7 @@ import { categorizeMonth, summarizeCategories } from "@/lib/attendance/payroll";
 import { formatDuration, liveElapsedSeconds, liveElapsedSecondsForToday } from "@/lib/attendance/timer";
 import { shortReportText } from "@/lib/reports/short-text";
 import { EXPECTED_WORK_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
-import { attendanceDayBounds, reconcileDay, reconcileWorkedDays, reconcileWorkedDaysByEmployee } from "@/lib/attendance/work-session";
+import { attendanceDayBounds, reconcileWorkedDays, reconcileWorkedDaysByEmployee } from "@/lib/attendance/work-session";
 import { dailyWorkLogsTotalTime } from "@/lib/attendance/daily-work-time";
 import {
   attendanceScore,
@@ -19,7 +19,6 @@ import {
   topReasonFor,
   taskCompletionSummary,
 } from "@/lib/performance/score";
-import { normalizeActivityQuery, sameActivityQuery, exportQueryString } from "@/lib/activity/scope";
 import { AttendanceAdminNav } from "./admin-nav";
 import { WeeklyOffForm } from "./weekly-off-form";
 import { HolidayForm } from "./holiday-form";
@@ -626,7 +625,6 @@ export default async function AttendanceAdminPage({
   const perfDates = Array.from(
     new Set([...perfDailyMinutes.keys(), ...perfTaskTotals.taskTimeByDate.keys()])
   ).sort().reverse();
-  const perfTotalMinutes = Array.from(perfDailyMinutes.values()).reduce((a, b) => a + b, 0);
 
   // 2026-12-04c — Days Worked now counts days with submitted reports,
   // not just days with sessions. A day with sessions but no submitted
