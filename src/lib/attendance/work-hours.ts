@@ -39,6 +39,17 @@ export function expectedWorkMinutesFromPunchIn(punchInMinutes: number): number {
   return Math.max(0, OFFICE_END_MINUTES - start - LUNCH_MINUTES - TEA_BREAK_MINUTES);
 }
 
+// 2026-12-05 — the day's expected target from a stored punch in timestamp:
+// no punch in (or an unparsable one) falls back to the full 8h 15m shift,
+// otherwise it begins at the employee's own punch in (see
+// expectedWorkMinutesFromPunchIn above). One helper so the employee's card,
+// their month view and the admin performance screens never disagree.
+export function expectedWorkMinutesForPunchIn(punchIn: string | null | undefined): number {
+  if (!punchIn) return EXPECTED_WORK_MINUTES;
+  const minutes = istMinutesOfDay(punchIn);
+  return minutes == null ? EXPECTED_WORK_MINUTES : expectedWorkMinutesFromPunchIn(minutes);
+}
+
 export function formatHM(totalMinutes: number): string {
   const sign = totalMinutes < 0 ? "-" : "";
   const abs = Math.abs(Math.round(totalMinutes));

@@ -32,7 +32,7 @@
 //     There is no COFF state in DayCategory by design; this report is the
 //     whole representation of the concept.
 import { categorizeMonth, type DayCategory } from "./payroll";
-import { EXPECTED_WORK_MINUTES } from "./work-hours";
+import { expectedWorkMinutesForPunchIn } from "./work-hours";
 import { istDayOfWeek } from "./ist-date";
 // 2026-10-19 — "koi bhi entry ho ... uska time and date aani chahiye": the
 // per-attendance report rows also carry WHEN the row was entered (attendance.
@@ -234,7 +234,9 @@ export function buildRangeReport({
         const att = attByDate.get(d.date);
         if (att?.work_hours != null && (d.category === "Present" || d.category === "Late" || d.category === "Half Day")) {
           workHours += att.work_hours;
-          const extra = Math.round(att.work_hours * 60 - EXPECTED_WORK_MINUTES);
+          // 2026-12-05 — measured against the target starting at that day's
+          // own punch in, same as the employee's card.
+          const extra = Math.round(att.work_hours * 60 - expectedWorkMinutesForPunchIn(att.punch_in));
           if (extra > 0) otMinutes += extra;
         }
       }
@@ -303,7 +305,7 @@ export function buildRangeReport({
         if (!worked || att?.work_hours == null) continue;
         workedDays++;
         totalHours += att.work_hours;
-        const delta = Math.round(att.work_hours * 60 - EXPECTED_WORK_MINUTES);
+        const delta = Math.round(att.work_hours * 60 - expectedWorkMinutesForPunchIn(att.punch_in));
         if (delta > 0) otMinutes += delta;
         else if (delta < -15) shortDays++;
       }
@@ -495,7 +497,9 @@ export function buildRangeReport({
           rows.push({ date: fmtDate(d.date), employee: emp.name, company: emp.company_name, punch_out: istTimeLabel(att.punch_out), minutes_early: OFFICE_END_MIN - mins });
         }
       } else if (reportKey === "overtime" && att?.work_hours != null) {
-        const extraMinutes = Math.round(att.work_hours * 60 - EXPECTED_WORK_MINUTES);
+        // 2026-12-05 — overtime is measured against the target starting at
+        // that day's own punch in, same as the employee's card.
+        const extraMinutes = Math.round(att.work_hours * 60 - expectedWorkMinutesForPunchIn(att.punch_in));
         if (extraMinutes > 15) {
           rows.push({
             date: fmtDate(d.date),
