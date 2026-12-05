@@ -1133,8 +1133,8 @@ export default async function AttendanceAdminPage({
         description={
           <>
             Pick an employee and a date range (default: last 7 days) to see submitted reports and time worked vs.
-            expected — {formatHM(EXPECTED_WORK_MINUTES)}/day from an on-time start, otherwise from that day's own punch in (a
-            9:40 AM punch in expects 8h 05m) — based on {OFFICE_START_LABEL}–{OFFICE_END_LABEL} minus a
+            expected — {formatHM(EXPECTED_WORK_MINUTES)}/day from an on-time start, otherwise from that day&apos;s own
+            punch in (a 9:40 AM punch in expects 8h 05m) — based on {OFFICE_START_LABEL}–{OFFICE_END_LABEL} minus a
             30-min lunch and 15-min tea break.
             <br /><br />
             <b>Three time metrics are shown separately:</b>
