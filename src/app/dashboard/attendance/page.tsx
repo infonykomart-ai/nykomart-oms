@@ -5,10 +5,10 @@ import { todayIST, addDaysToDateStr, daysInMonth, datesInMonth } from "@/lib/att
 import { categorizeMonth, summarizeCategories, type DayCategory } from "@/lib/attendance/payroll";
 import { carryOverPendingDailyLogs } from "@/lib/attendance/carry-over";
 import { materializeWorkPlanTemplatesForToday } from "@/lib/attendance/work-plan-templates";
-import { formatDuration } from "@/lib/attendance/timer";
+import { formatDuration, formatISTTime } from "@/lib/attendance/timer";
 import { attendanceDayBounds, reconcileDay, reconcileWorkedDays } from "@/lib/attendance/work-session";
 import { shortReportText } from "@/lib/reports/short-text";
-import { EXPECTED_WORK_MINUTES, ANOMALY_THRESHOLD_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
+import { EXPECTED_WORK_MINUTES, ANOMALY_THRESHOLD_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, expectedWorkMinutesFromPunchIn, istMinutesOfDay, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
 import {
   attendanceScore,
   leaveScore,
@@ -359,7 +359,14 @@ export default async function AttendancePage({
   // 8h 25m report used to read "2h 28m short" only because the tab saw
   // 5h 47m; the two metrics stay separate and are never added.
   const todaysGradedMinutes = todaysTaskTimeMinutes > 0 ? todaysTaskTimeMinutes : todaysConsumedMinutes;
-  const todaysWorkHours = compareToExpected(todaysGradedMinutes);
+  // 2026-12-05 — the expected target starts at the employee's own punch in
+  // (not always 9:30 AM), so a late arrival is graded only on the window they
+  // were actually present for.
+  const todaysPunchInMinutes = todayRow?.punch_in ? istMinutesOfDay(todayRow.punch_in) : null;
+  const todaysExpectedMinutes =
+    todaysPunchInMinutes == null ? EXPECTED_WORK_MINUTES : expectedWorkMinutesFromPunchIn(todaysPunchInMinutes);
+  const todaysExpectedStartLabel = todaysPunchInMinutes == null ? OFFICE_START_LABEL : formatISTTime(todayRow?.punch_in ?? null);
+  const todaysWorkHours = compareToExpected(todaysGradedMinutes, todaysExpectedMinutes);
 
   // 2026-09-01 — "Today's Work -> Carry Forward": Incomplete Work is
   // exactly the subset of today's (never-submitted, since Submit requires
@@ -762,7 +769,7 @@ export default async function AttendancePage({
         </span>
         <div className="mt-1 flex w-full flex-wrap items-center gap-x-6 gap-y-1 border-t border-slate-100 pt-3 text-xs text-slate-600">
           <span>
-            Expected working time: <strong>{formatHM(EXPECTED_WORK_MINUTES)}</strong> ({OFFICE_START_LABEL}–{OFFICE_END_LABEL}, minus lunch &amp; tea)
+            Expected working time: <strong>{formatHM(todaysExpectedMinutes)}</strong> (from {todaysExpectedStartLabel} punch in to {OFFICE_END_LABEL}, minus lunch &amp; tea)
           </span>
           <span>
             {todaysWorkHours.deltaMinutes >= 0 ? "Overtime" : "Shortfall"}:{" "}

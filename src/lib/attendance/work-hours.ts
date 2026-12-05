@@ -17,6 +17,28 @@ const OFFICE_SPAN_MINUTES = 9 * 60; // 9:30am -> 6:30pm
 /** Expected productive work minutes per day, after subtracting breaks. */
 export const EXPECTED_WORK_MINUTES = OFFICE_SPAN_MINUTES - LUNCH_MINUTES - TEA_BREAK_MINUTES; // 495 = 8h 15m
 
+const OFFICE_START_MINUTES = 9 * 60 + 30; // 570
+const OFFICE_END_MINUTES = 18 * 60 + 30; // 1110
+
+/** Minutes-of-day (IST) for a stored timestamp, or null when it can't be parsed. */
+export function istMinutesOfDay(iso: string): number | null {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return null;
+  const shifted = new Date(ms + 5.5 * 60 * 60 * 1000);
+  return shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
+}
+
+// 2026-12-05 — "time employee ke punch time se start hoyega": the day's
+// expected target begins at the employee's own PUNCH IN, not always at the
+// 9:30 AM shift start. A 9:40 punch-in expects 8h 05m (9:40 → 6:30 minus
+// lunch & tea), so a late arrival is never graded against hours that had
+// already passed before they arrived. Punching in on time (or early) keeps the
+// full 8h 15m; punching in after 6:30 leaves nothing expected.
+export function expectedWorkMinutesFromPunchIn(punchInMinutes: number): number {
+  const start = Math.max(OFFICE_START_MINUTES, Math.min(punchInMinutes, OFFICE_END_MINUTES));
+  return Math.max(0, OFFICE_END_MINUTES - start - LUNCH_MINUTES - TEA_BREAK_MINUTES);
+}
+
 export function formatHM(totalMinutes: number): string {
   const sign = totalMinutes < 0 ? "-" : "";
   const abs = Math.abs(Math.round(totalMinutes));
@@ -46,8 +68,11 @@ export type WorkHoursVerdict = "ahead" | "on-track" | "short" | "anomaly";
 export const ANOMALY_THRESHOLD_MINUTES = 9 * 60; // 540 = 9h
 
 /** Compares consumed minutes against the expected daily target. */
-export function compareToExpected(consumedMinutes: number): { deltaMinutes: number; verdict: WorkHoursVerdict } {
-  const deltaMinutes = consumedMinutes - EXPECTED_WORK_MINUTES;
+export function compareToExpected(
+  consumedMinutes: number,
+  expectedMinutes: number = EXPECTED_WORK_MINUTES
+): { deltaMinutes: number; verdict: WorkHoursVerdict } {
+  const deltaMinutes = consumedMinutes - expectedMinutes;
   const verdict: WorkHoursVerdict =
     consumedMinutes > ANOMALY_THRESHOLD_MINUTES ? "anomaly" : deltaMinutes >= 0 ? "ahead" : deltaMinutes >= -30 ? "on-track" : "short";
   return { deltaMinutes, verdict };
