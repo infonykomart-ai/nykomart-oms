@@ -117,6 +117,31 @@ export function intersectSpans(spans: Span[], windows: Span[]): Span[] {
   return mergeSpans(overlap);
 }
 
+/**
+ * The employee's own declared boundary: work only exists between the punch in
+ * and the punch out. A session left open overnight (or one that outlives the
+ * punch out) must not be credited before the punch in or after the punch out —
+ * that is what made "Today" read 11h 35m for a tab open since yesterday, and
+ * it is clipped here rather than trusted from the stored span.
+ */
+export function attendanceDayBounds(input: {
+  dayStartMs: number;
+  dayEndMs: number;
+  punchIn?: string | null;
+  punchOut?: string | null;
+}): { from: number; to: number } {
+  const { dayStartMs, dayEndMs } = input;
+  const from = Math.min(
+    Math.max(time(input.punchIn ?? null) ?? dayStartMs, dayStartMs),
+    dayEndMs
+  );
+  const to = Math.max(
+    Math.min(time(input.punchOut ?? null) ?? dayEndMs, dayEndMs),
+    from
+  );
+  return { from, to };
+}
+
 /** Keep only the part of each span inside the window (an IST day). */
 export function clipToWindow(spans: Span[], fromMs: number, toMs: number): Span[] {
   if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return [];
@@ -260,13 +285,15 @@ function workedDaysFor(
   sessions: WorkSession[],
   breaks: AttendanceBreak[],
   dates: string[],
-  nowMs: number
+  nowMs: number,
+  dayBoundsByDate?: Map<string, { from: number; to: number }>
 ): Map<string, DayWorked> {
   const days = new Map<string, DayWorked>();
   for (const date of dates) {
-    const from = istDayStartMs(date);
+    const declared = dayBoundsByDate?.get(date) ?? null;
+    const from = declared?.from ?? istDayStartMs(date);
     if (!Number.isFinite(from)) continue;
-    const to = from + DAY_MS;
+    const to = declared?.to ?? from + DAY_MS;
     const daySessions = sessions.filter((session) => {
       const start = sessionStartMs(session);
       return start !== null && start < to && sessionEndMs(session) > from;
@@ -300,8 +327,19 @@ export function reconcileWorkedDays(input: {
   nowMs: number;
   /** Inclusive IST dates ("YYYY-MM-DD") to produce figures for. */
   dates: string[];
+  /**
+   * Optional per-date attendance bounds (see attendanceDayBounds): a session
+   * before that day's punch in or after its punch out is not that day's work.
+   */
+  dayBoundsByDate?: Map<string, { from: number; to: number }>;
 }): Map<string, DayWorked> {
-  return workedDaysFor(input.sessions ?? [], input.breaks ?? [], input.dates ?? [], input.nowMs);
+  return workedDaysFor(
+    input.sessions ?? [],
+    input.breaks ?? [],
+    input.dates ?? [],
+    input.nowMs,
+    input.dayBoundsByDate
+  );
 }
 
 export type EmployeeWorkSession = WorkSession & { employeeId: string };
