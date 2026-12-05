@@ -199,6 +199,8 @@ export const MIGRATION_FILES: MigrationManifestEntry[] = [
   { file: "db/2026-12-04a-work-sessions-and-attendance-breaks.sql", sha256: "02a8d396b7465c1201493ccd59cdd036d9248adbbedbaff96335345919f439f4", seq: 188 },
   { file: "db/2026-12-04c-task-edit-window-and-history.sql", sha256: "c5152c354f051e5632061bd06df2abd4c2ebc7ca2f2335ba4778fa3ebb6d5205", seq: 189 },
   { file: "db/2026-12-04d-daily-log-edit-window.sql", sha256: "a2e077bad7647f08aa892adde5e98bda916812bc7e1b9452be943206ac4e5597", seq: 190 },
+  { file: "db/2026-12-05e-employee-work-report-rpc.sql", sha256: "f78c018f5ea1f189c42c565771a7d1226aed1e517511217e963d4876795b072a", seq: 191 },
+  { file: "db/2026-12-05e-employee-work-report.sql", sha256: "e83d7dccba9682404b6f7dba34b5f17c517677be4fcec349704a0ceeccb71305", seq: 192 },
 ];
 
 /** Lookup for the ledger comparison; null when the file is not in the manifest. */

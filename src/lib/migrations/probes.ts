@@ -1596,6 +1596,21 @@ export async function probeMigrations(
         { name: "attendance_breaks.started_at", promise: hasColumn(client, "attendance_breaks", "started_at") },
         { name: "attendance_breaks.seconds", promise: hasColumn(client, "attendance_breaks", "seconds") },
       ]),
+    // 2026-12-05e — centralized Employee Work Report table. Until this file
+    // is run the table is missing, so every work-report write is refused.
+    probe("db/2026-12-05e-employee-work-report.sql", "Employee Work Reports — centralized activity log",
+      "Nothing can log employee or system activity: every work-report write is refused because employee_work_reports does not exist.",
+      [
+        { name: "employee_work_reports.report_type", promise: hasColumn(client, "employee_work_reports", "report_type") },
+        { name: "employee_work_reports.system_id", promise: hasColumn(client, "employee_work_reports", "system_id") },
+      ]),
+    // 2026-12-05e — the log_* RPC functions. A function is not visible
+    // through PostgREST, so there is no honest automated probe (manualProbe).
+    probe("db/2026-12-05e-employee-work-report-rpc.sql", "Employee Work Report RPC functions (all OMS modules)",
+      "The work-report table exists, but every module still logs nothing: the log_employee_activity / log_order_* RPCs are missing, and each call is refused.",
+      [
+        { name: "log_* RPCs (functions, not API-visible)", promise: manualProbe() },
+      ]),
   ]);
 }
 
