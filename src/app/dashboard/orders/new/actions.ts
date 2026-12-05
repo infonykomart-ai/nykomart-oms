@@ -123,7 +123,9 @@ function parseItems(formData: FormData): { items: ParsedItem[] | null; error: st
     const skuLabel = String(raw.skuLabel ?? "").trim();
     const sizeLabel = String(raw.sizeLabel ?? "").trim();
     const colour = String(raw.colour ?? "").trim();
-    const photoType = String(raw.photoType ?? "").trim();
+    const photoTypeRaw = String(raw.photoType ?? "").trim();
+    const photoType: "Dispatch" | "Website" | null =
+      photoTypeRaw === "Dispatch" || photoTypeRaw === "Website" ? photoTypeRaw : null;
     const photoUrl = String(raw.photoUrl ?? "").trim();
     // 2026-09-18 — extra photo links from order-form.tsx's ItemBlock; the
     // FIRST photo comes in as photoUrl (same single field as before), the
@@ -170,11 +172,12 @@ function parseItems(formData: FormData): { items: ParsedItem[] | null; error: st
       dimensionWidth,
       dimensionUnit,
       colour: colour || null,
-      photoType: photoType === "Dispatch" || photoType === "Website" ? photoType : null,
+      photoType,
       photoUrl: photoUrl || null,
       photoUrls: [photoUrl, ...extraPhotoUrls].filter(Boolean).filter((u, i, a) => a.indexOf(u) === i),
       tasselFringes: raw.tasselFringes === true,
       orderCurrency: orderCurrency || "USD",
+      orderValueOriginal,
     });
   }
   return { items, error: null };
@@ -339,6 +342,7 @@ export async function createOrderCore(
       return {
         error: `"${baseRefNo}" is already in use — enter a different number, or leave it blank (it will auto-match if this buyer already has an order today).`,
         refNo: null,
+        orderId: null,
       };
     }
   }
@@ -751,7 +755,8 @@ export async function createOrder(_prev: OrderFormState, formData: FormData): Pr
     return { error: result.error, success: null };
   }
 
-    // 2026-12-04e — after creating the order, auto-create a Daily Work Report draft  try {
+    // 2026-12-04e — after creating the order, auto-create a Daily Work Report draft
+  try {
     await autoCreateDailyWorkLogForOrder(supabase, employee.id, result.refNo!, orderDate);
   } catch (e) {
     // Never block the order creation; log and continue
@@ -882,4 +887,378 @@ export async function autoCreateDailyWorkLog(
   });
 
   if (error) throw error;
+}
+
+/**
+ * WhatsApp — item 5. No Business API is used; the order-entry employee
+ * shares the order (photo + details) via their OWN WhatsApp using the
+ * browser's Web Share API / a wa.me link (see order-whatsapp-button.tsx), or
+ * the Whapi/Telegram auto-send routes. This action records that the share was
+ * triggered so the "Aaj ki recent entries" list can show a status and the
+ * button turn green once sent.
+ *
+ * 2026-11-27 (audit 3.10) — this used to write the legacy
+ * `orders.whatsapp_sent_at` column, while automatic sends were written to
+ * `order_whatsapp_messages`. Two sources of truth meant the same order could
+ * show "sent" in one place and "not sent" in another. The send log is now the
+ * only writer AND the only source the badges read: this action inserts one
+ * `order_update` row (delivery_status 'sent') and leaves the legacy column
+ * alone (read-only history).
+ */
+export async function markOrderWhatsAppSent(orderId: string): Promise<{ error: string | null }> {
+  const employee = await requireCapability("order_entry");
+  const supabase = createServiceRoleClient();
+
+  // Company-scoped like every other order write: a server action can be called
+  // directly, so an id from another company must not be writable here.
+  const { data: order } = await supabase
+    .from("orders")
+    .select("id, ref_no, company_id")
+    .eq("id", orderId)
+    .single();
+  if (!order || !employee.companyIds.includes(order.company_id)) {
+    return { error: "Order not found or you don't have access to this company." };
+  }
+
+  const payload: Database["public"]["Tables"]["order_whatsapp_messages"]["Insert"] = {
+    company_id: order.company_id,
+    order_id: order.id,
+    order_reference: order.ref_no,
+    // Reserved in the table's own comment for exactly this: the manual
+    // order-details share (it is not a reference-photo or status message).
+    message_type: "order_update",
+    // Every manual share is its own event — a resend must be logged again, so
+    // the unique (order_id, message_type, event_id) guard is never hit.
+    event_id: `manual-${crypto.randomUUID()}`,
+    delivery_status: "sent",
+    sent_at: new Date().toISOString(),
+    // `provider` arrived with db/2026-11-25-whatsapp-order-status.sql; while
+    // that file is pending the insert retries without it, exactly like every
+    // other optional column in this codebase.
+    provider: "manual",
+    created_by_employee_id: employee.id,
+  };
+  const { error } = await tolerateMissingColumns(payload, ["provider"], (p) =>
+    supabase.from("order_whatsapp_messages").insert(p)
+  );
+
+  if (error) return { error: error.message };
+  revalidatePath("/dashboard/orders/new");
+  revalidatePath("/dashboard/orders");
+  return { error: null };
+}
+
+// ---------------------------------------------------------------------------
+// Bulk Order Entry via CSV/Excel (2026-08-08, pending item 7 — "CSV se ek
+// sath bahut sare orders enter kar sake"). Reuses createOrderCore() above
+// row-by-row: each spreadsheet row is treated exactly like one manual "New
+// Order" submission for a single item, so PO/RF/RG reservation, duplicate-
+// dispatched reuse, and buyer-batch suffixing all behave identically to
+// entering the same rows one at a time by hand. See bulk-upload/columns.ts
+// for the exact column set (also drives the downloadable template).
+// ---------------------------------------------------------------------------
+
+export type BulkOrderRowResult = {
+  row: number;
+  refNo: string | null;
+  error: string | null;
+};
+
+export type BulkOrderState = {
+  error: string | null;
+  results: BulkOrderRowResult[] | null;
+};
+
+const ADDRESS_TYPES = new Set(["Residential", "Commercial"]);
+const PHOTO_TYPES = new Set(["Dispatch", "Website"]);
+const MAX_BULK_ROWS = 200;
+
+// 2026-08-08: short-code aliases seen in the real historical "NYKO ALL
+// ORDER SHEET" export (Item Category column used old short codes like
+// "JUTE"/"TUFTED"/"COTTON" instead of the current item_categories.name
+// values) — tried as a fallback ONLY when the typed value doesn't match a
+// real category name exactly. "JUTE" is genuinely ambiguous (both HAND
+// BRAIDED JUTE RUG and HAND WOVEN JUTE RUG exist, and SKU prefixes don't
+// reliably disambiguate which — checked against the real data) — user's
+// 2026-08-08 decision: map it to HAND BRAIDED JUTE RUG, correct any
+// individual rows that were actually woven by hand afterward.
+const CATEGORY_ALIASES: Record<string, string> = {
+  cotton: "handmade 100% cotton rug",
+  jute: "hand braided jute rug",
+  tufted: "hand tufted wool rug",
+};
+
+function normalizeHeader(h: string): string {
+  return h.replace(/\*/g, "").trim().toLowerCase();
+}
+
+function cellStr(row: Record<string, unknown>, byHeader: Map<string, string>, label: string): string {
+  const key = byHeader.get(normalizeHeader(label));
+  if (!key) return "";
+  const v = row[key];
+  return v === null || v === undefined ? "" : String(v).trim();
+}
+
+export async function bulkCreateOrders(_prev: BulkOrderState, formData: FormData): Promise<BulkOrderState> {
+  const employee = await requireCapability("order_entry");
+  const supabase = createServiceRoleClient();
+
+  const file = formData.get("file");
+  if (!(file instanceof File) || file.size === 0) {
+    return { error: "Choose a CSV or Excel file first.", results: null };
+  }
+
+  let rows: Record<string, unknown>[];
+  let headerKeys: string[];
+  try {
+    const XLSX = await import("xlsx");
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: "array" });
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    rows = XLSX.utils.sheet_to_json(sheet, { defval: "", raw: false }) as Record<string, unknown>[];
+    const headerRow = (XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false }) as string[][])[0];
+    headerKeys = headerRow ?? (rows.length ? Object.keys(rows[0]) : []);
+  } catch {
+    return {
+      error: "Could not read that file — make sure it's the CSV/Excel template, unmodified in structure.",
+      results: null,
+    };
+  }
+
+  if (!rows.length) {
+    return { error: "No data rows found in the file.", results: null };
+  }
+  if (rows.length > MAX_BULK_ROWS) {
+    return { error: `${rows.length} rows — please upload ${MAX_BULK_ROWS} or fewer at a time.`, results: null };
+  }
+
+  const byHeader = new Map<string, string>();
+  for (const k of headerKeys) byHeader.set(normalizeHeader(k), k);
+
+  // 2026-08-08: stores fetched across EVERY company the employee has
+  // access to (not just the currently-selected one) — a single upload can
+  // legitimately mix rows from all 3 companies (e.g. a combined historical
+  // order-sheet export with "Amazon Rugara", "Etsy Casa Arra", "Amazon
+  // Arts of Jaipur" rows all in one file). Each row's company is
+  // auto-detected from its Store name below; createOrderCore is called
+  // with THAT row's company, not employee.currentCompanyId.
+  const [{ data: stores }, { data: itemCategories }] = await Promise.all([
+    supabase.from("stores").select("id, name, company_id").in("company_id", employee.companyIds),
+    supabase.from("item_categories").select("id, name"),
+  ]);
+  const storeByName = new Map((stores ?? []).map((s) => [s.name.trim().toLowerCase(), { id: s.id, companyId: s.company_id }]));
+  const categoryIdByName = new Map((itemCategories ?? []).map((c) => [c.name.trim().toLowerCase(), c.id]));
+
+  const results: BulkOrderRowResult[] = [];
+
+  // Sequential, NOT Promise.all/parallel — createOrderCore reads and writes
+  // the buyer-batch ref_no state (siblings today for this base ref_no) as
+  // it goes, per its own comments above, so rows for the same buyer/date
+  // must be processed one at a time, in submitted order, for the
+  // "-1/2, -2/2" suffixing (and duplicate-dispatched reuse) to come out
+  // right — exactly as if someone had typed them into the form one by one.
+  for (let i = 0; i < rows.length; i++) {
+    const raw = rows[i];
+    const rowNum = i + 2; // header is row 1 in the file
+
+    const storeName = cellStr(raw, byHeader, "Store");
+    const orderDate = cellStr(raw, byHeader, "Order Date");
+    const itemCategoryName = cellStr(raw, byHeader, "Item Category");
+    const qtyStr = cellStr(raw, byHeader, "Qty");
+    const valueStr = cellStr(raw, byHeader, "Order Value");
+    const currency = cellStr(raw, byHeader, "Currency");
+
+    const store = storeByName.get(storeName.toLowerCase());
+    if (!storeName || !store) {
+      results.push({ row: rowNum, refNo: null, error: `Store "${storeName || "(blank)"}" not found in any of your companies.` });
+      continue;
+    }
+    const storeId = store.id;
+    if (!orderDate) {
+      results.push({ row: rowNum, refNo: null, error: "Order Date is required (YYYY-MM-DD)." });
+      continue;
+    }
+    const itemCategoryId =
+      categoryIdByName.get(itemCategoryName.toLowerCase()) ??
+      categoryIdByName.get(CATEGORY_ALIASES[itemCategoryName.toLowerCase()] ?? "");
+    if (!itemCategoryName || !itemCategoryId) {
+      results.push({ row: rowNum, refNo: null, error: `Item Category "${itemCategoryName || "(blank)"}" not found.` });
+      continue;
+    }
+    const qty = Number(qtyStr);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      results.push({ row: rowNum, refNo: null, error: "Qty must be a number greater than 0." });
+      continue;
+    }
+    const orderValueOriginal = Number(valueStr);
+    if (!Number.isFinite(orderValueOriginal) || orderValueOriginal < 0) {
+      results.push({ row: rowNum, refNo: null, error: "Order Value must be a valid number." });
+      continue;
+    }
+    if (!currency) {
+      results.push({ row: rowNum, refNo: null, error: "Currency is required (e.g. USD, INR)." });
+      continue;
+    }
+
+    const photoTypeRaw = cellStr(raw, byHeader, "Photo Type");
+    const addressTypeRaw = cellStr(raw, byHeader, "Address Type");
+    const tasselRaw = cellStr(raw, byHeader, "Tassel/Fringes").toLowerCase();
+
+    const item: ParsedItem = {
+      itemCategoryId,
+      skuLabel: cellStr(raw, byHeader, "SKU") || null,
+      sizeLabel: cellStr(raw, byHeader, "Size"),
+      qty,
+      colour: cellStr(raw, byHeader, "Colour") || null,
+      photoType: PHOTO_TYPES.has(photoTypeRaw) ? (photoTypeRaw as "Dispatch" | "Website") : null,
+      photoUrl: cellStr(raw, byHeader, "Photo URL") || null,
+      // CSV path has one Photo URL column — the list is just that one photo
+      // wrapped; extra photos can be added on the order's Edit form later.
+      photoUrls: [],
+      tasselFringes: tasselRaw === "yes" || tasselRaw === "y" || tasselRaw === "true",
+      orderCurrency: currency,
+      orderValueOriginal,
+      // 2026-11-02 — the CSV template has one Quantity column and no set
+      // columns, so a bulk row is always a plain piece count (a Stair Rug
+      // entered this way behaves exactly like today's orders: qty = pieces).
+      setsCount: null,
+      piecesPerSet: null,
+      dimensionLength: null,
+      dimensionWidth: null,
+      dimensionUnit: null,
+    };
+
+    const result = await createOrderCore(employee, supabase, store.companyId, {
+      storeId,
+      orderDate,
+      marketplaceOrderNo: cellStr(raw, byHeader, "Marketplace Order No") || null,
+      buyerNameAddress: cellStr(raw, byHeader, "Buyer Name & Address") || null,
+      contactNo: cellStr(raw, byHeader, "Contact No") || null,
+      manualRefNo: cellStr(raw, byHeader, "Manual Ref No") || null,
+      poDate: cellStr(raw, byHeader, "PO Date") || null,
+      deliveryDate: cellStr(raw, byHeader, "Delivery Date") || null,
+      estimatedDispatchDate: cellStr(raw, byHeader, "Estimated Dispatch Date") || null,
+      emailId: cellStr(raw, byHeader, "Email") || null,
+      taxId: cellStr(raw, byHeader, "Tax ID") || null,
+      addressType: ADDRESS_TYPES.has(addressTypeRaw) ? (addressTypeRaw as "Residential" | "Commercial") : "Residential",
+      remark: cellStr(raw, byHeader, "Remark") || null,
+      vatNumber: cellStr(raw, byHeader, "VAT Number") || null,
+      eoriNumber: cellStr(raw, byHeader, "EORI Number") || null,
+      iossNumber: cellStr(raw, byHeader, "IOSS Number") || null,
+      destinationCountry: cellStr(raw, byHeader, "Destination Country") || null,
+      // 2026-09-08 additions — not CSV columns; structured address is filled
+      // in later via the Orders hub's inline edit (order-edit-form.tsx) if
+      // needed, same treatment as vendorPartyId below.
+      buyerAddress1: null,
+      buyerAddress2: null,
+      buyerAddress3: null,
+      buyerCity: null,
+      buyerState: null,
+      buyerPostalCode: null,
+      buyerAddressRaw: null,
+      vendorPartyId: null, // not a CSV column — vendor is set/edited later via the Orders hub, see Gap 2 note above.
+      items: [item],
+      photoUrls: item.photoUrls, // 2026-09-18 — per-item photo list from the CSV row (currently just the single Photo URL cell, wrapped).
+    });
+
+    results.push({ row: rowNum, refNo: result.refNo, error: result.error });
+  }
+
+  revalidatePath("/dashboard/orders");
+  revalidatePath("/dashboard/orders/new");
+
+  return { error: null, results };
+}
+
+// ============================================================================
+// Inventory / Stock — pending item 4 (2026-08-08). Scope confirmed with the
+// user: auto-restock (see saveOrderRefund in ../actions.ts, which writes to
+// finished_stock when a refunded order already had a Purchase entry) PLUS
+// this informational stock-check popup at order entry — no manual Stock
+// In/Out for finished goods, that's out of scope for now. See
+// db/2026-08-08-inventory-finished-stock.sql for the finished_stock table
+// (a separate code space from the existing raw-material stock_items/
+// stock_in/stock_out module, per that module's own schema comment).
+// ============================================================================
+
+export type StockCheckResult = {
+  // Legacy finished_stock figure (the old informational popup), kept so an
+  // order whose SKU inventory does not track still shows what it used to.
+  qty: number;
+  // Phase 4 — true when the typed SKU matches an inventory variant. Only then
+  // do the availability numbers below mean anything.
+  inventoryTracked: boolean;
+  readyPcs: number;
+  reservedPcs: number;
+  availablePcs: number;
+  requestedPcs: number;
+  shortfallPcs: number;
+};
+
+const EMPTY_STOCK_CHECK: StockCheckResult = {
+  qty: 0,
+  inventoryTracked: false,
+  readyPcs: 0,
+  reservedPcs: 0,
+  availablePcs: 0,
+  requestedPcs: 0,
+  shortfallPcs: 0,
+};
+
+/**
+ * Informational only — "agar stock me hai to popup dikhe, blocker nahi".
+ *
+ * Phase 4 (2026-11-16): the badge now reads the Inventory module first — READY
+ * on hand minus live reservations for the typed SKU — and compares it with the
+ * quantity the employee is entering, so a shortage is visible before the order
+ * is saved. If no inventory variant matches, it falls back to the legacy
+ * finished_stock figure exactly as before.
+ */
+export async function checkFinishedStockAction(
+  itemCategoryId: string,
+  skuLabel: string,
+  sizeLabel: string,
+  requestedPcs = 0
+): Promise<StockCheckResult> {
+  const employee = await requireCapability("order_entry");
+  if (!itemCategoryId) return EMPTY_STOCK_CHECK;
+  const supabase = createServiceRoleClient();
+
+  const requested = Number.isFinite(requestedPcs) && requestedPcs > 0 ? requestedPcs : 0;
+  const inventory = await orderSkuAvailability(
+    createServiceRoleClientUnchecked(),
+    employee.currentCompanyId,
+    itemCategoryId,
+    skuLabel,
+    sizeLabel
+  );
+
+  const { data } = await supabase
+    .from("finished_stock")
+    .select("qty")
+    .eq("item_category_id", itemCategoryId)
+    .ilike("sku_label", skuLabel.trim())
+    .ilike("size_label", sizeLabel.trim())
+    .maybeSingle();
+  const legacyQty = data ? Number(data.qty) : 0;
+
+  if (!inventory.tracked) return { ...EMPTY_STOCK_CHECK, qty: legacyQty, requestedPcs: requested };
+
+  const summary = summarizeAvailability({
+    readyPcs: inventory.readyPcs,
+    readySqft: inventory.readySqft,
+    reservedPcs: inventory.reservedPcs,
+    reservedSqft: inventory.reservedSqft,
+    requestedPcs: requested,
+  });
+
+  return {
+    qty: legacyQty,
+    inventoryTracked: true,
+    readyPcs: summary.readyPcs,
+    reservedPcs: summary.reservedPcs,
+    availablePcs: summary.availablePcs,
+    requestedPcs: summary.requestedPcs,
+    shortfallPcs: summary.shortfallPcs,
+  };
 }

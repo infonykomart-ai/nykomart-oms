@@ -7,7 +7,8 @@ import { categorizeMonth, summarizeCategories } from "@/lib/attendance/payroll";
 import { formatDuration, liveElapsedSeconds, liveElapsedSecondsForToday } from "@/lib/attendance/timer";
 import { shortReportText } from "@/lib/reports/short-text";
 import { EXPECTED_WORK_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
-import { reconcileWorkedDays, reconcileWorkedDaysByEmployee } from "@/lib/attendance/work-session";
+import { reconcileDay, reconcileWorkedDays, reconcileWorkedDaysByEmployee } from "@/lib/attendance/work-session";
+import { dailyWorkLogsTotalTime } from "@/lib/attendance/daily-work-time";
 import {
   attendanceScore,
   leaveScore,
@@ -17,9 +18,11 @@ import {
   growthPct,
   topReasonFor,
   taskCompletionSummary,
-} from "@/lib/performance/score";import { normalizeActivityQuery, sameActivityQuery, exportQueryString } from "@/lib/activity/scope";
+} from "@/lib/performance/score";
+import { normalizeActivityQuery, sameActivityQuery, exportQueryString } from "@/lib/activity/scope";
 import { AttendanceAdminNav } from "./admin-nav";
 import { WeeklyOffForm } from "./weekly-off-form";
+import { HolidayForm } from "./holiday-form";
 import { ManualAttendanceForm } from "./manual-attendance-form";
 import { RemoveHolidayButton } from "./remove-holiday-button";
 import { PendingWorkPanel, type PendingWorkGroup } from "./pending-work-panel";
@@ -69,7 +72,8 @@ export default async function AttendanceAdminPage({
   const { data: companies } = await supabase.from("companies").select("id, name, weekly_off_days").in("id", employee.companyIds);
   const selectedCompanyId = (typeof sp.company === "string" && employee.companyIds.includes(sp.company)) ? sp.company : employee.currentCompanyId;
   const selectedCompany = (companies ?? []).find((c) => c.id === selectedCompanyId) ?? companies?.[0];
-  const today = todayIST();
+
+  const today = todayIST();
   const monthParam = typeof sp.month === "string" && /^\d{4}-\d{2}$/.test(sp.month) ? sp.month : today.slice(0, 7);
   const [year, month] = monthParam.split("-").map(Number);
   const monthStart = `${monthParam}-01`;
@@ -79,9 +83,41 @@ export default async function AttendanceAdminPage({
   // the team summary/daily-log queries look empty for those months. Same
   // bug found and fixed this round in salary/actions.ts + salary/page.tsx.
   const monthEnd = `${monthParam}-${String(daysInMonth(year, month)).padStart(2, "0")}`;
-  // 2026-12-04d — department filter, scoped to the selected company
-  const { data: departments } = await supabase    .from("departments")    .select("id, name")    .ilike("company_id", `${selectedCompanyId}`)    .order("name");  const selectedDepartmentId = typeof sp.department === "string" && sp.department ? sp.department : "";  const departmentFilter = selectedDepartmentId    ? { departmentId: sp.department }    : {};
-  const [{ data: teamEmployees }, { data: attendanceRows }, { data: holidays }, { data: dailyLogs }, { data: pendingWorkRows }, { data: completionRows }, { data: roles }, { data: roleTemplates }] = await Promise.all([
+  // 2026-12-04d — department filter: every department of the selected
+  // company, for the filter dropdown.
+  const { data: departments } = await supabase
+    .from("departments")
+    .select("id, name")
+    .eq("company_id", selectedCompanyId)
+    .order("name");
+
+  const selectedDepartmentId =
+    typeof sp.department === "string" && sp.department ? sp.department : "";
+
+  // 2026-12-04d — the employees in the selected department, resolved ONCE
+  // here so every list below narrows the same way (the query callbacks
+  // below cannot await anything themselves). null means "no filter"; a
+  // department with no employees must match nothing rather than silently
+  // showing everyone.
+  const departmentEmployeeIds = selectedDepartmentId
+    ? (
+        (
+          await supabase
+            .from("employees")
+            .select("id")
+            .eq("company_id", selectedCompanyId)
+            .eq("department_id", selectedDepartmentId)
+        ).data ?? []
+      ).map((e) => e.id)
+    : null;
+  const departmentFilterIds =
+    departmentEmployeeIds === null
+      ? null
+      : departmentEmployeeIds.length
+        ? departmentEmployeeIds
+        : ["00000000-0000-0000-0000-000000000000"];
+
+  const [{ data: teamEmployees }, { data: attendanceRows }, { data: holidays }, { data: dailyLogs }, { data: pendingWorkRows }, { data: completionRows }, { data: roles }, { data: roleTemplates }] = await Promise.all([
     supabase.from("employees").select("id, name, date_of_joining, role_id").eq("company_id", selectedCompanyId).eq("active", true).order("name"),
     supabase.from("attendance").select("employee_id, attendance_date, status").eq("company_id", selectedCompanyId).gte("attendance_date", monthStart).lte("attendance_date", monthEnd),
     supabase.from("holidays").select("id, holiday_date, name, company_id").or(`company_id.eq.${selectedCompanyId},company_id.is.null`).gte("holiday_date", monthStart).lte("holiday_date", monthEnd).order("holiday_date"),
@@ -91,8 +127,8 @@ export default async function AttendanceAdminPage({
     // 2026-12-04d — a deleted report disappears from the team log and from
     // every figure below; the column is optional (db/2026-12-04d), so the read
     // retries without the filter until that file is run.
-        tolerateMissingColumnRead((withDeletedFilter) => {
-      const q = dwlSupabase
+        tolerateMissingColumnRead(async (withDeletedFilter) => {
+      let q = dwlSupabase
         .from("daily_work_logs")
         .select("id, log_date, employee_id, category, description, work_status, submitted_at, time_spent_seconds, estimated_time_minutes, source_template_id")
         .eq("company_id", selectedCompanyId)
@@ -102,18 +138,12 @@ export default async function AttendanceAdminPage({
         .order("log_date", { ascending: false })
         .limit(200);
       // 2026-12-04d — department filter: narrow to this department's employees
-      if (departmentFilter.departmentId) {
-        q = q.in("employee_id", (await supabase
-          .from("employees")
-          .select("id")
-          .eq("company_id", selectedCompanyId)
-          .eq("department_id", departmentFilter.departmentId)
-          .order("name")
-          .select("id", { count: "exact" })).data ?? []
-          .map((e) => e.id));
+      if (departmentFilterIds) {
+        q = q.in("employee_id", departmentFilterIds);
       }
       return withDeletedFilter ? q.is("deleted_at", null) : q;
-    }),n    // 2026-09-02: "pending work,next day carry on vala work sabhi employe
+    }),
+    // 2026-09-02: "pending work,next day carry on vala work sabhi employe
     // ki sheet par dikhnae sath me admin ko bhi dikhe ki kiska kitna kaam
     // baki hai" — every still-open (Pending / In Progress) row, team-wide,
     // NOT date-bound to the selected month (a lingering old Pending row is
@@ -121,8 +151,8 @@ export default async function AttendanceAdminPage({
     // with) — see PendingWorkPanel below. These rows are never submitted
     // by design (Submit requires Completed — see actions.ts), so
     // .is("submitted_at", null) is defense in depth, not the primary filter.
-        tolerateMissingColumnRead((withDeletedFilter) => {
-      const q = dwlSupabase
+        tolerateMissingColumnRead(async (withDeletedFilter) => {
+      let q = dwlSupabase
         .from("daily_work_logs")
         .select("id, employee_id, log_date, category, description, work_status, priority, estimated_time_minutes")
         .eq("company_id", selectedCompanyId)
@@ -131,19 +161,12 @@ export default async function AttendanceAdminPage({
         .order("log_date", { ascending: false })
         .limit(300);
       // 2026-12-04d — department filter: narrow to this department's employees
-      if (departmentFilter.departmentId) {
-        q = q.in("employee_id", (await supabase
-          .from("employees")
-          .select("id")
-          .eq("company_id", selectedCompanyId)
-          .eq("department_id", departmentFilter.departmentId)
-          .order("name")
-          .select("id", { count: "exact" })).data ?? []
-          .map((e) => e.id));
+      if (departmentFilterIds) {
+        q = q.in("employee_id", departmentFilterIds);
       }
       return withDeletedFilter ? q.is("deleted_at", null) : q;
     }),
-    // 2026-09-04: "kitna kaam kiya hai kitna nahi" — Task Completion Rate
+    // 2026-09-04: "kitna kaam kiya hai kitna nahi" — Task Completion Rate
     // panel below. Deliberately its OWN uncapped query (not a reuse of
     // `dailyLogs` above, which is `.limit(200)`-capped for the Team Daily
     // Work Log display) — the same reasoning as the UNCAPPED sessions/breaks
@@ -152,8 +175,8 @@ export default async function AttendanceAdminPage({
     // selectedCompanyId/monthStart/monthEnd as every other query on this
     // page, submitted rows only (drafts still being typed shouldn't count
     // against/for anyone).
-        tolerateMissingColumnRead((withDeletedFilter) => {
-      const q = dwlSupabase
+        tolerateMissingColumnRead(async (withDeletedFilter) => {
+      let q = dwlSupabase
         .from("daily_work_logs")
         .select("employee_id, work_status, target_qty, qty_done")
         .eq("company_id", selectedCompanyId)
@@ -161,18 +184,12 @@ export default async function AttendanceAdminPage({
         .lte("log_date", monthEnd)
         .not("submitted_at", "is", null);
       // 2026-12-04d — department filter: narrow to this department's employees
-      if (departmentFilter.departmentId) {
-        q = q.in("employee_id", (await supabase
-          .from("employees")
-          .select("id")
-          .eq("company_id", selectedCompanyId)
-          .eq("department_id", departmentFilter.departmentId)
-          .order("name")
-          .select("id", { count: "exact" })).data ?? []
-          .map((e) => e.id));
+      if (departmentFilterIds) {
+        q = q.in("employee_id", departmentFilterIds);
       }
       return withDeletedFilter ? q.is("deleted_at", null) : q;
-    }),n    // 2026-09-04 — Daily Work Planner: every role name, for the template
+    }),
+    // 2026-09-04 — Daily Work Planner: every role name, for the template
     // form's role dropdown.
     supabase.from("roles").select("id, name").order("name"),
     // 2026-09-04 — Daily Work Planner: every role-scope template (active
@@ -469,17 +486,8 @@ export default async function AttendanceAdminPage({
   // employee.companyIds above), and this must be too, otherwise an admin
   // scoped to one company could read any other employee's full report
   // history in ANY company just by editing ?perfEmp=<uuid> in the URL.
-  // 2026-12-04d — department filter, scoped to the selected company
-  const { data: departments } = await supabase
-    .from("departments")
-    .select("id, name")
-    .ilike("company_id", `${selectedCompanyId}`)
-    .order("name");
-  const selectedDepartmentId = typeof sp.department === "string" && sp.department ? sp.department : "";
-  const departmentFilter = selectedDepartmentId
-    ? { departmentId: sp.department }
-    : {};
-  const teamEmployeeIds = new Set((teamEmployees ?? []).map((e) => e.id));
+
+  const teamEmployeeIds = new Set((teamEmployees ?? []).map((e) => e.id));
   const perfEmployeeIdRaw = typeof sp.perfEmp === "string" ? sp.perfEmp : "";
   const perfEmployeeId = teamEmployeeIds.has(perfEmployeeIdRaw) ? perfEmployeeIdRaw : "";
   const perfFromDefault = addDaysToDateStr(today, -6);
@@ -552,10 +560,56 @@ export default async function AttendanceAdminPage({
   const perfDailyMinutes = new Map<string, number>(
     Array.from(perfWorkedByDay, ([date, day]) => [date, Math.round(day.workedSeconds / 60)])
   );
-  const perfDates = Array.from(perfDailyMinutes.keys()).sort().reverse();
+  // 2026-12-04c — Task Time: aggregate time_spent_seconds from submitted
+  // daily_work_logs entries (the employee's reported work). This is SEPARATE
+  // from session time — they measure different things and must not be added.
+  // Resolved BEFORE perfDates below, which unions in these report dates.
+  const perfTaskTotals = perfEmployeeId
+    ? await dailyWorkLogsTotalTime(perfEmployeeId, perfFrom, perfTo, true)
+    : { taskTimeSeconds: 0, taskEntryCount: 0, taskTimeByDate: new Map<string, number>() };
+  const perfTaskTimeMinutes = Math.round(perfTaskTotals.taskTimeSeconds / 60);
+  const perfTaskEntryCount = perfTaskTotals.taskEntryCount;
+
+  // 2026-12-04d — a day now counts if it has EITHER a session OR a
+  // submitted report, so a day with only a report (no punch) still shows up
+  // instead of disappearing from this table.
+  const perfDates = Array.from(
+    new Set([...perfDailyMinutes.keys(), ...perfTaskTotals.taskTimeByDate.keys()])
+  ).sort().reverse();
   const perfTotalMinutes = Array.from(perfDailyMinutes.values()).reduce((a, b) => a + b, 0);
-  const perfDaysWorked = perfDates.length;
-  const perfAvgMinutes = perfDaysWorked ? Math.round(perfTotalMinutes / perfDaysWorked) : 0;
+
+  // 2026-12-04c — Days Worked now counts days with submitted reports,
+  // not just days with sessions. A day with sessions but no submitted
+  // work is not a "worked day" for productivity purposes.
+  const perfReportDates = new Set(
+    (perfLogs ?? []).map((l) => l.log_date)
+  );
+  const perfDaysWorked = perfReportDates.size;
+  const perfSessionDays = perfDates.length;
+
+  // 2026-12-04c — Official Working Time uses session time (what was
+  // actually spent at work) as the primary metric, per company policy.
+  // Task time is shown separately for reference.
+  const perfSessionMinutes = perfDates
+    .map((d) => perfDailyMinutes.get(d) ?? 0)
+    .reduce((a, b) => a + b, 0);
+
+  // 2026-12-05 — "puri report bhar raha hai to time short kyu": the verdict
+  // grades what the employee REPORTED on a day that has a submitted report, and
+  // falls back to session evidence only on a day with no report. Judging a full
+  // 8h 25m report "2h 28m short" because the tab saw 5h 47m was the bug; the
+  // two figures stay separate and are never added together.
+  const perfTaskMinsFor = (date: string) =>
+    Math.round((perfTaskTotals.taskTimeByDate.get(date) ?? 0) / 60);
+  const perfGradedMinsFor = (date: string) => {
+    const taskMins = perfTaskMinsFor(date);
+    return taskMins > 0 ? taskMins : (perfDailyMinutes.get(date) ?? 0);
+  };
+  const perfOfficialMinutes = perfDates
+    .map((d) => perfGradedMinsFor(d))
+    .reduce((a, b) => a + b, 0);
+
+  const perfAvgMinutes = perfDaysWorked ? Math.round(perfOfficialMinutes / perfDaysWorked) : 0;
 
   // 2026-08-11 (round 3): "task vala option isi page par show hona chahiye
   // usko alag se kyu banaya hai" — the company-wide Task Reports view (Live
@@ -707,7 +761,8 @@ export default async function AttendanceAdminPage({
         <div>
           <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-400">Department</label>
           <select name="department" className={selectClass}>
-            <option value="">All Departments</option>            {(departments ?? []).map((d) => (
+            <option value="">All Departments</option>
+            {(departments ?? []).map((d) => (
               <option key={d.id} value={d.id}>{d.name}</option>
             ))}
           </select>
@@ -1022,10 +1077,14 @@ export default async function AttendanceAdminPage({
           <>
             Pick an employee and a date range (default: last 7 days) to see submitted reports and time worked vs.
             expected — {formatHM(EXPECTED_WORK_MINUTES)}/day, based on {OFFICE_START_LABEL}–{OFFICE_END_LABEL} minus a
-            30-min lunch and 15-min tea break. All time figures below (Total Time, Avg/Working Day, Time Worked) are
-            built from that day&apos;s login sessions minus its Break → Resume entries, floored at 0 — the same
-            figure the employee sees on their own Attendance page. Estimated Time and typed &quot;Time Consumed&quot; are
-            never added into these numbers, and neither is any not-yet-Done task&apos;s time (see Pending Tasks below).
+            30-min lunch and 15-min tea break.
+            <br /><br />
+            <b>Three time metrics are shown separately:</b>
+            <br />• <b>Task Time</b> — sum of Time Consumed from submitted reports. What the employee reported doing.
+            <br />• <b>Session Time</b> — actual login sessions minus breaks, per day. The real time at work.
+            <br />• <b>Official Working Time</b> — sessions minus breaks, used as the company standard for attendance.
+            <br /><br />
+            Task Time and Session Time are independent measurements and are never added together (doing so would double-count). The Official Working Time is the primary metric for attendance calculations. The Day by Day table lists Task Time and Session Time side by side per date.
           </>
         }
       >
@@ -1060,8 +1119,10 @@ export default async function AttendanceAdminPage({
           <>
             <StatRow>
               <StatTile label="Reports Submitted" value={String(perfLogs.length)} />
-              <StatTile label="Days Worked" value={String(perfDaysWorked)} />
-              <StatTile label="Total Time" value={formatHM(perfTotalMinutes)} />
+              <StatTile label="Task Time (reported)" value={formatHM(perfTaskTimeMinutes)} note={String(perfTaskEntryCount) + " entries"} />
+              <StatTile label="Session Time (actual)" value={formatHM(perfSessionMinutes)} note={String(perfSessionDays) + " session-days"} />
+              <StatTile label="Official Working Time" value={formatHM(perfOfficialMinutes)} note="reported where a report exists, else session — never added" />
+              <StatTile label="Days With Reports" value={String(perfDaysWorked)} />
               <StatTile label="Avg / Working Day" value={formatHM(perfAvgMinutes)} />
               <StatTile label="Expected / Day" value={formatHM(EXPECTED_WORK_MINUTES)} />
             </StatRow>
@@ -1070,7 +1131,8 @@ export default async function AttendanceAdminPage({
                 <thead>
                   <tr className={theadRowClass}>
                     <th className={thClass}>Date</th>
-                    <th className={thClass}>Time Worked</th>
+                    <th className={thClass}>Task Time (reported)</th>
+                    <th className={thClass}>Session Time (actual)</th>
                     <th className={thClass}>Expected</th>
                     <th className={thClass}>Status</th>
                   </tr>
@@ -1078,10 +1140,15 @@ export default async function AttendanceAdminPage({
                 <tbody>
                   {perfDates.map((d) => {
                     const mins = perfDailyMinutes.get(d) ?? 0;
-                    const cmp = compareToExpected(mins);
+                    const taskMins = perfTaskMinsFor(d);
+                    // Status grades the REPORTED time when the day has a report;
+                    // session time is the evidence shown beside it, never added.
+                    const gradedMins = taskMins > 0 ? taskMins : mins;
+                    const cmp = compareToExpected(gradedMins);
                     return (
                       <tr key={d} className={tbodyRowClass}>
                         <td className={`${tdClass} font-medium text-slate-800`}>{d}</td>
+                        <td className={`${numTdClass} font-medium text-slate-900`}>{formatHM(taskMins)}</td>
                         <td className={`${numTdClass} font-medium text-amber-700`}>{formatHM(mins)}</td>
                         <td className={`${numTdClass} text-slate-400`}>{formatHM(EXPECTED_WORK_MINUTES)}</td>
                         <td className={tdClass}>
@@ -1097,7 +1164,7 @@ export default async function AttendanceAdminPage({
                             }
                           >
                             {cmp.verdict === "anomaly"
-                              ? `🚨 ${formatHM(mins)} — check entries`
+                              ? `🚨 ${formatHM(gradedMins)} — check entries`
                               : cmp.verdict === "short"
                                 ? `${formatHM(Math.abs(cmp.deltaMinutes))} short`
                                 : cmp.verdict === "on-track"
@@ -1109,11 +1176,15 @@ export default async function AttendanceAdminPage({
                     );
                   })}
                   {perfDates.length === 0 && (
-                    <tr><td colSpan={4} className={emptyRowClass}>No sessions in this range.</td></tr>
+                    <tr><td colSpan={5} className={emptyRowClass}>No sessions or reports in this range.</td></tr>
                   )}
                 </tbody>
               </table>
             </div>
+            <p className="mt-2 text-[11px] text-slate-500">
+              Status grades the reported task time on a day with a submitted report, and session time only on a day with no report. The two
+              figures are shown side by side and are never added together.
+            </p>
 
             <div className="mt-4">
               <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Report Details</h3>

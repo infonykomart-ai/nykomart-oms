@@ -20,7 +20,7 @@ import { logAudit } from "@/lib/audit/log-audit";
 import { autoCreateDailyWorkLog } from "@/app/dashboard/orders/new/actions";
 import { todayIST, addDaysToDateStr } from "@/lib/attendance/ist-date";
 // 2026-12-05e — Employee Work Report RPC integration
-import { logOrderUpdate, logOrderHold, logOrderCancel, logOrderReturn, logCloseupPhoto } from "@/lib/work-report/client";
+import { logOrderUpdate, logOrderHold, logOrderCancel, logOrderReturn, logCloseupPhoto, logSystemActivity, logRefundProcess } from "@/lib/work-report/client";
 // 2026-11-26 — audit 3.8: a stock action that fails after the order save used// to leave no trace at all. These paths now write a system entry.
 import { logEntryError } from "@/lib/error-log/log-entry-error";
 import { setOrderStatus } from "@/lib/orders/set-order-status";
@@ -242,7 +242,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
 
   // 2026-12-05e — Log Employee Work Report for order update activity  await logOrderUpdate(employee.id, employee.name, orderId, existing.ref_no);
 
-  // 2026-11-22b — Phase 3. orders.photo_urls stays authoritative; this
+  // 2026-11-22b — Phase 3. orders.photo_urls stays authoritative; this
   // mirrors its close-up entries into order_attachments so every reader has
   // one typed read path. Best-effort: the order
   // is already saved, and a database where db/2026-11-22b-order-attachments.sql
@@ -538,7 +538,7 @@ export async function holdOrder(orderId: string): Promise<SimpleResult> {
 }
 
 /**
- * 2026-11-26 — retry an automatic status message straight from the Orders page.
+ * 2026-11-26 — retry an automatic status message straight from the Orders page.
  *
  * `retryWhatsAppMessageAction` (admin settings) needs employee_admin, but the
  * people who actually change an order's status — and who notice the amber
@@ -707,7 +707,7 @@ export async function returnOrder(orderId: string): Promise<SimpleResult> {
   const employee = await requireCapability("order_entry");
   const supabase = createServiceRoleClient();
 
-  const { data: order } = await supabase.from("orders").select("id, company_id").eq("id", orderId).single();
+  const { data: order } = await supabase.from("orders").select("id, company_id, ref_no").eq("id", orderId).single();
   if (!order || !employee.companyIds.includes(order.company_id)) {
     return { error: "This order was not found, or you don't have access to this company.", success: false };
   }
@@ -1083,7 +1083,7 @@ export async function saveOrderRefundCore(
   if (error) return { error: `Failed to save refund: ${error.message}`, success: null };
 
   // 2026-12-05e — Log Employee Work Report for refund processing
-  await logRefundProcess(employee.id, employee.name, orderId, existing?.ref_no ?? orderId);
+  await logRefundProcess(employee.id, employee.name, orderId, order.ref_no ?? null);
 
   // 2026-11-20b — RETURN STOCK RULE (owner-confirmed): a marketplace return
   // must NEVER automatically increase sellable/physical stock. NYKO MART does

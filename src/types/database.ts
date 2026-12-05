@@ -12601,7 +12601,133 @@ export type Database = {
         };
         Returns: number;
       };
-    };
+    
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_employee_activity: {
+        Args: { p_employee_id: string; p_employee_name: string; p_module: string; p_activity_type: string; p_order_id?: string | null; p_po_number?: string | null; p_transaction_id?: string | null; p_previous_data?: Json | null; p_updated_data?: Json | null; p_status?: string; p_remarks?: string; p_report_type?: Json; p_system_id?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_order_create: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_order_update: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_previous_data: Json; p_updated_data: Json; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_order_hold: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_order_cancel: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_order_return: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_stock_in: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id?: string | null; p_po_number?: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_stock_update: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id?: string | null; p_po_number?: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_reservation: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_po_number: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_deduction: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id?: string | null; p_po_number?: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_stock_release: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id?: string | null; p_po_number?: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_invoice_generate: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_invoice_id: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_credit_note: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_debit_note: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_refund_process: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_awb_assignment: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_awb_number: string; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_courier_assignment: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_dispatch_invoice: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_dispatch_completion: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_closeup_photo: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_whatsapp_message: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_return_processing: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_return_cancel: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_hold_action: {
+        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
+        Returns: string;
+      };
+      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
+      log_system_activity: {
+        Args: { p_employee_name: string; p_module: string; p_activity_type: string; p_order_id?: string | null; p_po_number?: string | null; p_transaction_id?: string | null; p_previous_data?: Json | null; p_updated_data?: Json | null; p_module_specific?: Json };
+        Returns: string;
+      };
+};
     Enums: {
       address_type: "Residential" | "Commercial";
       attendance_source: "Web Punch" | "TeamOffice Import" | "Manual Entry" | "Biometric";
