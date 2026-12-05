@@ -593,7 +593,21 @@ export default async function AttendanceAdminPage({
   const perfSessionMinutes = perfDates
     .map((d) => perfDailyMinutes.get(d) ?? 0)
     .reduce((a, b) => a + b, 0);
-  const perfOfficialMinutes = perfSessionMinutes;
+
+  // 2026-12-05 — "puri report bhar raha hai to time short kyu": the verdict
+  // grades what the employee REPORTED on a day that has a submitted report, and
+  // falls back to session evidence only on a day with no report. Judging a full
+  // 8h 25m report "2h 28m short" because the tab saw 5h 47m was the bug; the
+  // two figures stay separate and are never added together.
+  const perfTaskMinsFor = (date: string) =>
+    Math.round((perfTaskTotals.taskTimeByDate.get(date) ?? 0) / 60);
+  const perfGradedMinsFor = (date: string) => {
+    const taskMins = perfTaskMinsFor(date);
+    return taskMins > 0 ? taskMins : (perfDailyMinutes.get(date) ?? 0);
+  };
+  const perfOfficialMinutes = perfDates
+    .map((d) => perfGradedMinsFor(d))
+    .reduce((a, b) => a + b, 0);
 
   const perfAvgMinutes = perfDaysWorked ? Math.round(perfOfficialMinutes / perfDaysWorked) : 0;
 
@@ -1107,7 +1121,7 @@ export default async function AttendanceAdminPage({
               <StatTile label="Reports Submitted" value={String(perfLogs.length)} />
               <StatTile label="Task Time (reported)" value={formatHM(perfTaskTimeMinutes)} note={String(perfTaskEntryCount) + " entries"} />
               <StatTile label="Session Time (actual)" value={formatHM(perfSessionMinutes)} note={String(perfSessionDays) + " session-days"} />
-              <StatTile label="Official Working Time" value={formatHM(perfOfficialMinutes)} note="sessions minus breaks" />
+              <StatTile label="Official Working Time" value={formatHM(perfOfficialMinutes)} note="reported where a report exists, else session — never added" />
               <StatTile label="Days With Reports" value={String(perfDaysWorked)} />
               <StatTile label="Avg / Working Day" value={formatHM(perfAvgMinutes)} />
               <StatTile label="Expected / Day" value={formatHM(EXPECTED_WORK_MINUTES)} />
@@ -1118,7 +1132,7 @@ export default async function AttendanceAdminPage({
                   <tr className={theadRowClass}>
                     <th className={thClass}>Date</th>
                     <th className={thClass}>Task Time (reported)</th>
-                    <th className={thClass}>Session Time (official)</th>
+                    <th className={thClass}>Session Time (actual)</th>
                     <th className={thClass}>Expected</th>
                     <th className={thClass}>Status</th>
                   </tr>
@@ -1126,8 +1140,11 @@ export default async function AttendanceAdminPage({
                 <tbody>
                   {perfDates.map((d) => {
                     const mins = perfDailyMinutes.get(d) ?? 0;
-                    const taskMins = Math.round((perfTaskTotals.taskTimeByDate.get(d) ?? 0) / 60);
-                    const cmp = compareToExpected(mins);
+                    const taskMins = perfTaskMinsFor(d);
+                    // Status grades the REPORTED time when the day has a report;
+                    // session time is the evidence shown beside it, never added.
+                    const gradedMins = taskMins > 0 ? taskMins : mins;
+                    const cmp = compareToExpected(gradedMins);
                     return (
                       <tr key={d} className={tbodyRowClass}>
                         <td className={`${tdClass} font-medium text-slate-800`}>{d}</td>
@@ -1147,7 +1164,7 @@ export default async function AttendanceAdminPage({
                             }
                           >
                             {cmp.verdict === "anomaly"
-                              ? `🚨 ${formatHM(mins)} — check entries`
+                              ? `🚨 ${formatHM(gradedMins)} — check entries`
                               : cmp.verdict === "short"
                                 ? `${formatHM(Math.abs(cmp.deltaMinutes))} short`
                                 : cmp.verdict === "on-track"
@@ -1164,6 +1181,10 @@ export default async function AttendanceAdminPage({
                 </tbody>
               </table>
             </div>
+            <p className="mt-2 text-[11px] text-slate-500">
+              Status grades the reported task time on a day with a submitted report, and session time only on a day with no report. The two
+              figures are shown side by side and are never added together.
+            </p>
 
             <div className="mt-4">
               <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Report Details</h3>

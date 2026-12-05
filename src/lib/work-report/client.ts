@@ -8,7 +8,8 @@
  * Import from "@/lib/work-report/client" in any action file.
  */
 
-import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
+import { createServiceRoleClient } from "@/lib/supabase/server";
+import type { Json } from "@/types/database";
 
 /**
  * Ensures an employee work report exists for an order update activity.
@@ -21,7 +22,7 @@ export async function logOrderCreate(
   refNo: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_order_create", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -37,20 +38,27 @@ export async function logOrderCreate(
 /**
  * Ensures an employee work report exists for an order update activity.
  * Never blocks the calling action — errors are caught and silently swallowed.
+ *
+ * The RPC requires both snapshots: pass what changed where the caller has it,
+ * otherwise the row records the update without a diff.
  */
 export async function logOrderUpdate(
   employeeId: string,
   employeeName: string,
   orderId: string,
-  refNo: string
+  refNo: string,
+  previousData?: Json | null,
+  updatedData?: Json | null
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_order_update", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
       p_order_id: orderId,
       p_ref_no: refNo,
+      p_previous_data: previousData ?? {},
+      p_updated_data: updatedData ?? {},
     });
     if (error) console.error(`[work-report] logOrderUpdate failed: ${error.message}`);
   } catch (e) {
@@ -69,7 +77,7 @@ export async function logOrderHold(
   refNo: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_order_hold", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -93,7 +101,7 @@ export async function logOrderCancel(
   refNo: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_order_cancel", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -117,7 +125,7 @@ export async function logOrderReturn(
   refNo: string | null
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_order_return", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -141,7 +149,7 @@ export async function logStockIn(
   poNumber: string | null
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_stock_in", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -165,7 +173,7 @@ export async function logStockUpdate(
   poNumber: string | null
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_stock_update", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -189,7 +197,7 @@ export async function logReservation(
   poNumber: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_reservation", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -213,7 +221,7 @@ export async function logDeduction(
   poNumber: string | null
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_deduction", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -237,7 +245,7 @@ export async function logStockRelease(
   poNumber: string | null
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_stock_release", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -261,7 +269,7 @@ export async function logInvoiceGenerate(
   invoiceId: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_invoice_generate", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -285,7 +293,7 @@ export async function logCreditNote(
   refNo: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_credit_note", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -309,7 +317,7 @@ export async function logDebitNote(
   refNo: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_debit_note", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -333,7 +341,7 @@ export async function logRefundProcess(
   refNo: string | null
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_refund_process", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -357,7 +365,7 @@ export async function logAwbAssignment(
   awbNumber: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_awb_assignment", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -380,7 +388,7 @@ export async function logCourierAssignment(
   orderId: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_courier_assignment", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -402,7 +410,7 @@ export async function logDispatchInvoice(
   orderId: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_dispatch_invoice", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -424,7 +432,7 @@ export async function logDispatchCompletion(
   orderId: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_dispatch_completion", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -446,7 +454,7 @@ export async function logCloseupPhoto(
   orderId: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_closeup_photo", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -468,7 +476,7 @@ export async function logWhatsAppMessage(
   orderId: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_whatsapp_message", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -491,7 +499,7 @@ export async function logReturnProcessing(
   refNo: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_return_processing", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -515,7 +523,7 @@ export async function logReturnCancel(
   refNo: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_return_cancel", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -539,7 +547,7 @@ export async function logHoldAction(
   refNo: string
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_hold_action", {
       p_employee_id: employeeId,
       p_employee_name: employeeName,
@@ -564,11 +572,11 @@ export async function logSystemActivity(
   orderId: string | null,
   poNumber: string | null,
   transactionId: string | null,
-  previousData?: Record<string, unknown> | null,
-  updatedData?: Record<string, unknown> | null
+  previousData?: Json | null,
+  updatedData?: Json | null
 ): Promise<void> {
   try {
-    const supabase = createServiceRoleClientUnchecked();
+    const supabase = createServiceRoleClient();
     const { error } = await supabase.rpc("log_system_activity", {
       p_employee_name: employeeName,
       p_module: module,
