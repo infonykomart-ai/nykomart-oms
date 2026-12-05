@@ -18,7 +18,7 @@ import { validateDateFields } from "@/lib/fy-date";
 import { logAudit } from "@/lib/audit/log-audit";
 // 2026-12-04e — auto-daily-work-log integration
 import { autoCreateDailyWorkLog } from "@/app/dashboard/orders/new/actions";
-import { todayIST, addDaysToDateStr } from "@/lib/attendance/ist-date";
+import { todayIST } from "@/lib/attendance/ist-date";
 // 2026-12-05e — Employee Work Report RPC integration
 import { logOrderUpdate, logOrderHold, logOrderCancel, logOrderReturn, logCloseupPhoto, logSystemActivity, logRefundProcess } from "@/lib/work-report/client";
 // 2026-11-26 — audit 3.8: a stock action that fails after the order save used// to leave no trace at all. These paths now write a system entry.

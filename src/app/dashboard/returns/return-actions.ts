@@ -22,7 +22,7 @@ import { releaseOrderStock } from "@/lib/inventory/order-stock";
 import { isMissingAgreementSchema } from "@/lib/agreements/migration";
 import { logAudit } from "@/lib/audit/log-audit";
 import { logEntryError } from "@/lib/error-log/log-entry-error";
-import { logReturnProcessing, logReturnCancel, logOrderReturn } from "@/lib/work-report/client";
+import { logReturnProcessing, logOrderReturn } from "@/lib/work-report/client";
 
 // NOT exported: a "use server" module may only export async functions, and a
 // const here fails the production build (Turbopack: "Only async functions are
