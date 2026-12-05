@@ -751,7 +751,8 @@ export async function createOrder(_prev: OrderFormState, formData: FormData): Pr
     return { error: result.error, success: null };
   }
 
-    // 2026-12-04e — after creating the order, auto-create a Daily Work Report draft  try {
+    // 2026-12-04e — after creating the order, auto-create a Daily Work Report draft
+  try {
     await autoCreateDailyWorkLogForOrder(supabase, employee.id, result.refNo!, orderDate);
   } catch (e) {
     // Never block the order creation; log and continue
