@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   HEARTBEAT_SECONDS,
+  attendanceDayBounds,
   isSessionStale,
   mergeSpans,
   reconcileDay,
@@ -173,6 +174,56 @@ test("the day window clips a session that crosses IST midnight", () => {
 
   assert.equal(fourth.sessionSeconds, 2 * 3600, "22:00 → 24:00 IST");
   assert.equal(fifth.sessionSeconds, 90 * 60, "00:00 → 01:30 IST");
+});
+
+test("a session left open overnight is not credited before today's punch in", () => {
+  const bounds = attendanceDayBounds({
+    dayStartMs: at("2026-12-04T18:30:00.000Z"), // 2026-12-05 00:00 IST
+    dayEndMs: at("2026-12-05T18:30:00.000Z"),
+    punchIn: "2026-12-05T04:10:00.000Z", // 09:40 IST
+    punchOut: null,
+  });
+  // The tab was opened yesterday 09:40 IST and never closed; its last
+  // heartbeat is today 11:35 IST. Only 09:40 → 11:35 today is work.
+  const overnight = {
+    startedAt: "2026-12-04T04:10:00.000Z",
+    lastSeenAt: "2026-12-05T06:05:00.000Z",
+    endedAt: null,
+  };
+  const day = reconcileDay({
+    sessions: [overnight],
+    breaks: [],
+    nowMs: bounds.to,
+    dayStartMs: bounds.from,
+    dayEndMs: bounds.to,
+  });
+
+  assert.equal(day.sessionSeconds, 115 * 60, "09:40 → 11:35 IST, not 11h 35m from midnight");
+  assert.equal(day.workedSeconds, 115 * 60);
+});
+
+test("work after the punch out is not work", () => {
+  const bounds = attendanceDayBounds({
+    dayStartMs: at("2026-12-04T18:30:00.000Z"),
+    dayEndMs: at("2026-12-05T18:30:00.000Z"),
+    punchIn: "2026-12-05T04:10:00.000Z", // 09:40 IST
+    punchOut: "2026-12-05T12:30:00.000Z", // 18:00 IST
+  });
+
+  assert.equal(bounds.from, at("2026-12-05T04:10:00.000Z"));
+  assert.equal(bounds.to, at("2026-12-05T12:30:00.000Z"));
+});
+
+test("a missing punch in/out keeps the plain day window", () => {
+  const bounds = attendanceDayBounds({
+    dayStartMs: at("2026-12-04T18:30:00.000Z"),
+    dayEndMs: at("2026-12-05T18:30:00.000Z"),
+    punchIn: null,
+    punchOut: null,
+  });
+
+  assert.equal(bounds.from, at("2026-12-04T18:30:00.000Z"));
+  assert.equal(bounds.to, at("2026-12-05T18:30:00.000Z"));
 });
 
 test("spans that touch are one span; a gap between them is not work", () => {

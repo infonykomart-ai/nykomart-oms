@@ -6,7 +6,7 @@ import { categorizeMonth, summarizeCategories, type DayCategory } from "@/lib/at
 import { carryOverPendingDailyLogs } from "@/lib/attendance/carry-over";
 import { materializeWorkPlanTemplatesForToday } from "@/lib/attendance/work-plan-templates";
 import { formatDuration } from "@/lib/attendance/timer";
-import { reconcileDay, reconcileWorkedDays } from "@/lib/attendance/work-session";
+import { attendanceDayBounds, reconcileDay, reconcileWorkedDays } from "@/lib/attendance/work-session";
 import { shortReportText } from "@/lib/reports/short-text";
 import { EXPECTED_WORK_MINUTES, ANOMALY_THRESHOLD_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
 import {
@@ -112,6 +112,22 @@ export default async function AttendancePage({
     ended_at: string | null;
   }[];
   const breakRows = (myBreaks ?? []) as { started_at: string; ended_at: string | null }[];
+  // 2026-12-05 — the day's own boundary, from today's attendance row. A
+  // session left open overnight is clipped into today from midnight otherwise,
+  // which is what showed "Today 11h 35m" for a tab opened yesterday; work
+  // also stops at the punch out. Only the two timestamps are read here.
+  const { data: dayPunchRow } = await supabase
+    .from("attendance")
+    .select("punch_in, punch_out")
+    .eq("employee_id", employee.id)
+    .eq("attendance_date", today)
+    .maybeSingle();
+  const todaysDayBounds = attendanceDayBounds({
+    dayStartMs,
+    dayEndMs: dayStartMs + 24 * 60 * 60 * 1000,
+    punchIn: dayPunchRow?.punch_in ?? null,
+    punchOut: dayPunchRow?.punch_out ?? null,
+  });
   const workedToday = reconcileDay({
     sessions: sessionRows.map((s) => ({
       startedAt: s.started_at,
@@ -122,9 +138,9 @@ export default async function AttendancePage({
     // No clock is read during render (react-hooks/purity): an OPEN break is
     // clipped to the session spans anyway, so the day's end is the honest cap
     // and the figure is identical to one taken at "now".
-    nowMs: dayStartMs + 24 * 60 * 60 * 1000,
-    dayStartMs,
-    dayEndMs: dayStartMs + 24 * 60 * 60 * 1000,
+    nowMs: todaysDayBounds.to,
+    dayStartMs: todaysDayBounds.from,
+    dayEndMs: todaysDayBounds.to,
   });
   // 2026-12-04b — every day this month that saw a session, from the SAME rows
   // and the SAME arithmetic as `workedToday` above, so a day's verdict can

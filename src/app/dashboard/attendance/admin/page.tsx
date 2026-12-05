@@ -7,7 +7,7 @@ import { categorizeMonth, summarizeCategories } from "@/lib/attendance/payroll";
 import { formatDuration, liveElapsedSeconds, liveElapsedSecondsForToday } from "@/lib/attendance/timer";
 import { shortReportText } from "@/lib/reports/short-text";
 import { EXPECTED_WORK_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
-import { reconcileDay, reconcileWorkedDays, reconcileWorkedDaysByEmployee } from "@/lib/attendance/work-session";
+import { attendanceDayBounds, reconcileDay, reconcileWorkedDays, reconcileWorkedDaysByEmployee } from "@/lib/attendance/work-session";
 import { dailyWorkLogsTotalTime } from "@/lib/attendance/daily-work-time";
 import {
   attendanceScore,
@@ -518,7 +518,7 @@ export default async function AttendanceAdminPage({
   const perfRangeFromIso = new Date(Date.parse(`${perfFrom}T00:00:00+05:30`)).toISOString();
   const perfRangeToIso = new Date(Date.parse(`${addDaysToDateStr(perfTo, 1)}T00:00:00+05:30`)).toISOString();
   const perfUnchecked = createServiceRoleClientUnchecked();
-  const [{ data: perfSessions }, { data: perfBreakRows }] = perfEmployeeId
+  const [{ data: perfSessions }, { data: perfBreakRows }, { data: perfAttendanceRows }] = perfEmployeeId
     ? await Promise.all([
         perfUnchecked
           .from("employee_work_sessions")
@@ -532,8 +532,32 @@ export default async function AttendanceAdminPage({
           .eq("employee_id", perfEmployeeId)
           .gte("started_at", perfRangeFromIso)
           .lt("started_at", perfRangeToIso),
+        // 2026-12-05 — each day's own punch in/out: a session left open
+        // overnight is clipped in from midnight otherwise, which credited
+        // yesterday's tab as today's work (11h 35m before the punch in).
+        supabase
+          .from("attendance")
+          .select("attendance_date, punch_in, punch_out")
+          .eq("employee_id", perfEmployeeId)
+          .gte("attendance_date", perfFrom)
+          .lte("attendance_date", perfTo),
       ])
-    : [{ data: null }, { data: null }];
+    : [{ data: null }, { data: null }, { data: null }];
+
+  const perfBoundsByDate = new Map<string, { from: number; to: number }>();
+  for (const row of perfAttendanceRows ?? []) {
+    const dayStart = Date.parse(`${row.attendance_date}T00:00:00+05:30`);
+    if (!Number.isFinite(dayStart)) continue;
+    perfBoundsByDate.set(
+      row.attendance_date,
+      attendanceDayBounds({
+        dayStartMs: dayStart,
+        dayEndMs: dayStart + 24 * 60 * 60 * 1000,
+        punchIn: row.punch_in,
+        punchOut: row.punch_out,
+      })
+    );
+  }
 
   // 2026-09-26 — "6h17m + 30m00s + 1h34m yaha 8h21m banta hai lekin Time
   // Worked 8h22m dikha raha hai": this used to round EACH report's
@@ -556,6 +580,7 @@ export default async function AttendanceAdminPage({
     breaks: (perfBreakRows ?? []).map((b) => ({ startedAt: b.started_at, endedAt: b.ended_at })),
     nowMs: Date.parse(`${addDaysToDateStr(perfTo, 1)}T00:00:00+05:30`),
     dates: perfDatesInRange,
+    dayBoundsByDate: perfBoundsByDate,
   });
   const perfDailyMinutes = new Map<string, number>(
     Array.from(perfWorkedByDay, ([date, day]) => [date, Math.round(day.workedSeconds / 60)])
