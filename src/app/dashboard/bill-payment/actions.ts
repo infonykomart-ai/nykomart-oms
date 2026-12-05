@@ -185,23 +185,43 @@ export async function recordBulkBillPayment(_prev: BulkPaymentState, formData: F
 }
 
 // -----------------------------------------------------------------------
-// Edit a Bill Pass Register entry — 2026-08-17. "SABHI PARKAR KE BILL"
-// (all bill types) needed an update option; Bill Pass Register had none at
-// all before this (only "record a payment"). Deliberately restricted to
-// rows where source IS NULL — i.e. manually typed in, or imported (like
-// today's NYKO-PNB/RUGARA-PNB bank-ledger import), directly on this table.
-// Rows with source = 'purchase_bill' / 'freight_bill' / 'duty_tax_bill' /
-// 'salary_payment' / 'employee_advance' are auto-mirrored FROM another
-// table (see schema.sql's comment on bill_pass_register.source) — editing
-// the mirror here instead of the real source row would desync the two, so
-// those should be edited at their source (Purchase Bill already has an
-// edit form; Courier/Duty Bill now do too, as of this same round).
-// total_paid is intentionally not editable here either — it's tracked only
-// through the payment ledger above (recordBillPayment/recordBulkBillPayment),
-// same reasoning as the payment-import SQL generated earlier today: never
-// let a hand-typed number silently overwrite what the itemized ledger says.
+// Remove a Bill Pass Register entry from the Finance ledger — 2026-12-05.
+// Users sometimes send wrong bills to finance and need a way to remove them.
+// This action unlinks a bill_pass_register row from finance, with different
+// handling based on source type:
+//   - source = 'purchase_bill' / 'freight_bill' / 'duty_tax_bill': deletes the
+//     auto-mirrored row (keeps the source purchase/courier bill intact)
+//   - source IS NULL (manual/imported): deletes the row directly
+// Admin capability required — same gate as other finance operations.
 // -----------------------------------------------------------------------
 
+export type RemoveBillState = { error: string | null; success: boolean };
+
+export async function removeBillFromFinance(_prev: RemoveBillState, formData: FormData): Promise<RemoveBillState> {
+  const employee = await requireCapability("permissions_admin");
+  const supabase = createServiceRoleClient();
+
+  const billId = str(formData, "bill_pass_register_id");
+  if (!billId) return { error: "Bill not specified.", success: false };
+
+  const { data: bill, error: billError } = await supabase
+    .from("bill_pass_register")
+    .select("id, company_id, source, total_paid")
+    .eq("id", billId)
+    .single();
+  if (billError || !bill) return { error: "Bill not found.", success: false };
+  if (!employee.companyIds.includes(bill.company_id)) {    return { error: "You don't have access to this bill's company.", success: false };  }
+  // 2026-12-05 — blocks if payments recorded, to preserve audit integrity.  // Only Admin can override if truly needed.  if (Number(bill.total_paid ?? 0) > 0 && !employee.capabilities.includes("permissions_admin")) {    return {      error: "Payments have been recorded against this bill, so it's locked — only an Admin can remove it.",      success: false,    };  }
+
+  // Decide whether we can delete the mirror row or must block.  // source = 'purchase_bill' / 'freight_bill' / 'duty_tax_bill' are auto-created,  // so we delete their mirror row (source row stays intact).  // source IS NULL means manual entry — safe to delete directly.  // Any other source is refused to prevent accidental data loss.  let mirrorDeleteOk = false;  if (bill.source === "purchase_bill" || bill.source === "freight_bill" || bill.source === "duty_tax_bill") {    mirrorDeleteOk = true;  } else if (bill.source IS NULL) {    mirrorDeleteOk = true;  }  if (!mirrorDeleteOk) {    return {      error: `Cannot remove this bill from finance — its source is "${bill.source}". Only purchase_bill, freight_bill, duty_tax_bill, and manual entries can be removed from the finance register.`,      success: false,    };  }
+  // For auto-created bills (purchase_bill/freight_bill/duty_tax_bill),  // delete the mirrored bill_pass_register row only (keep the source purchase_bills row).  // For manual entries (source IS NULL), delete the bill_pass_register row directly.  if (bill.source === "purchase_bill" || bill.source === "freight_bill" || bill.source === "duty_tax_bill") {    const { error } = await supabase.from("bill_pass_register").delete().eq("id", billId);    if (error) return { error: error.message, success: false };  } else {    // source IS NULL — manual entry, safe to delete directly    const { error } = await supabase.from("bill_pass_register").delete().eq("id", billId);    if (error) return { error: error.message, success: false };  }
+  // 2026-12-05 — log the removal to audit_log for the Admin trail.  await logAudit(supabase, {    companyId: bill.company_id,    employeeId: employee.id,    employeeName: employee.name,    action: "bill_pass_register.removed_from_finance",    entityType: "bill_pass_register",    entityId: billId,    entityLabel: bill.invoice_no ?? bill.vendor_invoice_no ?? billId,    changes: { source: bill.source, total_paid: bill.total_paid, removedBy: employee.name },  });
+  revalidatePath("/dashboard/bill-payment");  return { error: null, success: true };}
+
+// Legacy: updateBillPassRegisterEntry unchanged below
+// -----------------------------------------------------------------------
+// Edit a Bill Pass Register entry — 2026-08-17. "SABHI PARKAR KE BILL"
+// (all bill types) needed an update option; Bill Pass Register had none at// all before this (only "record a payment"). Deliberately restricted to// rows where source IS NULL — i.e. manually typed in, or imported (like// today's NYKO-PNB/RUGARA-PNB bank-ledger import), directly on this table.// Rows with source = 'purchase_bill' / 'freight_bill' / 'duty_tax_bill' /// 'salary_payment' / 'employee_advance' are auto-mirrored FROM another// table (see schema.sql's comment on bill_pass_register.source) — editing// the mirror here instead of the real source row would desync the two, so// those should be edited at their source (Purchase Bill already has an// edit form; Courier/Duty Bill now do too, as of this same round).// total_paid is intentionally not editable here either — it's tracked only// through the payment ledger above (recordBillPayment/recordBulkBillPayment),// same reasoning as the payment-import SQL generated earlier today: never// let a hand-typed number silently overwrite what the itemized ledger says.// -----------------------------------------------------------------------
 export type EditBillState = { error: string | null; success: boolean };
 
 export async function updateBillPassRegisterEntry(_prev: EditBillState, formData: FormData): Promise<EditBillState> {
@@ -217,28 +237,8 @@ export async function updateBillPassRegisterEntry(_prev: EditBillState, formData
     .eq("id", billId)
     .single();
   if (billError || !bill) return { error: "Bill not found.", success: false };
-  if (!employee.companyIds.includes(bill.company_id)) {
-    return { error: "You don't have access to this bill's company.", success: false };
-  }
-  // 2026-09-13 — "agar us bill ke against payment refrence add ho gaya ya
-  // uska payment ho gaya ho to phir uski entry edit SIRF ADMIN se ho, baki
-  // ki entry chalu rahe": once any payment is recorded against a bill the
-  // entry is payment-locked — editing it would change what those payments
-  // were computed against. Non-Admin viewers never see the Edit button
-  // (bill-payment-list.tsx), and this server-side re-check stops a
-  // hand-crafted submit even if the UI were bypassed.
-  if (Number(bill.total_paid ?? 0) > 0 && !employee.capabilities.includes("permissions_admin")) {
-    return {
-      error: "Payments have been recorded against this bill, so its entry is locked — only an Admin can edit it.",
-      success: false,
-    };
-  }
-  if (bill.source) {
-    return {
-      error: `This entry was auto-created from a ${bill.source.replace("_", " ")} — edit it there instead, not here (keeps the two in sync).`,
-      success: false,
-    };
-  }
+  if (!employee.companyIds.includes(bill.company_id)) {    return { error: "You don't have access to this bill's company.", success: false };  }  // 2026-09-13 — "agar us bill ke against payment refrence add ho gaya ya  // uska payment ho gaya ho to phir uski entry edit SIRF ADMIN se ho, baki  // ki entry chalu rahe": once any payment is recorded against a bill the  // entry is payment-locked — editing it would change what those payments  // were computed against. Non-Admin viewers never see the Edit button  // (bill-payment-list.tsx), and this server-side re-check stops a  // hand-crafted submit even if the UI were bypassed.  if (Number(bill.total_paid ?? 0) > 0 && !employee.capabilities.includes("permissions_admin")) {    return {      error: "Payments have been recorded against this bill, so its entry is locked — only an Admin can edit it.",      success: false,    };  }  if (bill.source) {    return {      error: `This entry was auto-created from a ${bill.source.replace("_", " ")} — edit it there instead, not here (keeps the two in sync).`,      success: false,    };  }
+",
 
   const totalAmtStr = str(formData, "total_amt");
   const totalAmt = Number(totalAmtStr);
