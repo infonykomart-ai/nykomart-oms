@@ -505,6 +505,30 @@ export async function logReturnProcessing(
 }
 
 /**
+ * Ensures an employee work report exists for a cancelled return.
+ * Never blocks the calling action — errors are caught and silently swallowed.
+ */
+export async function logReturnCancel(
+  employeeId: string,
+  employeeName: string,
+  orderId: string,
+  refNo: string
+): Promise<void> {
+  try {
+    const supabase = createServiceRoleClient();
+    const { error } = await supabase.rpc("log_return_cancel", {
+      p_employee_id: employeeId,
+      p_employee_name: employeeName,
+      p_order_id: orderId,
+      p_ref_no: refNo,
+    });
+    if (error) console.error(`[work-report] logReturnCancel failed: ${error.message}`);
+  } catch (e) {
+    console.error(`[work-report] logReturnCancel exception:`, e);
+  }
+}
+
+/**
  * Ensures an employee work report exists for hold action.
  * Never blocks the calling action — errors are caught and silently swallowed.
  */

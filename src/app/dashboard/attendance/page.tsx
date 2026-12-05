@@ -307,6 +307,14 @@ export default async function AttendancePage({
   // numbers — see work-session.ts's reconcileWorkedDays).
   const todaysConsumedMinutes = Math.round(workedToday.workedSeconds / 60);
   const todaysWorkHours = compareToExpected(todaysConsumedMinutes);
+  // 2026-12-04c — Task Time: sum of time_spent_seconds from submitted
+  // daily_work_logs entries for today. This is what the employee REPORTED
+  // doing, separate from session time (actual time at work).
+  const submittedTodayEntries = submittedTodaysLogs.filter((l) =>
+    l.time_spent_seconds != null && l.time_spent_seconds > 0
+  );
+  const todaysTaskTimeSeconds = submittedTodayEntries.reduce((sum, l) => sum + (l.time_spent_seconds ?? 0), 0);
+  const todaysTaskTimeMinutes = Math.round(todaysTaskTimeSeconds / 60);
 
   // 2026-09-01 — "Today's Work -> Carry Forward": Incomplete Work is
   // exactly the subset of today's (never-submitted, since Submit requires
@@ -661,14 +669,32 @@ export default async function AttendancePage({
         </div>
       </div>
 
+      {/* 2026-12-04d — three separate metrics, never blindly added:
+          TASK TIME = what the employee reported in submitted Daily Work
+          Reports (daily_work_logs.time_spent_seconds). SESSION TIME =
+          punch in − punch out, minus breaks (employee_work_sessions −
+          attendance_breaks). OFFICIAL WORKING TIME = what the company
+          counts — per current policy that is SESSION TIME, so task time is
+          shown beside it, never added on top. Estimates are never counted.
+          This is what made 4 Dec 2026 look short: 8h 20m of reported task
+          time never appeared anywhere, only the 4h 20m session. */}
       <div className="mb-6 flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-white p-4">
         <div>
-          <div className="text-xs text-slate-400">Today&apos;s Work (sessions − breaks — estimates are never counted)</div>
-          <div className="text-lg font-semibold text-slate-900">{formatHM(todaysConsumedMinutes)}</div>
+          <div className="text-xs text-slate-400">Completed Task Time</div>
+          <div className="text-lg font-semibold text-slate-900">{formatHM(todaysTaskTimeMinutes)}</div>
+          <div className="text-[11px] text-slate-400">
+            From {submittedTodayEntries.length} submitted {submittedTodayEntries.length === 1 ? "report" : "reports"} — what you said you did
+          </div>
         </div>
         <div>
-          <div className="text-xs text-slate-400">Expected ({OFFICE_START_LABEL}–{OFFICE_END_LABEL}, minus lunch &amp; tea)</div>
-          <div className="text-lg font-semibold text-slate-500">{formatHM(EXPECTED_WORK_MINUTES)}</div>
+          <div className="text-xs text-slate-400">Actual Work Session Time</div>
+          <div className="text-lg font-semibold text-slate-900">{formatHM(todaysConsumedMinutes)}</div>
+          <div className="text-[11px] text-slate-400">Punch in to punch out, minus breaks</div>
+        </div>
+        <div>
+          <div className="text-xs text-slate-400">Official Working Time</div>
+          <div className="text-lg font-semibold text-slate-900">{formatHM(todaysConsumedMinutes)}</div>
+          <div className="text-[11px] text-slate-400">Counted by the company — session time; tasks are not added on top</div>
         </div>
         <span
           className={`ml-auto rounded-full px-3 py-1 text-xs font-semibold ${
@@ -689,6 +715,23 @@ export default async function AttendancePage({
                 ? "On track"
                 : `+${formatHM(todaysWorkHours.deltaMinutes)} ahead`}
         </span>
+        <div className="mt-1 flex w-full flex-wrap items-center gap-x-6 gap-y-1 border-t border-slate-100 pt-3 text-xs text-slate-600">
+          <span>
+            Expected working time: <strong>{formatHM(EXPECTED_WORK_MINUTES)}</strong> ({OFFICE_START_LABEL}–{OFFICE_END_LABEL}, minus lunch &amp; tea)
+          </span>
+          <span>
+            {todaysWorkHours.deltaMinutes >= 0 ? "Overtime" : "Shortfall"}:{" "}
+            <strong>{formatHM(Math.abs(todaysWorkHours.deltaMinutes))}</strong> (official vs expected)
+          </span>
+          <span className="text-slate-500">
+            Task vs session gap: <strong>{formatHM(Math.abs(todaysTaskTimeMinutes - todaysConsumedMinutes))}</strong>
+            {todaysTaskTimeMinutes > todaysConsumedMinutes
+              ? " — more reported than actual time at work, check entries"
+              : todaysTaskTimeMinutes < todaysConsumedMinutes
+                ? " — less reported than actual time at work, finish those reports"
+                : " — matches"}
+          </span>
+        </div>
       </div>
       {todaysWorkHours.verdict === "anomaly" && (
         <div className="-mt-3 mb-6 rounded-xl border border-red-300 bg-red-50 px-4 py-2 text-xs text-red-800">

@@ -68,12 +68,12 @@ export function Panel({
 /** A row of bordered stat tiles — labeled, tabular-nums value. Replaces
  * bare label/value pairs so every number on the page sits in the same
  * shaped box. */
-export function StatTile({ label, value, hint }: { label: string; value: string; hint?: string }) {
+export function StatTile({ label, value, note }: { label: string; value: string; note?: string }) {
   return (
     <div className="min-w-[8rem] flex-1 rounded-lg border border-slate-200 bg-slate-50/60 px-4 py-3">
       <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">{label}</div>
       <div className="mt-1 text-xl font-semibold tabular-nums text-slate-900">{value}</div>
-      {hint && <div className="mt-0.5 text-[11px] text-slate-400">{hint}</div>}
+      {note && <div className="mt-0.5 text-[11px] text-slate-400">{note}</div>}
     </div>
   );
 }

@@ -7,7 +7,8 @@ import { categorizeMonth, summarizeCategories } from "@/lib/attendance/payroll";
 import { formatDuration, liveElapsedSeconds, liveElapsedSecondsForToday } from "@/lib/attendance/timer";
 import { shortReportText } from "@/lib/reports/short-text";
 import { EXPECTED_WORK_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
-import { reconcileWorkedDays, reconcileWorkedDaysByEmployee } from "@/lib/attendance/work-session";
+import { reconcileDay, reconcileWorkedDays, reconcileWorkedDaysByEmployee } from "@/lib/attendance/work-session";
+import { dailyWorkLogsTotalTime } from "@/lib/attendance/daily-work-time";
 import {
   attendanceScore,
   leaveScore,
@@ -113,7 +114,7 @@ export default async function AttendanceAdminPage({
           .map((e) => e.id));
       }
       return withDeletedFilter ? q.is("deleted_at", null) : q;
-    }),n    // 2026-09-02: "pending work,next day carry on vala work sabhi employe
+    }),n    // 2026-09-02: "pending work,next day carry on vala work sabhi employe
     // ki sheet par dikhnae sath me admin ko bhi dikhe ki kiska kitna kaam
     // baki hai" — every still-open (Pending / In Progress) row, team-wide,
     // NOT date-bound to the selected month (a lingering old Pending row is
@@ -143,7 +144,7 @@ export default async function AttendanceAdminPage({
       }
       return withDeletedFilter ? q.is("deleted_at", null) : q;
     }),
-    // 2026-09-04: "kitna kaam kiya hai kitna nahi" — Task Completion Rate
+    // 2026-09-04: "kitna kaam kiya hai kitna nahi" — Task Completion Rate
     // panel below. Deliberately its OWN uncapped query (not a reuse of
     // `dailyLogs` above, which is `.limit(200)`-capped for the Team Daily
     // Work Log display) — the same reasoning as the UNCAPPED sessions/breaks
@@ -172,7 +173,7 @@ export default async function AttendanceAdminPage({
           .map((e) => e.id));
       }
       return withDeletedFilter ? q.is("deleted_at", null) : q;
-    }),n    // 2026-09-04 — Daily Work Planner: every role name, for the template
+    }),n    // 2026-09-04 — Daily Work Planner: every role name, for the template
     // form's role dropdown.
     supabase.from("roles").select("id, name").order("name"),
     // 2026-09-04 — Daily Work Planner: every role-scope template (active
@@ -552,10 +553,41 @@ export default async function AttendanceAdminPage({
   const perfDailyMinutes = new Map<string, number>(
     Array.from(perfWorkedByDay, ([date, day]) => [date, Math.round(day.workedSeconds / 60)])
   );
-  const perfDates = Array.from(perfDailyMinutes.keys()).sort().reverse();
+  // 2026-12-04d — a day now counts if it has EITHER a session OR a
+  // submitted report, so a day with only a report (no punch) still shows up
+  // instead of disappearing from this table.
+  const perfDates = Array.from(
+    new Set([...perfDailyMinutes.keys(), ...perfTaskTotals.taskTimeByDate.keys()])
+  ).sort().reverse();
   const perfTotalMinutes = Array.from(perfDailyMinutes.values()).reduce((a, b) => a + b, 0);
-  const perfDaysWorked = perfDates.length;
-  const perfAvgMinutes = perfDaysWorked ? Math.round(perfTotalMinutes / perfDaysWorked) : 0;
+
+  // 2026-12-04c — Task Time: aggregate time_spent_seconds from submitted
+  // daily_work_logs entries (the employee's reported work). This is SEPARATE
+  // from session time — they measure different things and must not be added.
+  const perfTaskTotals = perfEmployeeId
+    ? await dailyWorkLogsTotalTime(perfEmployeeId, perfFrom, perfTo, true)
+    : { taskTimeSeconds: 0, taskEntryCount: 0, taskTimeByDate: new Map() };
+  const perfTaskTimeMinutes = Math.round(perfTaskTotals.taskTimeSeconds / 60);
+  const perfTaskEntryCount = perfTaskTotals.taskEntryCount;
+
+  // 2026-12-04c — Days Worked now counts days with submitted reports,
+  // not just days with sessions. A day with sessions but no submitted
+  // work is not a "worked day" for productivity purposes.
+  const perfReportDates = new Set(
+    (perfLogs ?? []).map((l) => l.log_date)
+  );
+  const perfDaysWorked = perfReportDates.size;
+  const perfSessionDays = perfDates.length;
+
+  // 2026-12-04c — Official Working Time uses session time (what was
+  // actually spent at work) as the primary metric, per company policy.
+  // Task time is shown separately for reference.
+  const perfSessionMinutes = perfDates
+    .map((d) => perfDailyMinutes.get(d) ?? 0)
+    .reduce((a, b) => a + b, 0);
+  const perfOfficialMinutes = perfSessionMinutes;
+
+  const perfAvgMinutes = perfDaysWorked ? Math.round(perfOfficialMinutes / perfDaysWorked) : 0;
 
   // 2026-08-11 (round 3): "task vala option isi page par show hona chahiye
   // usko alag se kyu banaya hai" — the company-wide Task Reports view (Live
@@ -1022,10 +1054,14 @@ export default async function AttendanceAdminPage({
           <>
             Pick an employee and a date range (default: last 7 days) to see submitted reports and time worked vs.
             expected — {formatHM(EXPECTED_WORK_MINUTES)}/day, based on {OFFICE_START_LABEL}–{OFFICE_END_LABEL} minus a
-            30-min lunch and 15-min tea break. All time figures below (Total Time, Avg/Working Day, Time Worked) are
-            built from that day&apos;s login sessions minus its Break → Resume entries, floored at 0 — the same
-            figure the employee sees on their own Attendance page. Estimated Time and typed &quot;Time Consumed&quot; are
-            never added into these numbers, and neither is any not-yet-Done task&apos;s time (see Pending Tasks below).
+            30-min lunch and 15-min tea break.
+            <br /><br />
+            <b>Three time metrics are shown separately:</b>
+            <br />• <b>Task Time</b> — sum of Time Consumed from submitted reports. What the employee reported doing.
+            <br />• <b>Session Time</b> — actual login sessions minus breaks, per day. The real time at work.
+            <br />• <b>Official Working Time</b> — sessions minus breaks, used as the company standard for attendance.
+            <br /><br />
+            Task Time and Session Time are independent measurements and are never added together (doing so would double-count). The Official Working Time is the primary metric for attendance calculations. The Day by Day table lists Task Time and Session Time side by side per date.
           </>
         }
       >
@@ -1060,8 +1096,10 @@ export default async function AttendanceAdminPage({
           <>
             <StatRow>
               <StatTile label="Reports Submitted" value={String(perfLogs.length)} />
-              <StatTile label="Days Worked" value={String(perfDaysWorked)} />
-              <StatTile label="Total Time" value={formatHM(perfTotalMinutes)} />
+              <StatTile label="Task Time (reported)" value={formatHM(perfTaskTimeMinutes)} note={String(perfTaskEntryCount) + " entries"} />
+              <StatTile label="Session Time (actual)" value={formatHM(perfSessionMinutes)} note={String(perfSessionDays) + " session-days"} />
+              <StatTile label="Official Working Time" value={formatHM(perfOfficialMinutes)} note="sessions minus breaks" />
+              <StatTile label="Days With Reports" value={String(perfDaysWorked)} />
               <StatTile label="Avg / Working Day" value={formatHM(perfAvgMinutes)} />
               <StatTile label="Expected / Day" value={formatHM(EXPECTED_WORK_MINUTES)} />
             </StatRow>
@@ -1070,7 +1108,8 @@ export default async function AttendanceAdminPage({
                 <thead>
                   <tr className={theadRowClass}>
                     <th className={thClass}>Date</th>
-                    <th className={thClass}>Time Worked</th>
+                    <th className={thClass}>Task Time (reported)</th>
+                    <th className={thClass}>Session Time (official)</th>
                     <th className={thClass}>Expected</th>
                     <th className={thClass}>Status</th>
                   </tr>
@@ -1078,10 +1117,12 @@ export default async function AttendanceAdminPage({
                 <tbody>
                   {perfDates.map((d) => {
                     const mins = perfDailyMinutes.get(d) ?? 0;
+                    const taskMins = Math.round((perfTaskTotals.taskTimeByDate.get(d) ?? 0) / 60);
                     const cmp = compareToExpected(mins);
                     return (
                       <tr key={d} className={tbodyRowClass}>
                         <td className={`${tdClass} font-medium text-slate-800`}>{d}</td>
+                        <td className={`${numTdClass} font-medium text-slate-900`}>{formatHM(taskMins)}</td>
                         <td className={`${numTdClass} font-medium text-amber-700`}>{formatHM(mins)}</td>
                         <td className={`${numTdClass} text-slate-400`}>{formatHM(EXPECTED_WORK_MINUTES)}</td>
                         <td className={tdClass}>
@@ -1109,7 +1150,7 @@ export default async function AttendanceAdminPage({
                     );
                   })}
                   {perfDates.length === 0 && (
-                    <tr><td colSpan={4} className={emptyRowClass}>No sessions in this range.</td></tr>
+                    <tr><td colSpan={5} className={emptyRowClass}>No sessions or reports in this range.</td></tr>
                   )}
                 </tbody>
               </table>
