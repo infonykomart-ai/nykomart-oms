@@ -352,6 +352,12 @@ export function reconcileWorkedDaysByEmployee(input: {
   nowMs: number;
   /** Inclusive IST dates ("YYYY-MM-DD") to produce figures for. */
   dates: string[];
+  /**
+   * Per-employee, per-date attendance bounds keyed `"<employeeId>|<date>"` —
+   * each employee has their own punch in/out, so one date's bounds cannot be
+   * shared across the ranking.
+   */
+  dayBoundsByEmployeeDate?: Map<string, { from: number; to: number }>;
 }): Map<string, Map<string, DayWorked>> {
   const sessionsByEmployee = new Map<string, WorkSession[]>();
   for (const session of input.sessions ?? []) {
@@ -370,6 +376,15 @@ export function reconcileWorkedDaysByEmployee(input: {
     breaksByEmployee.set(brk.employeeId, list);
   }
 
+  const boundsByEmployee = new Map<string, Map<string, { from: number; to: number }>>();
+  for (const [key, value] of input.dayBoundsByEmployeeDate ?? []) {
+    const [employeeId, date] = key.split("|");
+    if (!employeeId || !date) continue;
+    const byDate = boundsByEmployee.get(employeeId) ?? new Map<string, { from: number; to: number }>();
+    byDate.set(date, value);
+    boundsByEmployee.set(employeeId, byDate);
+  }
+
   const out = new Map<string, Map<string, DayWorked>>();
   const employeeIds = new Set([...sessionsByEmployee.keys(), ...breaksByEmployee.keys()]);
   for (const employeeId of employeeIds) {
@@ -377,7 +392,8 @@ export function reconcileWorkedDaysByEmployee(input: {
       sessionsByEmployee.get(employeeId) ?? [],
       breaksByEmployee.get(employeeId) ?? [],
       input.dates ?? [],
-      input.nowMs
+      input.nowMs,
+      boundsByEmployee.get(employeeId)
     );
     if (days.size > 0) out.set(employeeId, days);
   }
