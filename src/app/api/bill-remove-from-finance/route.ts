@@ -1,10 +1,16 @@
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit/log-audit";
-import { requireCapability } from "@/lib/auth/require-capability";
+import { requireCapability, UnauthorizedError, ForbiddenError } from "@/lib/auth/require-capability";
 
 export async function POST(request: Request) {
-  const employee = await requireCapability("permissions_admin");
-  if (employee.error) return new Response(employee.error, { status: 403 });
+  let employee;
+  try {
+    employee = await requireCapability("permissions_admin");
+  } catch (err) {
+    if (err instanceof UnauthorizedError) return new Response("Not signed in.", { status: 401 });
+    if (err instanceof ForbiddenError) return new Response("Forbidden.", { status: 403 });
+    throw err;
+  }
 
   const { bill_pass_register_id } = await request.json();
 
@@ -17,7 +23,7 @@ export async function POST(request: Request) {
   // Fetch the bill to check its source and status
   const { data: bill, error: billError } = await supabase
     .from("bill_pass_register")
-    .select("id, company_id, source, total_paid")
+    .select("id, company_id, source, total_paid, invoice_no, vendor_invoice_no")
     .eq("id", bill_pass_register_id)
     .single();
 

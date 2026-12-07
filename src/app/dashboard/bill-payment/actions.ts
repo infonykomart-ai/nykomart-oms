@@ -10,6 +10,7 @@
 // total_paid as the SUM of it on every insert, so the two can never drift.
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
+import { logAudit } from "@/lib/audit/log-audit";
 import { revalidatePath } from "next/cache";
 
 export type RecordPaymentState = { error: string | null; success: boolean };
@@ -206,7 +207,7 @@ export async function removeBillFromFinance(_prev: RemoveBillState, formData: Fo
 
   const { data: bill, error: billError } = await supabase
     .from("bill_pass_register")
-    .select("id, company_id, source, total_paid")
+    .select("id, company_id, source, total_paid, invoice_no, vendor_invoice_no")
     .eq("id", billId)
     .single();
   if (billError || !bill) return { error: "Bill not found.", success: false };
