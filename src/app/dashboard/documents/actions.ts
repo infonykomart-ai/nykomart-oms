@@ -2831,15 +2831,31 @@ async function loadPurchaseBillGroupShares(
   const invoiceNo = (bill.vendor_invoice_no ?? "").trim();
   if (!invoiceNo || !bill.vendor_party_id) return null;
 
-  let query = supabase
+  // Exact number match on the already-trimmed invoice number: with ilike, a
+  // bill numbered "76" also picked up "176" or "76/A" and re-split their
+  // amounts. The DATE is required for the sibling lookup as well — a vendor
+  // reuses numbers across financial years, so an undated bill is resolved as
+  // just its own row instead of pulling in same-number bills from other years.
+  type GroupBill = { id: string; g_total_plus_gst: number | null; total_amount: number | null };
+  let bills: GroupBill[] = [];
+  const { data: own } = await supabase
     .from("purchase_bills")
     .select("id, g_total_plus_gst, total_amount")
-    .eq("vendor_party_id", bill.vendor_party_id)
-    .ilike("vendor_invoice_no", invoiceNo);
-  // Only when the date is known: an undated row could belong to another year.
-  if (bill.vendor_invoice_date) query = query.eq("vendor_invoice_date", bill.vendor_invoice_date);
-  const { data: bills } = await query;
-  if (!bills?.length) return null;
+    .eq("id", bill.id)
+    .maybeSingle();
+  if (own) bills = [own];
+  if (bill.vendor_invoice_date) {
+    const { data: siblings } = await supabase
+      .from("purchase_bills")
+      .select("id, g_total_plus_gst, total_amount")
+      .eq("vendor_party_id", bill.vendor_party_id)
+      .eq("vendor_invoice_no", invoiceNo)
+      .eq("vendor_invoice_date", bill.vendor_invoice_date);
+    const byId = new Map(bills.map((b) => [b.id, b]));
+    for (const s of siblings ?? []) byId.set(s.id, s);
+    bills = Array.from(byId.values());
+  }
+  if (bills.length === 0) return null;
 
   const weights = new Map(bills.map((b) => [b.id, Number(b.g_total_plus_gst ?? b.total_amount ?? 0)]));
   const { data: mirrors } = await supabase
