@@ -55,6 +55,8 @@ import { groupBills } from "@/lib/bill-grouping";
 import { round2 } from "@/lib/round-off";
 import { apportionByWeight, nextGroupTotal } from "@/lib/ledger/apportion";
 import { checkPostAmount } from "@/lib/ledger/post-amount";
+// 2026-12-07 — party + exact invoice no. + required date, defined once.
+import { resolvePurchaseInvoiceItemIds } from "@/lib/ledger/bill-finance-rows";
 import { resolveOrderByReference, sanitizeSearchTerm } from "@/lib/orders/find-order";
 // 2026-10-21 — the field-by-field diff written to the audit chain (pure, so it
 // is testable outside this server-action module).
@@ -2138,17 +2140,13 @@ export async function sendPurchaseBillInvoiceToFinance(
   // (the same identity the duplicate guard and the merge key use), and only
   // when the date is known — an undated row could belong to another year.
   let invoiceRows: PbRow[] = billRows;
-  if (first.vendor_invoice_date) {
-    const { data: siblings } = await supabase
-      .from("purchase_bills")
-      .select(selectCols)
-        .eq("vendor_party_id", partyId)
-        .eq("vendor_invoice_no", invoiceNo)
-        .eq("vendor_invoice_date", first.vendor_invoice_date);
-    if (siblings && siblings.length > 0) {
-      const byId = new Map<string, PbRow>();
-      for (const r of [...billRows, ...(siblings as PbRow[])]) byId.set(r.id, r);
-      invoiceRows = Array.from(byId.values());
+  {
+    const siblingIds = await resolvePurchaseInvoiceItemIds(supabase, first);
+    const known = new Set(billRows.map((r) => r.id));
+    const missing = siblingIds.filter((id) => !known.has(id));
+    if (missing.length > 0) {
+      const { data: siblings } = await supabase.from("purchase_bills").select(selectCols).in("id", missing);
+      if (siblings && siblings.length > 0) invoiceRows = [...billRows, ...(siblings as PbRow[])];
     }
   }
   const invoiceItemIds = invoiceRows.map((r) => r.id);
@@ -2408,17 +2406,8 @@ export async function moveBillFinanceCompany(_prev: SimpleResult, formData: Form
       // matched "176" or "76/A" and would have moved another document's rows.
       // The DATE is required as well — a vendor reuses numbers across financial
       // years, so an undated invoice moves only its own row rather than guess.
-      let purchaseBills: { id: string }[] = pb ? [pb] : [];
-      if (pb?.vendor_invoice_date) {
-        const { data: siblings } = await supabase
-          .from("purchase_bills")
-          .select("id")
-          .eq("vendor_party_id", pbPartyId)
-          .eq("vendor_invoice_no", pbInvoiceNo.trim())
-          .eq("vendor_invoice_date", pb.vendor_invoice_date);
-        if (siblings && siblings.length > 0) purchaseBills = siblings;
-      }
-      purchaseBillIds = purchaseBills.map((s) => s.id);
+      // Party + exact number + required date — see resolvePurchaseInvoiceItemIds.
+      purchaseBillIds = pb ? await resolvePurchaseInvoiceItemIds(supabase, pb) : [];
       if (purchaseBillIds.length > 0) {
         const { data: linked } = await supabase
           .from("bill_pass_register")
@@ -2831,30 +2820,15 @@ async function loadPurchaseBillGroupShares(
   const invoiceNo = (bill.vendor_invoice_no ?? "").trim();
   if (!invoiceNo || !bill.vendor_party_id) return null;
 
-  // Exact number match on the already-trimmed invoice number: with ilike, a
-  // bill numbered "76" also picked up "176" or "76/A" and re-split their
-  // amounts. The DATE is required for the sibling lookup as well — a vendor
-  // reuses numbers across financial years, so an undated bill is resolved as
-  // just its own row instead of pulling in same-number bills from other years.
+  // The sibling rule (party + exact number + required date) lives in
+  // resolvePurchaseInvoiceItemIds — this used to be a fourth copy of it.
   type GroupBill = { id: string; g_total_plus_gst: number | null; total_amount: number | null };
-  let bills: GroupBill[] = [];
-  const { data: own } = await supabase
+  const itemIds = await resolvePurchaseInvoiceItemIds(supabase, bill);
+  const { data: billsRaw } = await supabase
     .from("purchase_bills")
     .select("id, g_total_plus_gst, total_amount")
-    .eq("id", bill.id)
-    .maybeSingle();
-  if (own) bills = [own];
-  if (bill.vendor_invoice_date) {
-    const { data: siblings } = await supabase
-      .from("purchase_bills")
-      .select("id, g_total_plus_gst, total_amount")
-      .eq("vendor_party_id", bill.vendor_party_id)
-      .eq("vendor_invoice_no", invoiceNo)
-      .eq("vendor_invoice_date", bill.vendor_invoice_date);
-    const byId = new Map(bills.map((b) => [b.id, b]));
-    for (const s of siblings ?? []) byId.set(s.id, s);
-    bills = Array.from(byId.values());
-  }
+    .in("id", itemIds);
+  const bills = (billsRaw ?? []) as GroupBill[];
   if (bills.length === 0) return null;
 
   const weights = new Map(bills.map((b) => [b.id, Number(b.g_total_plus_gst ?? b.total_amount ?? 0)]));

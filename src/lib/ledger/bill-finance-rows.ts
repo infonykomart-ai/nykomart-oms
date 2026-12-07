@@ -30,6 +30,48 @@ export type FinanceBillRow = {
 /** PostgREST URL length safety — invoice item rows are looked up in batches. */
 const ID_CHUNK = 100;
 
+/** The Purchase Bill identity that defines ONE invoice document. */
+export type PurchaseInvoiceSeed = {
+  id: string;
+  vendor_party_id?: string | null;
+  vendor_invoice_no?: string | null;
+  vendor_invoice_date?: string | null;
+};
+
+/**
+ * Every purchase_bills item row of ONE vendor invoice document.
+ *
+ * ONE invoice = ONE document, identified by party + vendor invoice no. +
+ * invoice date — the same identity the duplicate guard, the merge key and
+ * "Change company" use. This is the ONLY place that rule is written down.
+ *
+ * The number is matched EXACTLY, never with ilike: a pattern like "76" would
+ * also pick up "176" or "76/A", another vendor invoice entirely. The stored
+ * number is already trimmed on save, so trimming the seed is enough.
+ *
+ * The DATE is required for the sibling lookup: a vendor reuses numbers across
+ * financial years, so an undated seed resolves to just its own row rather than
+ * guessing which year it belongs to.
+ *
+ * The seed row is always included (and first), so every caller can treat the
+ * result as "this document" even when no sibling exists.
+ */
+export async function resolvePurchaseInvoiceItemIds(
+  client: Client,
+  seed: PurchaseInvoiceSeed
+): Promise<string[]> {
+  const invoiceNo = (seed.vendor_invoice_no ?? "").trim();
+  if (!seed.vendor_party_id || !invoiceNo || !seed.vendor_invoice_date) return [seed.id];
+
+  const { data: siblings } = await client
+    .from("purchase_bills")
+    .select("id")
+    .eq("vendor_party_id", seed.vendor_party_id)
+    .eq("vendor_invoice_no", invoiceNo)
+    .eq("vendor_invoice_date", seed.vendor_invoice_date);
+  return Array.from(new Set([seed.id, ...(siblings ?? []).map((s) => s.id)]));
+}
+
 /**
  * Every Finance-Register row that belongs to `bill`'s document.
  * Never partial: `bill` itself is always included, even when nothing else is
@@ -49,23 +91,9 @@ export async function resolveFinanceBillRows(client: Client, bill: FinanceBillRo
       .maybeSingle();
     const invoiceNo = (pb?.vendor_invoice_no ?? "").trim();
     if (pb?.vendor_party_id && invoiceNo) {
-      // Exact match, not ilike: a pattern like "76" would also pick up "176"
-      // or "76/A" — another vendor invoice entirely — and remove its rows too.
-      // The stored number is already trimmed on save, so the only normalisation
-      // needed is the trim above.
-      let itemIds: string[] = [pb.id];
-      if (pb.vendor_invoice_date) {
-        const { data: siblings } = await client
-          .from("purchase_bills")
-          .select("id")
-          .eq("vendor_party_id", pb.vendor_party_id)
-          .eq("vendor_invoice_no", invoiceNo)
-          .eq("vendor_invoice_date", pb.vendor_invoice_date);
-        itemIds = Array.from(new Set([...(siblings ?? []).map((s) => s.id), pb.id]));
-      }
-      // No invoice date = no way to tell this document from the same number in
-      // another financial year, so only this row (and its own finance mirror)
-      // is removed. Never guess siblings without the date.
+      // Party + exact number + required date — see resolvePurchaseInvoiceItemIds.
+      // With no date, only this row (and its own finance mirror) is resolved.
+      const itemIds = await resolvePurchaseInvoiceItemIds(client, pb);
       const collected: FinanceBillRow[] = [];
       for (let i = 0; i < itemIds.length; i += ID_CHUNK) {
         const { data } = await client
