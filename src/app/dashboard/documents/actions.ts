@@ -2142,9 +2142,9 @@ export async function sendPurchaseBillInvoiceToFinance(
     const { data: siblings } = await supabase
       .from("purchase_bills")
       .select(selectCols)
-      .eq("vendor_party_id", partyId)
-      .ilike("vendor_invoice_no", invoiceNo)
-      .eq("vendor_invoice_date", first.vendor_invoice_date);
+        .eq("vendor_party_id", partyId)
+        .eq("vendor_invoice_no", invoiceNo)
+        .eq("vendor_invoice_date", first.vendor_invoice_date);
     if (siblings && siblings.length > 0) {
       const byId = new Map<string, PbRow>();
       for (const r of [...billRows, ...(siblings as PbRow[])]) byId.set(r.id, r);
@@ -2404,14 +2404,21 @@ export async function moveBillFinanceCompany(_prev: SimpleResult, formData: Form
       // companies (the bug this round fixes) could not be moved as a whole and
       // kept half of itself behind. The invoice DATE keeps the sibling set to
       // one real document — a vendor can reuse a number in another year.
-      let siblingQuery = supabase
-        .from("purchase_bills")
-        .select("id")
-        .eq("vendor_party_id", pbPartyId)
-        .ilike("vendor_invoice_no", pbInvoiceNo);
-      if (pb?.vendor_invoice_date) siblingQuery = siblingQuery.eq("vendor_invoice_date", pb.vendor_invoice_date);
-      const { data: siblings } = await siblingQuery;
-      purchaseBillIds = (siblings ?? []).map((s) => s.id);
+      // Exact number match, never a pattern: with ilike, invoice "76" also
+      // matched "176" or "76/A" and would have moved another document's rows.
+      // The DATE is required as well — a vendor reuses numbers across financial
+      // years, so an undated invoice moves only its own row rather than guess.
+      let purchaseBills: { id: string }[] = pb ? [pb] : [];
+      if (pb?.vendor_invoice_date) {
+        const { data: siblings } = await supabase
+          .from("purchase_bills")
+          .select("id")
+          .eq("vendor_party_id", pbPartyId)
+          .eq("vendor_invoice_no", pbInvoiceNo.trim())
+          .eq("vendor_invoice_date", pb.vendor_invoice_date);
+        if (siblings && siblings.length > 0) purchaseBills = siblings;
+      }
+      purchaseBillIds = purchaseBills.map((s) => s.id);
       if (purchaseBillIds.length > 0) {
         const { data: linked } = await supabase
           .from("bill_pass_register")
