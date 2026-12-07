@@ -11,6 +11,7 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit/log-audit";
+import { resolveFinanceBillRows } from "@/lib/ledger/bill-finance-rows";
 import { revalidatePath } from "next/cache";
 
 export type RecordPaymentState = { error: string | null; success: boolean };
@@ -203,11 +204,15 @@ export async function removeBillFromFinance(_prev: RemoveBillState, formData: Fo
   const supabase = createServiceRoleClient();
 
   const billId = str(formData, "bill_pass_register_id");
+  // 2026-12-07 — "unlink from all companies": remove this invoice's WHOLE
+  // finance footprint (every item row, in every company this login can reach)
+  // instead of just the row clicked. See src/lib/ledger/bill-finance-rows.ts.
+  const allCompanies = str(formData, "all_companies") === "1";
   if (!billId) return { error: "Bill not specified.", success: false };
 
   const { data: bill, error: billError } = await supabase
     .from("bill_pass_register")
-    .select("id, company_id, source, total_paid, invoice_no, vendor_invoice_no")
+    .select("id, company_id, source, source_id, party_id, vendor_invoice_no, invoice_date, total_paid, invoice_no")
     .eq("id", billId)
     .single();
   if (billError || !bill) return { error: "Bill not found.", success: false };
@@ -215,21 +220,12 @@ export async function removeBillFromFinance(_prev: RemoveBillState, formData: Fo
     return { error: "You don't have access to this bill's company.", success: false };
   }
 
-  // 2026-12-05 — blocks if payments recorded, to preserve audit integrity.
-  // Only Admin can override if truly needed.
-  if (Number(bill.total_paid ?? 0) > 0 && !employee.capabilities.includes("permissions_admin")) {
-    return {
-      error: "Payments have been recorded against this bill, so it's locked — only an Admin can remove it.",
-      success: false,
-    };
-  }
-
   // Decide whether we can delete the mirror row or must block.
   // source = 'purchase_bill' / 'freight_bill' / 'duty_tax_bill' are auto-created,
   // so we delete their mirror row (source row stays intact).
   // source IS NULL means manual entry — safe to delete directly.
   // Any other source is refused to prevent accidental data loss.
-    let mirrorDeleteOk = false;
+  let mirrorDeleteOk = false;
   if (bill.source === "purchase_bill" || bill.source === "freight_bill" || bill.source === "duty_tax_bill") {
     mirrorDeleteOk = true;
   } else if (!bill.source) {
@@ -241,17 +237,32 @@ export async function removeBillFromFinance(_prev: RemoveBillState, formData: Fo
       success: false,
     };
   }
-  // For auto-created bills (purchase_bill/freight_bill/duty_tax_bill),
-  // delete the mirrored bill_pass_register row only (keep the source purchase_bills row).
-  // For manual entries (source IS NULL), delete the bill_pass_register row directly.
-  if (bill.source === "purchase_bill" || bill.source === "freight_bill" || bill.source === "duty_tax_bill") {
-    const { error } = await supabase.from("bill_pass_register").delete().eq("id", billId);
-    if (error) return { error: error.message, success: false };
-  } else {
-    // source is null/undefined — manual entry, safe to delete directly
-    const { error } = await supabase.from("bill_pass_register").delete().eq("id", billId);
-    if (error) return { error: error.message, success: false };
+
+  // Which rows go? One row, or the whole document across every company.
+  const rows = allCompanies ? await resolveFinanceBillRows(supabase, bill) : [bill];
+  const targets = rows.filter((r) => employee.companyIds.includes(r.company_id));
+  if (targets.length === 0) {
+    return { error: "This bill is not in a company you have access to.", success: false };
   }
+
+  // 2026-12-05 — blocks if payments recorded, to preserve audit integrity.
+  // Only Admin can override if truly needed.
+  if (
+    targets.some((r) => Number(r.total_paid ?? 0) > 0) &&
+    !employee.capabilities.includes("permissions_admin")
+  ) {
+    return {
+      error: "Payments have been recorded against this bill, so it's locked — only an Admin can remove it.",
+      success: false,
+    };
+  }
+
+  // For auto-created bills (purchase_bill/freight_bill/duty_tax_bill) this
+  // deletes the mirrored bill_pass_register row(s) only — the source
+  // purchase_bills / freight_bills row is kept. Manual entries delete directly.
+  const removedIds = targets.map((r) => r.id);
+  const { error } = await supabase.from("bill_pass_register").delete().in("id", removedIds);
+  if (error) return { error: error.message, success: false };
 
   // 2026-12-05 — log the removal to audit_log for the Admin trail.
   await logAudit(supabase, {
@@ -262,7 +273,14 @@ export async function removeBillFromFinance(_prev: RemoveBillState, formData: Fo
     entityType: "bill_pass_register",
     entityId: billId,
     entityLabel: bill.invoice_no ?? bill.vendor_invoice_no ?? billId,
-    changes: { source: bill.source, total_paid: bill.total_paid, removedBy: employee.name },
+    changes: {
+      source: bill.source,
+      total_paid: bill.total_paid,
+      removedBy: employee.name,
+      all_companies: allCompanies,
+      removed_count: removedIds.length,
+      removed_company_ids: Array.from(new Set(targets.map((r) => r.company_id))),
+    },
   });
 
   revalidatePath("/dashboard/bill-payment");

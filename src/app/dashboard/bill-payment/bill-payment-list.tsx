@@ -186,6 +186,29 @@ export type PayableBillRow = {
 
 
 
+/**
+ * 2026-12-07 — "remove from all companies": ask the server to delete this
+ * invoice's WHOLE Finance-Register footprint (every item row, in every company
+ * this login can reach) instead of just the row clicked. The server resolves the
+ * rows and re-checks payments/permissions; this only confirms and reports.
+ */
+function removeBillFromFinanceRegister(billPassRegisterId: string, allCompanies: boolean): void {
+  const message = allCompanies
+    ? "Remove this invoice from the Finance Register in ALL companies?\n\nEvery item row of this invoice will be deleted from the Finance Register in every company you can access. The Purchase Bill itself is kept — only its finance entries are unlinked."
+    : "Are you sure you want to remove this bill from the Finance Register?";
+  if (!window.confirm(message)) return;
+  void fetch("/api/bill-remove-from-finance", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bill_pass_register_id: billPassRegisterId, all_companies: allCompanies }),
+  })
+    .then(async (res) => {
+      if (!res.ok) throw new Error((await res.text()) || "Failed to remove bill from finance");
+      window.location.reload();
+    })
+    .catch((err: unknown) => alert(err instanceof Error ? err.message : "Failed to remove bill from finance"));
+}
+
 export function BillPaymentList({
 
   bills,
@@ -997,29 +1020,37 @@ function GroupRow({
                     )}
           {/* 2026-12-05 — Remove from Finance Register button for wrong entries. */}
         {/* always show Remove From Finance button; server validates which bills can be removed */}
+          {/* 2026-12-07 — "all companies": a Purchase/Printing invoice is ONE
+              document stored as one finance row per item, and older invoices can
+              sit split across companies — removing only the clicked row left the
+              rest of the invoice payable everywhere (see
+              src/lib/ledger/bill-finance-rows.ts). The second button removes the
+              whole document from every company this login can reach. */}
           {(
             (first.source &&
               (first.source === "purchase_bill" || first.source === "freight_bill" || first.source === "duty_tax_bill")) ||
             (!first.source)
           ) && (
-            <button
-              type="button"
-              onClick={() => {
-                if (window.confirm('Are you sure you want to remove this bill from the Finance Register?')) {
-                  fetch('/api/bill-remove-from-finance', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ bill_pass_register_id: first.id })
-                  })
-                  .then(() => window.location.reload())
-                  .catch(() => alert('Failed to remove bill from finance'));
-                }
-              }}
-              className="text-xs font-semibold text-red-600 hover:underline"
-              title="Remove from Finance Register"
-            >
-              🗑 Remove From Finance
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => removeBillFromFinanceRegister(first.id, false)}
+                className="text-xs font-semibold text-red-600 hover:underline"
+                title="Remove this entry from the Finance Register"
+              >
+                🗑 Remove From Finance
+              </button>
+              {first.source === "purchase_bill" && first.source_id && (
+                <button
+                  type="button"
+                  onClick={() => removeBillFromFinanceRegister(first.id, true)}
+                  className="text-xs font-semibold text-red-700 hover:underline"
+                  title="Remove every item row of this invoice from the Finance Register in all companies"
+                >
+                  🗑 Remove From All Companies
+                </button>
+              )}
+            </>
           )}
         </td>
       </tr>
