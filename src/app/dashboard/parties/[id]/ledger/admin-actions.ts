@@ -23,10 +23,15 @@
 //    source document — the note shown in the UI says to prefer fixing the
 //    Purchase/Courier/Duty Bill at its source screen when the amount
 //    itself is wrong, so the two don't drift for long.
-//  - DELETE a bill: source IS NULL only, same as everywhere else in this
-//    app — deleting a mirrored row here would desync it from its source
-//    document (the bill would resurrect in Approvals/Bill Payment from the
-//    source), so mirrors must be deleted at their source screen.
+//  - DELETE a bill: manual/imported rows (source IS NULL) are deleted
+//    directly. Auto-mirrored rows (purchase_bill/freight_bill/duty_tax_bill)
+//    are UNLINKED here — the finance row and its payments go, the source
+//    Purchase/Courier/Duty bill is kept — the same rule Remove From Finance
+//    uses (bill-payment/actions.ts). That is what makes a wrong duty/courier
+//    entry fixable: without it the row could never leave the Finance ledger,
+//    and the source screen refuses to save while it is in there. Any other
+//    source (salary_payment/employee_advance) has no such unlink path and
+//    stays refused.
 //  - EDIT/DELETE a payment: always allowed for Admin — a payment is a
 //    standalone ledger event with no mirror anywhere. After either, the
 //    bill's total_paid is recomputed FROM the payments ledger (same
@@ -36,6 +41,7 @@
 import { revalidatePath } from "next/cache";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
+import { logAudit } from "@/lib/audit/log-audit";
 
 export type LedgerAdminState = { error: string | null; success: boolean };
 
@@ -97,7 +103,11 @@ export async function adminEditBill(_prev: LedgerAdminState, formData: FormData)
   return { error: null, success: true };
 }
 
-/** Admin delete of one bill — manual/imported rows only (source IS NULL). */
+/**
+ * Admin delete of one bill. Manual/imported rows (source IS NULL) go directly;
+ * an auto-mirrored row (purchase_bill/freight_bill/duty_tax_bill) is unlinked
+ * from the Finance ledger instead, keeping its source document.
+ */
 export async function adminDeleteBill(billId: string, partyId: string): Promise<LedgerAdminState> {
   const employee = await requireCapability("employee_admin");
   const supabase = createServiceRoleClient();
@@ -110,9 +120,12 @@ export async function adminDeleteBill(billId: string, partyId: string): Promise<
   if (!bill || !employee.companyIds.includes(bill.company_id)) {
     return { error: "Bill not found or not in a company you can access.", success: false };
   }
-  if (bill.source) {
+  // 2026-12-08 — mirrors can be UNLINKED (see this file's header): the
+  // finance row + its payments are deleted, the source document is kept.
+  const MIRROR_SOURCES = ["purchase_bill", "freight_bill", "duty_tax_bill"];
+  if (bill.source && !MIRROR_SOURCES.includes(bill.source)) {
     return {
-      error: `This is an auto-mirrored ${bill.source.replace(/_/g, " ")} entry — delete it at its source screen (Purchase/Courier/Duty Bill) instead, so the two records stay in sync.`,
+      error: `This is an auto-mirrored ${bill.source.replace(/_/g, " ")} entry — delete it at its source screen instead, so the two records stay in sync.`,
       success: false,
     };
   }
@@ -127,6 +140,20 @@ export async function adminDeleteBill(billId: string, partyId: string): Promise<
 
   const { error } = await supabase.from("bill_pass_register").delete().eq("id", billId);
   if (error) return { error: error.message, success: false };
+
+  // Only an unlink is logged — a manual row had no mirror to keep in sync.
+  if (bill.source) {
+    await logAudit(supabase, {
+      companyId: bill.company_id,
+      employeeId: employee.id,
+      employeeName: employee.name,
+      action: "bill_pass_register.removed_from_finance",
+      entityType: "bill_pass_register",
+      entityId: billId,
+      entityLabel: bill.invoice_no ?? billId,
+      changes: { source: bill.source, removedBy: employee.name, via: "party_ledger_admin_delete" },
+    });
+  }
 
   await revalidateLedgers(supabase, partyId);
   return { error: null, success: true };

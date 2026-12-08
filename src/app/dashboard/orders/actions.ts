@@ -21,7 +21,8 @@ import { autoCreateDailyWorkLog } from "@/app/dashboard/orders/new/actions";
 import { todayIST } from "@/lib/attendance/ist-date";
 // 2026-12-05e — Employee Work Report RPC integration
 import { logOrderUpdate, logOrderHold, logOrderCancel, logOrderReturn, logCloseupPhoto, logSystemActivity, logRefundProcess } from "@/lib/work-report/client";
-// 2026-11-26 — audit 3.8: a stock action that fails after the order save used// to leave no trace at all. These paths now write a system entry.
+// 2026-11-26 — audit 3.8: a stock action that fails after the order save used
+// to leave no trace at all. These paths now write a system entry.
 import { logEntryError } from "@/lib/error-log/log-entry-error";
 import { setOrderStatus } from "@/lib/orders/set-order-status";
 // 2026-12-04 — automation rules v1 trigger (see db/2026-08-24-automation-rules.sql).
@@ -238,9 +239,13 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
 
     if (error) return { error: error.message, success: false };
 
-  // 2026-12-04e — auto-create a Daily Work Report draft for the order update activity  // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable  const logDate = todayIST();  await autoCreateDailyWorkLog(supabase, employee.id, "Order Update", `Order updated: ${existing.ref_no}`, logDate);
+  // 2026-12-04e — auto-create a Daily Work Report draft for the order update activity
+  // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable
+  const logDate = todayIST();
+  await autoCreateDailyWorkLog(supabase, employee.id, "Order Update", `Order updated: ${existing.ref_no}`, logDate);
 
-  // 2026-12-05e — Log Employee Work Report for order update activity  await logOrderUpdate(employee.id, employee.name, orderId, existing.ref_no);
+  // 2026-12-05e — Log Employee Work Report for order update activity
+  await logOrderUpdate(employee.id, employee.name, orderId, existing.ref_no);
 
   // 2026-11-22b — Phase 3. orders.photo_urls stays authoritative; this
   // mirrors its close-up entries into order_attachments so every reader has
@@ -314,7 +319,9 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
       toStatus: nextStatus || existing.status,
       actorEmployeeId: employee.id,
     });
-    // 2026-12-05e — Log system activity for WhatsApp status message    await logSystemActivity(
+
+    // 2026-12-05e — Log system activity for WhatsApp status message
+    await logSystemActivity(
       employee.name,
       "whatsapp",
       "status_message",
@@ -515,7 +522,8 @@ export async function holdOrder(orderId: string): Promise<SimpleResult> {
       reason: "Order put on hold",
     });
     } catch (error) {
-    // The status change is saved; only the stock release failed. Record it so    // the reservation drift has a visible owner (audit 3.8).
+    // The status change is saved; only the stock release failed. Record it so
+    // the reservation drift has a visible owner (audit 3.8).
     await logEntryError(supabase, {
       companyId: order.company_id,
       source: "system",
@@ -524,8 +532,13 @@ export async function holdOrder(orderId: string): Promise<SimpleResult> {
       referenceId: orderId,
       raisedByEmployeeId: employee.id,
       raisedByName: employee.name,
-    });  }
-  // 2026-12-04e — auto-create a Daily Work Report draft for the hold activity  // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable  const logDate = todayIST();  await autoCreateDailyWorkLog(supabase, employee.id, "Hold", `Order put on hold: ${order.ref_no}`, logDate);
+    });
+  }
+
+  // 2026-12-04e — auto-create a Daily Work Report draft for the hold activity
+  // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable
+  const logDate = todayIST();
+  await autoCreateDailyWorkLog(supabase, employee.id, "Hold", `Order put on hold: ${order.ref_no}`, logDate);
 
   // 2026-12-05e — Log Employee Work Report for hold activity
   await logOrderHold(employee.id, employee.name, orderId, order.ref_no);
@@ -677,7 +690,10 @@ export async function cancelOrder(orderId: string): Promise<SimpleResult> {
     });
   }
 
-    // 2026-12-04e — auto-create a Daily Work Report draft for the cancellation activity  // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable  const logDate = todayIST();  await autoCreateDailyWorkLog(supabase, employee.id, "Cancellation", `Order cancelled: ${order.ref_no}`, logDate);
+    // 2026-12-04e — auto-create a Daily Work Report draft for the cancellation activity
+  // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable
+  const logDate = todayIST();
+  await autoCreateDailyWorkLog(supabase, employee.id, "Cancellation", `Order cancelled: ${order.ref_no}`, logDate);
 
   // 2026-12-05e — Log Employee Work Report for cancellation activity
   await logOrderCancel(employee.id, employee.name, orderId, order.ref_no);
@@ -742,7 +758,10 @@ export async function returnOrder(orderId: string): Promise<SimpleResult> {
     });
   }
 
-  // 2026-12-04e — auto-create a Daily Work Report draft for the return activity  // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable  const logDate = todayIST();  await autoCreateDailyWorkLog(supabase, employee.id, "Return", `Order returned: ${order.ref_no}`, logDate);
+  // 2026-12-04e — auto-create a Daily Work Report draft for the return activity
+  // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable
+  const logDate = todayIST();
+  await autoCreateDailyWorkLog(supabase, employee.id, "Return", `Order returned: ${order.ref_no}`, logDate);
 
   // 2026-12-05e — Log Employee Work Report for return activity
   await logOrderReturn(employee.id, employee.name, orderId, order.ref_no);

@@ -972,6 +972,7 @@ async function PartyLedgerInner(
                                   total_amt: Number(billById.get(t.billIds[0])?.total_amt ?? 0),
                                   credit_note_amt: Number(billById.get(t.billIds[0])?.credit_note_amt ?? 0),
                                   remark: billById.get(t.billIds[0])?.remark ?? null,
+                                  source: billById.get(t.billIds[0])?.source ?? null,
                                 }}
                               />
                             )}

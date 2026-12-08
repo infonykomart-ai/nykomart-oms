@@ -21,7 +21,7 @@ export function LedgerBillAdminActions({
 }: {
   billId: string;
   partyId: string;
-  defaults: { invoice_no: string | null; vendor_invoice_no: string | null; invoice_date: string | null; invoice_recv_date: string | null; total_amt: number; credit_note_amt: number; remark: string | null };
+  defaults: { invoice_no: string | null; vendor_invoice_no: string | null; invoice_date: string | null; invoice_recv_date: string | null; total_amt: number; credit_note_amt: number; remark: string | null; source: string | null };
 }) {
   const [state, formAction, pending] = useActionState(adminEditBill, initialState);
   const [confirming, setConfirming] = useState(false);
@@ -76,7 +76,9 @@ export function LedgerBillAdminActions({
       </details>
       {confirming ? (
         <p className="mt-1.5 text-[11px] text-red-700">
-          Delete this bill and its payments permanently?{" "}
+          {defaults.source
+            ? `Remove this ${defaults.source.replace(/_/g, " ")} entry from the Finance ledger? The source document is kept, and this line's payments are deleted.`
+            : "Delete this bill and its payments permanently?"}{" "}
           <LedgerDeleteButton what="bill" id={billId} partyId={partyId} onDone={() => setConfirming(false)} />{" "}
           <button type="button" className="underline" onClick={() => setConfirming(false)}>
             Cancel

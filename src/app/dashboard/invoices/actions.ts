@@ -674,7 +674,8 @@ export async function generateInvoice(_prev: InvoiceFormState, formData: FormDat
       invoiceId: result.invoice.id,
       invoiceNo: result.invoice.invoice_no,
       warning: failed
-        ? `${failed} of ${orderIds.length} order${orderIds.length === 1 ? "" : "s"} could not be marked Dispatched — ` +          `set the status from the Orders page (the reason is in the error log).`
+        ? `${failed} of ${orderIds.length} order${orderIds.length === 1 ? "" : "s"} could not be marked Dispatched — ` +
+          `set the status from the Orders page (the reason is in the error log).`
         : undefined,
     },
   };
