@@ -6,20 +6,28 @@
 // and rendering lives in RangeReportPage.
 import { RANGE_REPORT_TYPES } from "@/lib/attendance/range-report";
 import { RangeReportPage } from "../range-report-page";
+import { OmsDaySection } from "./oms-day-section";
 
 export default async function DailyReportPage({
   searchParams,
 }: {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
+  // 2026-12-08 — the automatic OMS work report lives ON this page, under the
+  // attendance figures and sharing the same date/company/employee filters —
+  // no separate report page. Attendance answers "who was present", this half
+  // answers "what OMS work got done".
   return (
-    <RangeReportPage
-      searchParams={searchParams}
-      mode="date"
-      basePath="/dashboard/attendance/admin/daily-report"
-      heading="Daily Report"
-      reportTypes={RANGE_REPORT_TYPES}
-      defaultReport="day"
-    />
+    <div>
+      <RangeReportPage
+        searchParams={searchParams}
+        mode="date"
+        basePath="/dashboard/attendance/admin/daily-report"
+        heading="Daily Report"
+        reportTypes={RANGE_REPORT_TYPES}
+        defaultReport="day"
+      />
+      <OmsDaySection searchParams={searchParams} />
+    </div>
   );
 }
