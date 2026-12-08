@@ -3744,8 +3744,60 @@ export async function deleteFreightBill(id: string): Promise<SimpleResult> {
 
   const { data: assigned } = await supabase.from("freight_bill_awb_assignments").select("id").eq("freight_bill_id", id).limit(1).maybeSingle();
   if (assigned) return { error: "This Courier Bill has AWBs assigned to it — remove those assignments first.", success: false };
-  const { data: inFinance } = await supabase.from("bill_pass_register").select("id").eq("source", "freight_bill").eq("source_id", id).limit(1).maybeSingle();
-  if (inFinance) return { error: "This Courier Bill is already in the Finance ledger (Bill Pass Register) — remove that entry first.", success: false };
+  // 2026-12-08h — "yahi se delete nahi ho raha": this refused while the Finance
+  // entry existed, and the Party Ledger answered the same click with "delete it
+  // at its source screen instead" — a closed loop. Deleting the bill now takes
+  // its Finance entry out with it (the whole document, see
+  // resolveFinanceBillRows), so the two never desync. Recorded payments still
+  // have to be acknowledged on the Remove-from-Finance path instead.
+  const { data: mirror } = await supabase
+    .from("bill_pass_register")
+    .select("id, company_id, source, source_id, party_id, vendor_invoice_no, invoice_date, total_paid, invoice_no")
+    .eq("source", "freight_bill")
+    .eq("source_id", id)
+    .limit(1)
+    .maybeSingle();
+  if (mirror) {
+    const linkedRows = await resolveFinanceBillRows(supabase, mirror);
+    const linkedIds = Array.from(
+      new Set(linkedRows.filter((r) => employee.companyIds.includes(r.company_id)).map((r) => r.id))
+    );
+    if (linkedIds.length === 0) {
+      return { error: "This Courier Bill's Finance entry belongs to a company you don't have access to.", success: false };
+    }
+    const { data: pays } = await supabase
+      .from("bill_pass_register_payments")
+      .select("amount")
+      .in("bill_pass_register_id", linkedIds);
+    const payCount = (pays ?? []).length;
+    if (payCount > 0) {
+      return {
+        error: `This Courier Bill is in the Finance ledger with ${payCount} payment${payCount === 1 ? "" : "s"} recorded. Use “🔓 Remove from Finance & edit” and confirm the payments first — deleting that history must stay an explicit choice.`,
+        success: false,
+      };
+    }
+    const { error: unlinkError } = await supabase.from("bill_pass_register").delete().in("id", linkedIds);
+    if (unlinkError) return { error: unlinkError.message, success: false };
+    await logAudit(supabase, {
+      companyId: mirror.company_id,
+      employeeId: employee.id,
+      employeeName: employee.name,
+      action: "bill_pass_register.removed_from_finance",
+      entityType: "bill_pass_register",
+      entityId: mirror.id,
+      entityLabel: mirror.invoice_no ?? mirror.vendor_invoice_no ?? mirror.id,
+      changes: {
+        source: "freight_bill",
+        source_id: id,
+        removedBy: employee.name,
+        removed_via: "documents.courier_bill.delete",
+        removed_count: linkedIds.length,
+        removed_company_ids: Array.from(new Set(linkedRows.map((r) => r.company_id))),
+      },
+    });
+    revalidatePath("/dashboard/bill-payment");
+    revalidatePath("/dashboard/parties");
+  }
 
   const { data: bill } = await supabase.from("freight_bills").select("invoice_no").eq("id", id).maybeSingle();
   const { error } = await supabase.from("freight_bills").delete().eq("id", id);
@@ -4380,8 +4432,56 @@ export async function deleteDutyBill(id: string): Promise<SimpleResult> {
 
   const { data: assigned } = await supabase.from("duty_bill_awb_assignments").select("id").eq("duty_tax_bill_id", id).limit(1).maybeSingle();
   if (assigned) return { error: "This Duty & Tax Bill has AWBs assigned to it — remove those assignments first.", success: false };
-  const { data: inFinance } = await supabase.from("bill_pass_register").select("id").eq("source", "duty_tax_bill").eq("source_id", id).limit(1).maybeSingle();
-  if (inFinance) return { error: "This Duty & Tax Bill is already in the Finance ledger (Bill Pass Register) — remove that entry first.", success: false };
+  // 2026-12-08h — same as deleteFreightBill above: delete the bill AND its
+  // Finance entry together instead of refusing from both screens.
+  const { data: mirror } = await supabase
+    .from("bill_pass_register")
+    .select("id, company_id, source, source_id, party_id, vendor_invoice_no, invoice_date, total_paid, invoice_no")
+    .eq("source", "duty_tax_bill")
+    .eq("source_id", id)
+    .limit(1)
+    .maybeSingle();
+  if (mirror) {
+    const linkedRows = await resolveFinanceBillRows(supabase, mirror);
+    const linkedIds = Array.from(
+      new Set(linkedRows.filter((r) => employee.companyIds.includes(r.company_id)).map((r) => r.id))
+    );
+    if (linkedIds.length === 0) {
+      return { error: "This Duty & Tax Bill's Finance entry belongs to a company you don't have access to.", success: false };
+    }
+    const { data: pays } = await supabase
+      .from("bill_pass_register_payments")
+      .select("amount")
+      .in("bill_pass_register_id", linkedIds);
+    const payCount = (pays ?? []).length;
+    if (payCount > 0) {
+      return {
+        error: `This Duty & Tax Bill is in the Finance ledger with ${payCount} payment${payCount === 1 ? "" : "s"} recorded. Use “🔓 Remove from Finance & edit” and confirm the payments first — deleting that history must stay an explicit choice.`,
+        success: false,
+      };
+    }
+    const { error: unlinkError } = await supabase.from("bill_pass_register").delete().in("id", linkedIds);
+    if (unlinkError) return { error: unlinkError.message, success: false };
+    await logAudit(supabase, {
+      companyId: mirror.company_id,
+      employeeId: employee.id,
+      employeeName: employee.name,
+      action: "bill_pass_register.removed_from_finance",
+      entityType: "bill_pass_register",
+      entityId: mirror.id,
+      entityLabel: mirror.invoice_no ?? mirror.vendor_invoice_no ?? mirror.id,
+      changes: {
+        source: "duty_tax_bill",
+        source_id: id,
+        removedBy: employee.name,
+        removed_via: "documents.duty_bill.delete",
+        removed_count: linkedIds.length,
+        removed_company_ids: Array.from(new Set(linkedRows.map((r) => r.company_id))),
+      },
+    });
+    revalidatePath("/dashboard/bill-payment");
+    revalidatePath("/dashboard/parties");
+  }
 
   const { data: bill } = await supabase.from("duty_tax_bills").select("invoice_no").eq("id", id).maybeSingle();
   const { error } = await supabase.from("duty_tax_bills").delete().eq("id", id);
@@ -4431,7 +4531,12 @@ async function removeMirrorFromFinance(
   sourceId: string,
   confirmPaymentDeletion = false
 ): Promise<RemoveFromFinanceResult> {
-  const employee = await requireCapability("permissions_admin");
+  // 2026-12-08h — either admin capability: the Party Ledger's own Admin bill
+  // delete is gated on employee_admin, and an account holding only that one
+  // saw no button here while the ledger kept telling it to "delete it at its
+  // source screen". Gating this screen more narrowly than the screen it
+  // replaces is what made the bill undeletable from both ends.
+  const employee = await requireAnyCapability("permissions_admin", "employee_admin");
   const supabase = createServiceRoleClient();
   const label = source === "freight_bill" ? "Courier Bill" : "Duty & Tax Bill";
 
@@ -4530,7 +4635,7 @@ export async function removePurchaseBillFromFinance(
   billIds: string[],
   confirmPaymentDeletion = false
 ): Promise<RemoveFromFinanceResult> {
-  const employee = await requireCapability("permissions_admin");
+  const employee = await requireAnyCapability("permissions_admin", "employee_admin");
   const supabase = createServiceRoleClient();
   const ids = Array.from(
     new Set((billIds ?? []).filter((v): v is string => typeof v === "string" && v.length > 0))

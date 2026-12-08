@@ -639,6 +639,12 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
           // entry/updated stamps are admin-only, same capability the rest of
           // the app treats as "Admin" (see bill-payment's isPaidLockedViewer).
           canSeeAudit: employee.capabilities.includes("permissions_admin"),
+          // 2026-12-08h — pulling a bill back out of Finance is the same job the
+          // Party Ledger's Admin delete does (gated on employee_admin), so either
+          // admin capability reveals it. Otherwise an account holding only one of
+          // them saw no way out from either screen.
+          canRemoveFromFinance:
+            employee.capabilities.includes("permissions_admin") || employee.capabilities.includes("employee_admin"),
           csbFilings: (recentCsbFilings ?? []).map((r) => ({
             ...r,
             exchange_rate: r.exchange_rate != null ? Number(r.exchange_rate) : null,

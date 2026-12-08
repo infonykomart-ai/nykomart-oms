@@ -94,12 +94,16 @@ export function DutyBillSection({
   parties,
   filter,
   canSeeAudit,
+  canRemoveFromFinance,
 }: {
   bills: DutyBillRow[];
   companies: { id: string; name: string }[];
   parties: PartyOption[];
-  // 2026-12-08e — Admin only: reveals "Remove from Finance and edit".
+  // Admin only: entry/updated stamps.
   canSeeAudit: boolean;
+  // 2026-12-08h — Admin (employee_admin or permissions_admin): reveals
+  // "Remove from Finance and edit".
+  canRemoveFromFinance: boolean;
   // 2026-08-22: current {vendor, from, to} filter values, same as
   // FreightBillSection's own `filter` prop — see that file's comment.
   filter: { vendor: string; from: string; to: string };
@@ -255,7 +259,14 @@ export function DutyBillSection({
           <a href="/dashboard/documents?tab=duty-tax-bill" className="text-[11px] text-slate-400 underline">Clear</a>
         </form>
         {bills.map((b) => (
-          <DutyBillCard key={b.id} bill={b} companies={companies} parties={parties} canSeeAudit={canSeeAudit} />
+          <DutyBillCard
+            key={b.id}
+            bill={b}
+            companies={companies}
+            parties={parties}
+            canSeeAudit={canSeeAudit}
+            canRemoveFromFinance={canRemoveFromFinance}
+          />
         ))}
         {bills.length === 0 && <p className="text-xs text-slate-400">None created yet.</p>}
       </div>
@@ -268,11 +279,14 @@ function DutyBillCard({
   companies,
   parties,
   canSeeAudit,
+  canRemoveFromFinance,
 }: {
   bill: DutyBillRow;
   companies: { id: string; name: string }[];
   parties: PartyOption[];
   canSeeAudit: boolean;
+  /** 2026-12-08h — Admin: reveals "Remove from Finance & edit". */
+  canRemoveFromFinance: boolean;
 }) {
   const router = useRouter();
   const [expanded, setExpanded] = useState(false);
@@ -410,7 +424,7 @@ function DutyBillCard({
               💰 Send to Bill Pass Register
             </button>
           )}
-          {canSeeAudit && bill.sentToFinance && (
+          {canRemoveFromFinance && bill.sentToFinance && (
             <button
               type="button"
               disabled={isPending}
