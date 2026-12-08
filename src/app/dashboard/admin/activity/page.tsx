@@ -15,6 +15,7 @@ import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { addDaysToDateStr, todayIST } from "@/lib/attendance/ist-date";
 import { MODULE_LABELS, type ActivityModule } from "@/lib/activity/registry";
 import { exportQueryString, normalizeActivityQuery } from "@/lib/activity/scope";
+import { rebuildDailyReports } from "@/lib/reports/daily";
 
 type Search = { [key: string]: string | string[] | undefined };
 
@@ -52,6 +53,18 @@ export default async function ActivityLogPage({ searchParams }: { searchParams: 
   const departmentFilter = filters.departmentId ?? "";
   const moduleFilter = filters.module;
   const actionFilter = filters.action;
+
+  // 2026-12-08 — SELF-HEAL the derived daily table. The drain cron is the
+  // normal writer, but on this host it was never scheduled, so the table stayed
+  // empty while 4,000+ events sat in the queue. Rebuilding the shown range here
+  // (idempotent upsert, capped at 31 days) means the daily reports exist the
+  // first time an admin opens the screen, whatever the scheduler did.
+  try {
+    const rebuildFrom = from < addDaysToDateStr(to, -30) ? addDaysToDateStr(to, -30) : from;
+    await rebuildDailyReports(rebuildFrom, to);
+  } catch (e) {
+    console.error("[activity] daily report self-heal failed", e);
+  }
 
   const fromIso = `${from}T00:00:00${IST_OFFSET}`;
   const toIso = `${to}T23:59:59.999${IST_OFFSET}`;
