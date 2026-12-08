@@ -56,7 +56,7 @@ import { round2 } from "@/lib/round-off";
 import { apportionByWeight, nextGroupTotal } from "@/lib/ledger/apportion";
 import { checkPostAmount } from "@/lib/ledger/post-amount";
 // 2026-12-07 — party + exact invoice no. + required date, defined once.
-import { resolvePurchaseInvoiceItemIds } from "@/lib/ledger/bill-finance-rows";
+import { resolveFinanceBillRows, resolvePurchaseInvoiceItemIds } from "@/lib/ledger/bill-finance-rows";
 import { resolveOrderByReference, sanitizeSearchTerm } from "@/lib/orders/find-order";
 // 2026-10-21 — the field-by-field diff written to the audit chain (pure, so it
 // is testable outside this server-action module).
@@ -4398,6 +4398,101 @@ export async function deleteDutyBill(id: string): Promise<SimpleResult> {
 
   revalidatePath("/dashboard/documents");
   return { error: null, success: true };
+}
+
+// =============================================================================
+// 2026-12-08e — "Remove from Finance and edit" on the Courier / Duty screens.
+//
+// Fixing a wrong courier or duty bill used to mean: note the party, walk to
+// that party's Party Ledger, find the mirrored invoice there, remove it, come
+// back and edit. This is the same unlink, offered on the bill itself — Admin
+// only (permissions_admin, the capability the Remove-From-Finance route
+// already demands) and audited as bill_pass_register.removed_from_finance with
+// removed_via naming this screen, so the ledger's audit trail stays the one
+// place that answers "where did this entry go?".
+//
+// Whole document, not one row: resolveFinanceBillRows, exactly like the other
+// unlink paths, so a duty/courier mirror split by a legacy duplicate goes too.
+//
+// Deliberately REFUSED once payments exist: deleting the mirror cascades to
+// bill_pass_register_payments, and that history must only be thrown away
+// through the Party Ledger's explicit payment acknowledgement. The message
+// sends the Admin there instead of quietly doing it from this screen.
+// =============================================================================
+async function removeMirrorFromFinance(
+  source: "freight_bill" | "duty_tax_bill",
+  sourceId: string
+): Promise<SimpleResult> {
+  const employee = await requireCapability("permissions_admin");
+  const supabase = createServiceRoleClient();
+  const label = source === "freight_bill" ? "Courier Bill" : "Duty & Tax Bill";
+
+  const { data: mirrorRows } = await supabase
+    .from("bill_pass_register")
+    .select("id, company_id, source, source_id, party_id, vendor_invoice_no, invoice_date, total_paid, invoice_no")
+    .eq("source", source)
+    .eq("source_id", sourceId);
+  if (!mirrorRows || mirrorRows.length === 0) {
+    return { error: `This ${label} is not in the Finance ledger — nothing to remove.`, success: false };
+  }
+
+  const rows = await resolveFinanceBillRows(supabase, mirrorRows[0]);
+  const targets = rows.filter((r) => employee.companyIds.includes(r.company_id));
+  if (targets.length === 0) {
+    return { error: `This ${label}'s Finance entry belongs to a company you don't have access to.`, success: false };
+  }
+  const targetIds = Array.from(new Set(targets.map((r) => r.id)));
+
+  const { data: pays } = await supabase
+    .from("bill_pass_register_payments")
+    .select("amount")
+    .in("bill_pass_register_id", targetIds);
+  const paymentCount = (pays ?? []).length;
+  if (paymentCount > 0) {
+    return {
+      error: `This ${label} has ${paymentCount} payment${paymentCount === 1 ? "" : "s"} recorded in Bill Payment. Remove it from the Party Ledger instead — that screen asks you to confirm deleting the payments.`,
+      success: false,
+    };
+  }
+
+  const { error } = await supabase.from("bill_pass_register").delete().in("id", targetIds);
+  if (error) return { error: error.message, success: false };
+
+  await logAudit(supabase, {
+    companyId: mirrorRows[0].company_id,
+    employeeId: employee.id,
+    employeeName: employee.name,
+    action: "bill_pass_register.removed_from_finance",
+    entityType: "bill_pass_register",
+    entityId: mirrorRows[0].id,
+    entityLabel: mirrorRows[0].invoice_no ?? mirrorRows[0].vendor_invoice_no ?? mirrorRows[0].id,
+    changes: {
+      source,
+      source_id: sourceId,
+      total_paid: mirrorRows[0].total_paid,
+      removedBy: employee.name,
+      removed_via: "documents.remove_from_finance_and_edit",
+      removed_count: targetIds.length,
+      removed_company_ids: Array.from(new Set(targets.map((r) => r.company_id))),
+    },
+  });
+
+  revalidatePath("/dashboard/documents");
+  revalidatePath("/dashboard/bill-payment");
+  revalidatePath("/dashboard/parties");
+  return { error: null, success: true };
+}
+
+/** 2026-12-08e — the Courier Bill screen's "Remove from Finance and edit". */
+export async function removeCourierBillFromFinance(freightBillId: string): Promise<SimpleResult> {
+  if (!freightBillId) return { error: "Missing Courier Bill.", success: false };
+  return removeMirrorFromFinance("freight_bill", freightBillId);
+}
+
+/** 2026-12-08e — the Duty & Tax Bill screen's "Remove from Finance and edit". */
+export async function removeDutyBillFromFinance(dutyTaxBillId: string): Promise<SimpleResult> {
+  if (!dutyTaxBillId) return { error: "Missing Duty & Tax Bill.", success: false };
+  return removeMirrorFromFinance("duty_tax_bill", dutyTaxBillId);
 }
 
 export async function assignDutyAwb(_prev: DocFormState, formData: FormData): Promise<DocFormState> {

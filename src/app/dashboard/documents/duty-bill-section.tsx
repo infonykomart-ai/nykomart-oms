@@ -1,10 +1,12 @@
 "use client";
 
 import { useActionState, useEffect, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { PrintDialog } from "@/components/print-dialog";
 import {
   saveDutyBill,
   deleteDutyBill,
+  removeDutyBillFromFinance,
   assignDutyAwb,
   deleteDutyAwbAssignment,
   lookupOrderForReconciliation,
@@ -91,10 +93,13 @@ export function DutyBillSection({
   companies,
   parties,
   filter,
+  canSeeAudit,
 }: {
   bills: DutyBillRow[];
   companies: { id: string; name: string }[];
   parties: PartyOption[];
+  // 2026-12-08e — Admin only: reveals "Remove from Finance and edit".
+  canSeeAudit: boolean;
   // 2026-08-22: current {vendor, from, to} filter values, same as
   // FreightBillSection's own `filter` prop — see that file's comment.
   filter: { vendor: string; from: string; to: string };
@@ -250,7 +255,7 @@ export function DutyBillSection({
           <a href="/dashboard/documents?tab=duty-tax-bill" className="text-[11px] text-slate-400 underline">Clear</a>
         </form>
         {bills.map((b) => (
-          <DutyBillCard key={b.id} bill={b} companies={companies} parties={parties} />
+          <DutyBillCard key={b.id} bill={b} companies={companies} parties={parties} canSeeAudit={canSeeAudit} />
         ))}
         {bills.length === 0 && <p className="text-xs text-slate-400">None created yet.</p>}
       </div>
@@ -258,7 +263,18 @@ export function DutyBillSection({
   );
 }
 
-function DutyBillCard({ bill, companies, parties }: { bill: DutyBillRow; companies: { id: string; name: string }[]; parties: PartyOption[] }) {
+function DutyBillCard({
+  bill,
+  companies,
+  parties,
+  canSeeAudit,
+}: {
+  bill: DutyBillRow;
+  companies: { id: string; name: string }[];
+  parties: PartyOption[];
+  canSeeAudit: boolean;
+}) {
+  const router = useRouter();
   const [expanded, setExpanded] = useState(false);
   const [bulkMode, setBulkMode] = useState(false);
   const [financeMode, setFinanceMode] = useState(false);
@@ -274,6 +290,28 @@ function DutyBillCard({ bill, companies, parties }: { bill: DutyBillRow; compani
       setEditMode(false);
     }
   }, [editState.success]);
+
+  // 2026-12-08e — same as the Courier Bill card's: unlink the Finance mirror
+  // from here, then open the edit form. Admin only, audited server-side.
+  function handleRemoveFromFinance() {
+    if (
+      !window.confirm(
+        `Remove Duty & Tax Bill "${bill.invoice_no}" from the Finance ledger so it can be edited?\n\nIts party-ledger entry disappears (this is logged). The bill and its AWBs stay here.`
+      )
+    )
+      return;
+    setDeleteError("");
+    startTransition(async () => {
+      const result = await removeDutyBillFromFinance(bill.id);
+      if (result.error) {
+        setDeleteError(result.error);
+        return;
+      }
+      setEditMode(true);
+      // Re-fetch the server data so "in Bill Pass Register" / the mover go away.
+      router.refresh();
+    });
+  }
 
   function handleDeleteBill() {
     if (!window.confirm(`Delete Duty & Tax Bill "${bill.invoice_no}"? This cannot be undone.`)) return;
@@ -348,6 +386,17 @@ function DutyBillCard({ bill, companies, parties }: { bill: DutyBillRow; compani
               className="rounded border border-green-200 bg-green-50 px-2 py-0.5 font-medium text-green-700 hover:bg-green-100"
             >
               💰 Send to Bill Pass Register
+            </button>
+          )}
+          {canSeeAudit && bill.sentToFinance && (
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={handleRemoveFromFinance}
+              title="Admin only — deletes this bill's Finance-ledger entry (audited) and opens the edit form"
+              className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+            >
+              🔓 Remove from Finance &amp; edit
             </button>
           )}
           <button

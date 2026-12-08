@@ -309,10 +309,22 @@ export function DocumentEntryTabs({
       <div>
         {tabBar}
         {tab === "courier-bill" && (
-          <FreightBillSection bills={recent.freightBills} companies={companies} parties={parties} filter={billFilters.freightBill} />
+          <FreightBillSection
+            bills={recent.freightBills}
+            companies={companies}
+            parties={parties}
+            filter={billFilters.freightBill}
+            canSeeAudit={recent.canSeeAudit}
+          />
         )}
         {tab === "duty-tax-bill" && (
-          <DutyBillSection bills={recent.dutyBills} companies={companies} parties={parties} filter={billFilters.dutyBill} />
+          <DutyBillSection
+            bills={recent.dutyBills}
+            companies={companies}
+            parties={parties}
+            filter={billFilters.dutyBill}
+            canSeeAudit={recent.canSeeAudit}
+          />
         )}
         {tab === "courier-bill-pdf" && <CourierBillPdfSection />}
       </div>

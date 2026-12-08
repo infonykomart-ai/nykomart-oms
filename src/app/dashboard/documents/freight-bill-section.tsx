@@ -1,10 +1,12 @@
 "use client";
 
 import { useActionState, useEffect, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { PrintDialog } from "@/components/print-dialog";
 import {
   saveFreightBill,
   deleteFreightBill,
+  removeCourierBillFromFinance,
   assignFreightAwb,
   deleteFreightAwbAssignment,
   lookupOrderForReconciliation,
@@ -114,10 +116,13 @@ export function FreightBillSection({
   companies,
   parties,
   filter,
+  canSeeAudit,
 }: {
   bills: FreightBillRow[];
   companies: { id: string; name: string }[];
   parties: PartyOption[];
+  // 2026-12-08e — Admin only: reveals "Remove from Finance and edit".
+  canSeeAudit: boolean;
   // 2026-08-22: current {vendor, from, to} filter values (from page.tsx's
   // searchParams via document-entry-tabs.tsx) — used only to pre-fill the
   // filter form below with `defaultValue` after a GET-form round-trip;
@@ -262,7 +267,7 @@ export function FreightBillSection({
           <a href="/dashboard/documents?tab=courier-bill" className="text-[11px] text-slate-400 underline">Clear</a>
         </form>
         {bills.map((b) => (
-          <FreightBillCard key={b.id} bill={b} companies={companies} parties={parties} />
+          <FreightBillCard key={b.id} bill={b} companies={companies} parties={parties} canSeeAudit={canSeeAudit} />
         ))}
         {bills.length === 0 && <p className="text-xs text-slate-400">None created yet.</p>}
       </div>
@@ -270,7 +275,18 @@ export function FreightBillSection({
   );
 }
 
-function FreightBillCard({ bill, companies, parties }: { bill: FreightBillRow; companies: { id: string; name: string }[]; parties: PartyOption[] }) {
+function FreightBillCard({
+  bill,
+  companies,
+  parties,
+  canSeeAudit,
+}: {
+  bill: FreightBillRow;
+  companies: { id: string; name: string }[];
+  parties: PartyOption[];
+  canSeeAudit: boolean;
+}) {
+  const router = useRouter();
   const [expanded, setExpanded] = useState(false);
   const [bulkMode, setBulkMode] = useState(false);
   const [financeMode, setFinanceMode] = useState(false);
@@ -286,6 +302,29 @@ function FreightBillCard({ bill, companies, parties }: { bill: FreightBillRow; c
       setEditMode(false);
     }
   }, [editState.success]);
+
+  // 2026-12-08e — unlink the Finance mirror right here, then open the edit
+  // form, so a wrong bill no longer needs a detour through the Party Ledger.
+  // The mirror is what the ledger shows; the bill + its AWBs stay put.
+  function handleRemoveFromFinance() {
+    if (
+      !window.confirm(
+        `Remove Courier Bill "${bill.invoice_no}" from the Finance ledger so it can be edited?\n\nIts party-ledger entry disappears (this is logged). The bill and its AWBs stay here.`
+      )
+    )
+      return;
+    setDeleteError("");
+    startTransition(async () => {
+      const result = await removeCourierBillFromFinance(bill.id);
+      if (result.error) {
+        setDeleteError(result.error);
+        return;
+      }
+      setEditMode(true);
+      // Re-fetch the server data so "in Bill Pass Register" / the mover go away.
+      router.refresh();
+    });
+  }
 
   function handleDeleteBill() {
     if (!window.confirm(`Delete Courier Bill "${bill.invoice_no}"? This cannot be undone.`)) return;
@@ -359,6 +398,17 @@ function FreightBillCard({ bill, companies, parties }: { bill: FreightBillRow; c
               className="rounded border border-green-200 bg-green-50 px-2 py-0.5 font-medium text-green-700 hover:bg-green-100"
             >
               💰 Send to Bill Pass Register
+            </button>
+          )}
+          {canSeeAudit && bill.sentToFinance && (
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={handleRemoveFromFinance}
+              title="Admin only — deletes this bill's Finance-ledger entry (audited) and opens the edit form"
+              className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+            >
+              🔓 Remove from Finance &amp; edit
             </button>
           )}
           <button
