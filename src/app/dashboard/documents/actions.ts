@@ -4515,6 +4515,100 @@ export async function removeDutyBillFromFinance(
   return removeMirrorFromFinance("duty_tax_bill", dutyTaxBillId, confirmPaymentDeletion);
 }
 
+// 2026-12-08g — "ek baar finance register ko bhejne ke baad delete nahi kiya ja
+// raha": a Purchase/Printing invoice's Finance box only offered "Change
+// company" once it was posted, and the bill's own Delete refused while the
+// mirror existed — so there was no way back. This is the same whole-document
+// unlink the Courier / Duty cards use, for a purchase invoice: every ledger row
+// of the invoice (all items, every company it was split across) goes, the
+// purchase_bills rows themselves stay.
+//
+// Admin only (permissions_admin) and audited like the other unlink paths, and
+// it refuses while Bill Payment rows exist unless the caller acknowledges them,
+// exactly as the Party Ledger does.
+export async function removePurchaseBillFromFinance(
+  billIds: string[],
+  confirmPaymentDeletion = false
+): Promise<RemoveFromFinanceResult> {
+  const employee = await requireCapability("permissions_admin");
+  const supabase = createServiceRoleClient();
+  const ids = Array.from(
+    new Set((billIds ?? []).filter((v): v is string => typeof v === "string" && v.length > 0))
+  ).slice(0, 60);
+  if (ids.length === 0) return { error: "No invoice items to remove — refresh and retry.", success: false };
+
+  const { data: billRows } = await supabase
+    .from("purchase_bills")
+    .select("id, vendor_party_id, vendor_invoice_no, vendor_invoice_date")
+    .in("id", ids);
+  if (!billRows || billRows.length === 0) return { error: "Purchase Bill not found.", success: false };
+
+  // ONE invoice = ONE document: every item row of the same party + exact number
+  // + date, so a half-posted invoice cannot leave rows behind in Finance.
+  const invoiceItemIds = await resolvePurchaseInvoiceItemIds(supabase, billRows[0]);
+
+  const { data: mirrorRows } = await supabase
+    .from("bill_pass_register")
+    .select("id, company_id, source, source_id, party_id, vendor_invoice_no, invoice_date, total_paid, invoice_no")
+    .eq("source", "purchase_bill")
+    .in("source_id", invoiceItemIds);
+  if (!mirrorRows || mirrorRows.length === 0) {
+    return { error: "This invoice is not in the Finance ledger — nothing to remove.", success: false };
+  }
+
+  const rows = await resolveFinanceBillRows(supabase, mirrorRows[0]);
+  const targets = rows.filter((r) => employee.companyIds.includes(r.company_id));
+  if (targets.length === 0) {
+    return { error: "This invoice's Finance entry belongs to a company you don't have access to.", success: false };
+  }
+  const targetIds = Array.from(new Set(targets.map((r) => r.id)));
+
+  const { data: pays } = await supabase
+    .from("bill_pass_register_payments")
+    .select("amount")
+    .in("bill_pass_register_id", targetIds);
+  const paymentCount = (pays ?? []).length;
+  const paymentTotal = (pays ?? []).reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
+  if (paymentCount > 0 && !confirmPaymentDeletion) {
+    return {
+      error: `This invoice has ${paymentCount} payment${paymentCount === 1 ? "" : "s"} (₹${paymentTotal.toLocaleString("en-IN", { maximumFractionDigits: 2 })}) recorded in Bill Payment. Tick the box below to delete the payments along with the Finance entry, or cancel.`,
+      success: false,
+      paymentCount,
+      paymentTotal,
+    };
+  }
+
+  const { error } = await supabase.from("bill_pass_register").delete().in("id", targetIds);
+  if (error) return { error: error.message, success: false };
+
+  await logAudit(supabase, {
+    companyId: mirrorRows[0].company_id,
+    employeeId: employee.id,
+    employeeName: employee.name,
+    action: "bill_pass_register.removed_from_finance",
+    entityType: "bill_pass_register",
+    entityId: mirrorRows[0].id,
+    entityLabel: mirrorRows[0].invoice_no ?? mirrorRows[0].vendor_invoice_no ?? mirrorRows[0].id,
+    changes: {
+      source: "purchase_bill",
+      source_id: mirrorRows[0].source_id,
+      total_paid: mirrorRows[0].total_paid,
+      removedBy: employee.name,
+      removed_via: "documents.purchase_bill.remove_from_finance",
+      removed_count: targetIds.length,
+      removed_company_ids: Array.from(new Set(targets.map((r) => r.company_id))),
+      removed_payment_count: paymentCount,
+      removed_payment_total: paymentTotal,
+      payments_confirmed: paymentCount > 0 ? confirmPaymentDeletion : false,
+    },
+  });
+
+  revalidatePath("/dashboard/documents");
+  revalidatePath("/dashboard/bill-payment");
+  revalidatePath("/dashboard/parties");
+  return { error: null, success: true };
+}
+
 export async function assignDutyAwb(_prev: DocFormState, formData: FormData): Promise<DocFormState> {
   const employee = await requireCapability("doc_entry");
   const supabase = createServiceRoleClient();

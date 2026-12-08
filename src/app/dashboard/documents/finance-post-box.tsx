@@ -14,9 +14,11 @@
 //  - Already sent → shows which company holds it and offers Change company,
 //    which MOVES the existing ledger row (payments and notes travel with it)
 //    instead of forcing a delete + re-post (the old duplicate-entry trap).
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import {
   moveBillFinanceCompany,
+  removePurchaseBillFromFinance,
   sendPurchaseBillInvoiceToFinance,
   type FinancePostState,
   type SimpleResult,
@@ -86,6 +88,7 @@ export function PurchaseFinanceBox({
   sent,
   postedCount = 0,
   postedTotal = 0,
+  canRemoveFromFinance = false,
 }: {
   billIds: string[];
   companies: { id: string; name: string }[];
@@ -99,6 +102,8 @@ export function PurchaseFinanceBox({
   postedCount?: number;
   /** What those already-posted rows add up to. */
   postedTotal?: number;
+  /** 2026-12-08g — Admin only: reveals "Remove from Finance". */
+  canRemoveFromFinance?: boolean;
 }) {
   const [postState, postAction, postPending] = useActionState(sendPurchaseBillInvoiceToFinance, initialPost);
   const [moveState, moveAction, movePending] = useActionState(moveBillFinanceCompany, initialMove);
@@ -140,6 +145,8 @@ export function PurchaseFinanceBox({
           <span className="font-medium text-green-800">
             ✓ In Finance ledger · {companyName(current)} — showing in Bill Payment / Party Ledger under this same company.
           </span>
+          <div className="flex shrink-0 flex-wrap gap-1.5">
+          {canRemoveFromFinance && <PurchaseRemoveFromFinance billIds={billIds} />}
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
@@ -147,6 +154,7 @@ export function PurchaseFinanceBox({
           >
             {open ? "Close" : "↔ Change company"}
           </button>
+          </div>
         </div>
         {moved && (
           <p className="mt-1 text-green-700">
@@ -199,13 +207,16 @@ export function PurchaseFinanceBox({
             </>
           )}
         </span>
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          className="rounded border border-amber-300 bg-white px-2 py-0.5 font-medium text-amber-700 hover:bg-amber-100"
-        >
-          {open ? "Close" : "➜ Send to Finance"}
-        </button>
+        <div className="flex shrink-0 flex-wrap gap-1.5">
+          {canRemoveFromFinance && postedCount > 0 && <PurchaseRemoveFromFinance billIds={billIds} />}
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            className="rounded border border-amber-300 bg-white px-2 py-0.5 font-medium text-amber-700 hover:bg-amber-100"
+          >
+            {open ? "Close" : "➜ Send to Finance"}
+          </button>
+        </div>
       </div>
       {postState.success && <p className="mt-1 text-green-700">{postState.success}</p>}
       {postState.error && <p className="mt-1 text-red-700">{postState.error}</p>}
@@ -296,6 +307,113 @@ export function PurchaseFinanceBox({
           </p>
         </form>
       )}
+    </div>
+  );
+}
+
+/**
+ * 2026-12-08g — "Remove from Finance" for a posted Purchase / Printing
+ * invoice.
+ *
+ * "ek baar finance register ko bhejne ke baad delete nahi kiya ja raha": the
+ * box above offered only "Change company" and the bill's own Delete refused
+ * while the ledger entry existed, so a wrong invoice was stuck in Finance. This
+ * pulls the invoice's ledger rows back out (bill + items stay in Documents) so
+ * it can be fixed and sent again.
+ *
+ * Admin only (permissions_admin, enforced server-side) and audited. A ledger
+ * entry that already has Bill Payment rows needs the second, explicit yes —
+ * the server refuses the first attempt and returns the count and amount, which
+ * is what the tick box below names.
+ */
+function PurchaseRemoveFromFinance({ billIds }: { billIds: string[] }) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [payAck, setPayAck] = useState<{ count: number; total: number } | null>(null);
+  const [ackPayments, setAckPayments] = useState(false);
+
+  async function run(confirmPayments: boolean) {
+    setError(null);
+    const res = await removePurchaseBillFromFinance(billIds, confirmPayments);
+    if (res.success) {
+      setPayAck(null);
+      setAckPayments(false);
+      setOpen(false);
+      router.refresh();
+      return;
+    }
+    if (res.paymentCount) {
+      setPayAck({ count: res.paymentCount, total: res.paymentTotal ?? 0 });
+      setAckPayments(false);
+    }
+    setError(res.error ?? "Could not remove this invoice from Finance.");
+  }
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        title="Admin only — removes this invoice's Finance-ledger entry (audited); the bill and its items stay here"
+        className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-medium text-amber-800 hover:bg-amber-100"
+      >
+        🔓 Remove from Finance
+      </button>
+    );
+  }
+
+  return (
+    <div className="w-full rounded-lg border border-amber-300 bg-amber-50 p-2 text-amber-900">
+      <p className="font-semibold">Remove this invoice from the Finance ledger?</p>
+      <p className="mt-0.5">
+        Its Bill Payment / Party Ledger entry disappears (this is logged). The bill and its items stay
+        here, so it can be fixed and sent to Finance again.
+      </p>
+      {payAck && (
+        <label className="mt-1.5 flex items-start gap-1.5 font-semibold">
+          <input
+            type="checkbox"
+            checked={ackPayments}
+            onChange={(e) => setAckPayments(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span>
+            Also delete the {payAck.count} payment{payAck.count === 1 ? "" : "s"} (₹
+            {payAck.total.toLocaleString("en-IN", { maximumFractionDigits: 2 })}) — I understand this
+            payment history is removed.
+          </span>
+        </label>
+      )}
+      {error && <p className="mt-1 text-red-700">{error}</p>}
+      <div className="mt-1.5 flex flex-wrap gap-1.5">
+        <button
+          type="button"
+          disabled={pending || (!!payAck && !ackPayments)}
+          onClick={() =>
+            startTransition(async () => {
+              await run(!!payAck);
+            })
+          }
+          className="rounded border border-red-200 bg-red-50 px-2 py-0.5 font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+        >
+          {pending ? "Removing…" : payAck ? "Delete payments & remove from Finance" : "Remove from Finance"}
+        </button>
+        <button
+          type="button"
+          disabled={pending}
+          onClick={() => {
+            setOpen(false);
+            setPayAck(null);
+            setAckPayments(false);
+            setError(null);
+          }}
+          className="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-600 hover:bg-slate-50"
+        >
+          Cancel
+        </button>
+      </div>
     </div>
   );
 }

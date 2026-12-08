@@ -912,6 +912,7 @@ function PurchaseBillInvoiceList({
                 total={inv.grandTotal}
                 postedCount={inv.financePostedCount}
                 postedTotal={inv.financePostedTotal}
+                canRemoveFromFinance={canSeeAudit}
                 sent={
                   inv.finance_bpr_id
                     ? { billPassRegisterId: inv.finance_bpr_id, companyId: inv.financeCompanyId ?? inv.companyId ?? "" }
