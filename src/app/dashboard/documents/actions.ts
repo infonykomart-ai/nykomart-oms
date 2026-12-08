@@ -55,6 +55,8 @@ import { groupBills } from "@/lib/bill-grouping";
 import { round2 } from "@/lib/round-off";
 import { apportionByWeight, nextGroupTotal } from "@/lib/ledger/apportion";
 import { checkPostAmount } from "@/lib/ledger/post-amount";
+// 2026-12-07 — party + exact invoice no. + required date, defined once.
+import { resolveFinanceBillRows, resolvePurchaseInvoiceItemIds } from "@/lib/ledger/bill-finance-rows";
 import { resolveOrderByReference, sanitizeSearchTerm } from "@/lib/orders/find-order";
 // 2026-10-21 — the field-by-field diff written to the audit chain (pure, so it
 // is testable outside this server-action module).
@@ -2138,17 +2140,13 @@ export async function sendPurchaseBillInvoiceToFinance(
   // (the same identity the duplicate guard and the merge key use), and only
   // when the date is known — an undated row could belong to another year.
   let invoiceRows: PbRow[] = billRows;
-  if (first.vendor_invoice_date) {
-    const { data: siblings } = await supabase
-      .from("purchase_bills")
-      .select(selectCols)
-      .eq("vendor_party_id", partyId)
-      .ilike("vendor_invoice_no", invoiceNo)
-      .eq("vendor_invoice_date", first.vendor_invoice_date);
-    if (siblings && siblings.length > 0) {
-      const byId = new Map<string, PbRow>();
-      for (const r of [...billRows, ...(siblings as PbRow[])]) byId.set(r.id, r);
-      invoiceRows = Array.from(byId.values());
+  {
+    const siblingIds = await resolvePurchaseInvoiceItemIds(supabase, first);
+    const known = new Set(billRows.map((r) => r.id));
+    const missing = siblingIds.filter((id) => !known.has(id));
+    if (missing.length > 0) {
+      const { data: siblings } = await supabase.from("purchase_bills").select(selectCols).in("id", missing);
+      if (siblings && siblings.length > 0) invoiceRows = [...billRows, ...(siblings as PbRow[])];
     }
   }
   const invoiceItemIds = invoiceRows.map((r) => r.id);
@@ -2404,14 +2402,12 @@ export async function moveBillFinanceCompany(_prev: SimpleResult, formData: Form
       // companies (the bug this round fixes) could not be moved as a whole and
       // kept half of itself behind. The invoice DATE keeps the sibling set to
       // one real document — a vendor can reuse a number in another year.
-      let siblingQuery = supabase
-        .from("purchase_bills")
-        .select("id")
-        .eq("vendor_party_id", pbPartyId)
-        .ilike("vendor_invoice_no", pbInvoiceNo);
-      if (pb?.vendor_invoice_date) siblingQuery = siblingQuery.eq("vendor_invoice_date", pb.vendor_invoice_date);
-      const { data: siblings } = await siblingQuery;
-      purchaseBillIds = (siblings ?? []).map((s) => s.id);
+      // Exact number match, never a pattern: with ilike, invoice "76" also
+      // matched "176" or "76/A" and would have moved another document's rows.
+      // The DATE is required as well — a vendor reuses numbers across financial
+      // years, so an undated invoice moves only its own row rather than guess.
+      // Party + exact number + required date — see resolvePurchaseInvoiceItemIds.
+      purchaseBillIds = pb ? await resolvePurchaseInvoiceItemIds(supabase, pb) : [];
       if (purchaseBillIds.length > 0) {
         const { data: linked } = await supabase
           .from("bill_pass_register")
@@ -2824,15 +2820,16 @@ async function loadPurchaseBillGroupShares(
   const invoiceNo = (bill.vendor_invoice_no ?? "").trim();
   if (!invoiceNo || !bill.vendor_party_id) return null;
 
-  let query = supabase
+  // The sibling rule (party + exact number + required date) lives in
+  // resolvePurchaseInvoiceItemIds — this used to be a fourth copy of it.
+  type GroupBill = { id: string; g_total_plus_gst: number | null; total_amount: number | null };
+  const itemIds = await resolvePurchaseInvoiceItemIds(supabase, bill);
+  const { data: billsRaw } = await supabase
     .from("purchase_bills")
     .select("id, g_total_plus_gst, total_amount")
-    .eq("vendor_party_id", bill.vendor_party_id)
-    .ilike("vendor_invoice_no", invoiceNo);
-  // Only when the date is known: an undated row could belong to another year.
-  if (bill.vendor_invoice_date) query = query.eq("vendor_invoice_date", bill.vendor_invoice_date);
-  const { data: bills } = await query;
-  if (!bills?.length) return null;
+    .in("id", itemIds);
+  const bills = (billsRaw ?? []) as GroupBill[];
+  if (bills.length === 0) return null;
 
   const weights = new Map(bills.map((b) => [b.id, Number(b.g_total_plus_gst ?? b.total_amount ?? 0)]));
   const { data: mirrors } = await supabase
@@ -3747,8 +3744,60 @@ export async function deleteFreightBill(id: string): Promise<SimpleResult> {
 
   const { data: assigned } = await supabase.from("freight_bill_awb_assignments").select("id").eq("freight_bill_id", id).limit(1).maybeSingle();
   if (assigned) return { error: "This Courier Bill has AWBs assigned to it — remove those assignments first.", success: false };
-  const { data: inFinance } = await supabase.from("bill_pass_register").select("id").eq("source", "freight_bill").eq("source_id", id).limit(1).maybeSingle();
-  if (inFinance) return { error: "This Courier Bill is already in the Finance ledger (Bill Pass Register) — remove that entry first.", success: false };
+  // 2026-12-08h — "yahi se delete nahi ho raha": this refused while the Finance
+  // entry existed, and the Party Ledger answered the same click with "delete it
+  // at its source screen instead" — a closed loop. Deleting the bill now takes
+  // its Finance entry out with it (the whole document, see
+  // resolveFinanceBillRows), so the two never desync. Recorded payments still
+  // have to be acknowledged on the Remove-from-Finance path instead.
+  const { data: mirror } = await supabase
+    .from("bill_pass_register")
+    .select("id, company_id, source, source_id, party_id, vendor_invoice_no, invoice_date, total_paid, invoice_no")
+    .eq("source", "freight_bill")
+    .eq("source_id", id)
+    .limit(1)
+    .maybeSingle();
+  if (mirror) {
+    const linkedRows = await resolveFinanceBillRows(supabase, mirror);
+    const linkedIds = Array.from(
+      new Set(linkedRows.filter((r) => employee.companyIds.includes(r.company_id)).map((r) => r.id))
+    );
+    if (linkedIds.length === 0) {
+      return { error: "This Courier Bill's Finance entry belongs to a company you don't have access to.", success: false };
+    }
+    const { data: pays } = await supabase
+      .from("bill_pass_register_payments")
+      .select("amount")
+      .in("bill_pass_register_id", linkedIds);
+    const payCount = (pays ?? []).length;
+    if (payCount > 0) {
+      return {
+        error: `This Courier Bill is in the Finance ledger with ${payCount} payment${payCount === 1 ? "" : "s"} recorded. Use “🔓 Remove from Finance & edit” and confirm the payments first — deleting that history must stay an explicit choice.`,
+        success: false,
+      };
+    }
+    const { error: unlinkError } = await supabase.from("bill_pass_register").delete().in("id", linkedIds);
+    if (unlinkError) return { error: unlinkError.message, success: false };
+    await logAudit(supabase, {
+      companyId: mirror.company_id,
+      employeeId: employee.id,
+      employeeName: employee.name,
+      action: "bill_pass_register.removed_from_finance",
+      entityType: "bill_pass_register",
+      entityId: mirror.id,
+      entityLabel: mirror.invoice_no ?? mirror.vendor_invoice_no ?? mirror.id,
+      changes: {
+        source: "freight_bill",
+        source_id: id,
+        removedBy: employee.name,
+        removed_via: "documents.courier_bill.delete",
+        removed_count: linkedIds.length,
+        removed_company_ids: Array.from(new Set(linkedRows.map((r) => r.company_id))),
+      },
+    });
+    revalidatePath("/dashboard/bill-payment");
+    revalidatePath("/dashboard/parties");
+  }
 
   const { data: bill } = await supabase.from("freight_bills").select("invoice_no").eq("id", id).maybeSingle();
   const { error } = await supabase.from("freight_bills").delete().eq("id", id);
@@ -4383,8 +4432,56 @@ export async function deleteDutyBill(id: string): Promise<SimpleResult> {
 
   const { data: assigned } = await supabase.from("duty_bill_awb_assignments").select("id").eq("duty_tax_bill_id", id).limit(1).maybeSingle();
   if (assigned) return { error: "This Duty & Tax Bill has AWBs assigned to it — remove those assignments first.", success: false };
-  const { data: inFinance } = await supabase.from("bill_pass_register").select("id").eq("source", "duty_tax_bill").eq("source_id", id).limit(1).maybeSingle();
-  if (inFinance) return { error: "This Duty & Tax Bill is already in the Finance ledger (Bill Pass Register) — remove that entry first.", success: false };
+  // 2026-12-08h — same as deleteFreightBill above: delete the bill AND its
+  // Finance entry together instead of refusing from both screens.
+  const { data: mirror } = await supabase
+    .from("bill_pass_register")
+    .select("id, company_id, source, source_id, party_id, vendor_invoice_no, invoice_date, total_paid, invoice_no")
+    .eq("source", "duty_tax_bill")
+    .eq("source_id", id)
+    .limit(1)
+    .maybeSingle();
+  if (mirror) {
+    const linkedRows = await resolveFinanceBillRows(supabase, mirror);
+    const linkedIds = Array.from(
+      new Set(linkedRows.filter((r) => employee.companyIds.includes(r.company_id)).map((r) => r.id))
+    );
+    if (linkedIds.length === 0) {
+      return { error: "This Duty & Tax Bill's Finance entry belongs to a company you don't have access to.", success: false };
+    }
+    const { data: pays } = await supabase
+      .from("bill_pass_register_payments")
+      .select("amount")
+      .in("bill_pass_register_id", linkedIds);
+    const payCount = (pays ?? []).length;
+    if (payCount > 0) {
+      return {
+        error: `This Duty & Tax Bill is in the Finance ledger with ${payCount} payment${payCount === 1 ? "" : "s"} recorded. Use “🔓 Remove from Finance & edit” and confirm the payments first — deleting that history must stay an explicit choice.`,
+        success: false,
+      };
+    }
+    const { error: unlinkError } = await supabase.from("bill_pass_register").delete().in("id", linkedIds);
+    if (unlinkError) return { error: unlinkError.message, success: false };
+    await logAudit(supabase, {
+      companyId: mirror.company_id,
+      employeeId: employee.id,
+      employeeName: employee.name,
+      action: "bill_pass_register.removed_from_finance",
+      entityType: "bill_pass_register",
+      entityId: mirror.id,
+      entityLabel: mirror.invoice_no ?? mirror.vendor_invoice_no ?? mirror.id,
+      changes: {
+        source: "duty_tax_bill",
+        source_id: id,
+        removedBy: employee.name,
+        removed_via: "documents.duty_bill.delete",
+        removed_count: linkedIds.length,
+        removed_company_ids: Array.from(new Set(linkedRows.map((r) => r.company_id))),
+      },
+    });
+    revalidatePath("/dashboard/bill-payment");
+    revalidatePath("/dashboard/parties");
+  }
 
   const { data: bill } = await supabase.from("duty_tax_bills").select("invoice_no").eq("id", id).maybeSingle();
   const { error } = await supabase.from("duty_tax_bills").delete().eq("id", id);
@@ -4400,6 +4497,220 @@ export async function deleteDutyBill(id: string): Promise<SimpleResult> {
   });
 
   revalidatePath("/dashboard/documents");
+  return { error: null, success: true };
+}
+
+// =============================================================================
+// 2026-12-08e — "Remove from Finance and edit" on the Courier / Duty screens.
+//
+// Fixing a wrong courier or duty bill used to mean: note the party, walk to
+// that party's Party Ledger, find the mirrored invoice there, remove it, come
+// back and edit. This is the same unlink, offered on the bill itself — Admin
+// only (permissions_admin, the capability the Remove-From-Finance route
+// already demands) and audited as bill_pass_register.removed_from_finance with
+// removed_via naming this screen, so the ledger's audit trail stays the one
+// place that answers "where did this entry go?".
+//
+// Whole document, not one row: resolveFinanceBillRows, exactly like the other
+// unlink paths, so a duty/courier mirror split by a legacy duplicate goes too.
+//
+// Once payments exist the unlink is refused unless the caller passes an
+// explicit acknowledgement: deleting the mirror cascades to
+// bill_pass_register_payments, so the same click must not wipe payment
+// history. The refusal carries the count and amount back so this screen can
+// show the tick box the Party Ledger shows, instead of sending the Admin away.
+// =============================================================================
+export type RemoveFromFinanceResult = SimpleResult & {
+  /** Set when the unlink was refused because Bill Payment rows exist. */
+  paymentCount?: number;
+  paymentTotal?: number;
+};
+
+async function removeMirrorFromFinance(
+  source: "freight_bill" | "duty_tax_bill",
+  sourceId: string,
+  confirmPaymentDeletion = false
+): Promise<RemoveFromFinanceResult> {
+  // 2026-12-08h — either admin capability: the Party Ledger's own Admin bill
+  // delete is gated on employee_admin, and an account holding only that one
+  // saw no button here while the ledger kept telling it to "delete it at its
+  // source screen". Gating this screen more narrowly than the screen it
+  // replaces is what made the bill undeletable from both ends.
+  const employee = await requireAnyCapability("permissions_admin", "employee_admin");
+  const supabase = createServiceRoleClient();
+  const label = source === "freight_bill" ? "Courier Bill" : "Duty & Tax Bill";
+
+  const { data: mirrorRows } = await supabase
+    .from("bill_pass_register")
+    .select("id, company_id, source, source_id, party_id, vendor_invoice_no, invoice_date, total_paid, invoice_no")
+    .eq("source", source)
+    .eq("source_id", sourceId);
+  if (!mirrorRows || mirrorRows.length === 0) {
+    return { error: `This ${label} is not in the Finance ledger — nothing to remove.`, success: false };
+  }
+
+  const rows = await resolveFinanceBillRows(supabase, mirrorRows[0]);
+  const targets = rows.filter((r) => employee.companyIds.includes(r.company_id));
+  if (targets.length === 0) {
+    return { error: `This ${label}'s Finance entry belongs to a company you don't have access to.`, success: false };
+  }
+  const targetIds = Array.from(new Set(targets.map((r) => r.id)));
+
+  const { data: pays } = await supabase
+    .from("bill_pass_register_payments")
+    .select("amount")
+    .in("bill_pass_register_id", targetIds);
+  const paymentCount = (pays ?? []).length;
+  const paymentTotal = (pays ?? []).reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
+  if (paymentCount > 0 && !confirmPaymentDeletion) {
+    return {
+      error: `This ${label} has ${paymentCount} payment${paymentCount === 1 ? "" : "s"} (₹${paymentTotal.toLocaleString("en-IN", { maximumFractionDigits: 2 })}) recorded in Bill Payment. Tick the box below to delete the payments along with the Finance entry, or cancel.`,
+      success: false,
+      paymentCount,
+      paymentTotal,
+    };
+  }
+
+  const { error } = await supabase.from("bill_pass_register").delete().in("id", targetIds);
+  if (error) return { error: error.message, success: false };
+
+  await logAudit(supabase, {
+    companyId: mirrorRows[0].company_id,
+    employeeId: employee.id,
+    employeeName: employee.name,
+    action: "bill_pass_register.removed_from_finance",
+    entityType: "bill_pass_register",
+    entityId: mirrorRows[0].id,
+    entityLabel: mirrorRows[0].invoice_no ?? mirrorRows[0].vendor_invoice_no ?? mirrorRows[0].id,
+    changes: {
+      source,
+      source_id: sourceId,
+      total_paid: mirrorRows[0].total_paid,
+      removedBy: employee.name,
+      removed_via: "documents.remove_from_finance_and_edit",
+      removed_count: targetIds.length,
+      removed_payment_count: paymentCount,
+      removed_payment_total: paymentTotal,
+      payments_confirmed: paymentCount > 0 ? confirmPaymentDeletion : false,
+      removed_company_ids: Array.from(new Set(targets.map((r) => r.company_id))),
+    },
+  });
+
+  revalidatePath("/dashboard/documents");
+  revalidatePath("/dashboard/bill-payment");
+  revalidatePath("/dashboard/parties");
+  return { error: null, success: true };
+}
+
+/** 2026-12-08e — the Courier Bill screen's "Remove from Finance and edit". */
+export async function removeCourierBillFromFinance(
+  freightBillId: string,
+  confirmPaymentDeletion = false
+): Promise<RemoveFromFinanceResult> {
+  if (!freightBillId) return { error: "Missing Courier Bill.", success: false };
+  return removeMirrorFromFinance("freight_bill", freightBillId, confirmPaymentDeletion);
+}
+
+/** 2026-12-08e — the Duty & Tax Bill screen's "Remove from Finance and edit". */
+export async function removeDutyBillFromFinance(
+  dutyTaxBillId: string,
+  confirmPaymentDeletion = false
+): Promise<RemoveFromFinanceResult> {
+  if (!dutyTaxBillId) return { error: "Missing Duty & Tax Bill.", success: false };
+  return removeMirrorFromFinance("duty_tax_bill", dutyTaxBillId, confirmPaymentDeletion);
+}
+
+// 2026-12-08g — "ek baar finance register ko bhejne ke baad delete nahi kiya ja
+// raha": a Purchase/Printing invoice's Finance box only offered "Change
+// company" once it was posted, and the bill's own Delete refused while the
+// mirror existed — so there was no way back. This is the same whole-document
+// unlink the Courier / Duty cards use, for a purchase invoice: every ledger row
+// of the invoice (all items, every company it was split across) goes, the
+// purchase_bills rows themselves stay.
+//
+// Admin only (permissions_admin) and audited like the other unlink paths, and
+// it refuses while Bill Payment rows exist unless the caller acknowledges them,
+// exactly as the Party Ledger does.
+export async function removePurchaseBillFromFinance(
+  billIds: string[],
+  confirmPaymentDeletion = false
+): Promise<RemoveFromFinanceResult> {
+  const employee = await requireAnyCapability("permissions_admin", "employee_admin");
+  const supabase = createServiceRoleClient();
+  const ids = Array.from(
+    new Set((billIds ?? []).filter((v): v is string => typeof v === "string" && v.length > 0))
+  ).slice(0, 60);
+  if (ids.length === 0) return { error: "No invoice items to remove — refresh and retry.", success: false };
+
+  const { data: billRows } = await supabase
+    .from("purchase_bills")
+    .select("id, vendor_party_id, vendor_invoice_no, vendor_invoice_date")
+    .in("id", ids);
+  if (!billRows || billRows.length === 0) return { error: "Purchase Bill not found.", success: false };
+
+  // ONE invoice = ONE document: every item row of the same party + exact number
+  // + date, so a half-posted invoice cannot leave rows behind in Finance.
+  const invoiceItemIds = await resolvePurchaseInvoiceItemIds(supabase, billRows[0]);
+
+  const { data: mirrorRows } = await supabase
+    .from("bill_pass_register")
+    .select("id, company_id, source, source_id, party_id, vendor_invoice_no, invoice_date, total_paid, invoice_no")
+    .eq("source", "purchase_bill")
+    .in("source_id", invoiceItemIds);
+  if (!mirrorRows || mirrorRows.length === 0) {
+    return { error: "This invoice is not in the Finance ledger — nothing to remove.", success: false };
+  }
+
+  const rows = await resolveFinanceBillRows(supabase, mirrorRows[0]);
+  const targets = rows.filter((r) => employee.companyIds.includes(r.company_id));
+  if (targets.length === 0) {
+    return { error: "This invoice's Finance entry belongs to a company you don't have access to.", success: false };
+  }
+  const targetIds = Array.from(new Set(targets.map((r) => r.id)));
+
+  const { data: pays } = await supabase
+    .from("bill_pass_register_payments")
+    .select("amount")
+    .in("bill_pass_register_id", targetIds);
+  const paymentCount = (pays ?? []).length;
+  const paymentTotal = (pays ?? []).reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
+  if (paymentCount > 0 && !confirmPaymentDeletion) {
+    return {
+      error: `This invoice has ${paymentCount} payment${paymentCount === 1 ? "" : "s"} (₹${paymentTotal.toLocaleString("en-IN", { maximumFractionDigits: 2 })}) recorded in Bill Payment. Tick the box below to delete the payments along with the Finance entry, or cancel.`,
+      success: false,
+      paymentCount,
+      paymentTotal,
+    };
+  }
+
+  const { error } = await supabase.from("bill_pass_register").delete().in("id", targetIds);
+  if (error) return { error: error.message, success: false };
+
+  await logAudit(supabase, {
+    companyId: mirrorRows[0].company_id,
+    employeeId: employee.id,
+    employeeName: employee.name,
+    action: "bill_pass_register.removed_from_finance",
+    entityType: "bill_pass_register",
+    entityId: mirrorRows[0].id,
+    entityLabel: mirrorRows[0].invoice_no ?? mirrorRows[0].vendor_invoice_no ?? mirrorRows[0].id,
+    changes: {
+      source: "purchase_bill",
+      source_id: mirrorRows[0].source_id,
+      total_paid: mirrorRows[0].total_paid,
+      removedBy: employee.name,
+      removed_via: "documents.purchase_bill.remove_from_finance",
+      removed_count: targetIds.length,
+      removed_company_ids: Array.from(new Set(targets.map((r) => r.company_id))),
+      removed_payment_count: paymentCount,
+      removed_payment_total: paymentTotal,
+      payments_confirmed: paymentCount > 0 ? confirmPaymentDeletion : false,
+    },
+  });
+
+  revalidatePath("/dashboard/documents");
+  revalidatePath("/dashboard/bill-payment");
+  revalidatePath("/dashboard/parties");
   return { error: null, success: true };
 }
 

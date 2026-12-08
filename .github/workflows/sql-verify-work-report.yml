@@ -1,0 +1,42 @@
+name: SQL verify (work report)
+
+# The main CI job applies only db/schema.sql, so a dated patch that fails on
+# its own (a column it doesn't create, a stray dollar-quote, a bad GRANT) can
+# never break it. This applies the work-report patch on stubs to prove it
+# actually runs.
+on:
+  push:
+    branches: ["freebuff/nyko-mart-customs-exchange-rate-system"]
+
+permissions:
+  contents: read
+
+jobs:
+  apply-work-report-sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install psql
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Apply the work-report patch
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -c "CREATE DATABASE wr;"
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d wr -f scripts/sql-verify-work-report-stubs.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d wr -f db/2026-12-05e-employee-work-report.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d wr -f db/2026-12-05e-employee-work-report-rpc.sql

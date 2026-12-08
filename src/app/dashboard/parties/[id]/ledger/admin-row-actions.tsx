@@ -1,7 +1,13 @@
 "use client";
 
-import { useActionState, useState } from "react";
-import { adminEditBill, adminEditPayment, adminEditPaymentBatch, type LedgerAdminState } from "./admin-actions";
+import { useActionState, useEffect, useState } from "react";
+import {
+  adminEditBill,
+  adminEditPayment,
+  adminEditPaymentBatch,
+  type BillDeletePreview,
+  type LedgerAdminState,
+} from "./admin-actions";
 
 // 2026-09-13 — the Admin edit/delete buttons rendered inline on the Party
 // Ledger's rows (employee_admin capability only, see admin-actions.ts).
@@ -21,7 +27,7 @@ export function LedgerBillAdminActions({
 }: {
   billId: string;
   partyId: string;
-  defaults: { invoice_no: string | null; vendor_invoice_no: string | null; invoice_date: string | null; invoice_recv_date: string | null; total_amt: number; credit_note_amt: number; remark: string | null };
+  defaults: { invoice_no: string | null; vendor_invoice_no: string | null; invoice_date: string | null; invoice_recv_date: string | null; total_amt: number; credit_note_amt: number; remark: string | null; source: string | null };
 }) {
   const [state, formAction, pending] = useActionState(adminEditBill, initialState);
   const [confirming, setConfirming] = useState(false);
@@ -75,13 +81,7 @@ export function LedgerBillAdminActions({
         </form>
       </details>
       {confirming ? (
-        <p className="mt-1.5 text-[11px] text-red-700">
-          Delete this bill and its payments permanently?{" "}
-          <LedgerDeleteButton what="bill" id={billId} partyId={partyId} onDone={() => setConfirming(false)} />{" "}
-          <button type="button" className="underline" onClick={() => setConfirming(false)}>
-            Cancel
-          </button>
-        </p>
+        <LedgerDeleteBillButton billId={billId} partyId={partyId} onDone={() => setConfirming(false)} />
       ) : (
         <button type="button" onClick={() => setConfirming(true)} className="mt-1.5 text-[11px] font-semibold text-red-600 hover:underline print:hidden">
           🗑 Delete this bill (Admin)
@@ -151,7 +151,7 @@ export function LedgerPaymentAdminActions({
       {confirming ? (
         <p className="mt-1.5 text-[11px] text-red-700">
           Delete this payment permanently (bill&apos;s paid total is recomputed automatically)?{" "}
-          <LedgerDeleteButton what="payment" id={paymentId} partyId={partyId} onDone={() => setConfirming(false)} />{" "}
+          <LedgerDeleteButton id={paymentId} partyId={partyId} onDone={() => setConfirming(false)} />{" "}
           <button type="button" className="underline" onClick={() => setConfirming(false)}>
             Cancel
           </button>
@@ -275,7 +275,136 @@ function LedgerBatchDeleteButton({ ids, partyId, onDone }: { ids: string; partyI
   );
 }
 
-function LedgerDeleteButton({ what, id, partyId, onDone }: { what: "bill" | "payment"; id: string; partyId: string; onDone: () => void }) {
+/**
+ * 2026-12-08c — Admin delete of a bill now says what it will do before doing it:
+ * how many item rows, which companies and how much of the invoice sits in each,
+ * the invoice total and how many payments go. The numbers come from
+ * adminPreviewBillDelete, i.e. from the same resolution the delete uses, so the
+ * dialog can't describe a different set of rows than the one removed.
+ */
+function LedgerDeleteBillButton({ billId, partyId, onDone }: { billId: string; partyId: string; onDone: () => void }) {
+  const [preview, setPreview] = useState<BillDeletePreview | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // 2026-12-08d — unlinking a mirrored invoice that has payments needs a
+  // second, explicit yes: the same click must not wipe payment history.
+  const [ackPayments, setAckPayments] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const mod = await import("./admin-actions");
+      const res = await mod.adminPreviewBillDelete(billId);
+      if (!cancelled) setPreview(res);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [billId]);
+
+  async function run() {
+    setPending(true);
+    setError(null);
+    const mod = await import("./admin-actions");
+    const res = await mod.adminDeleteBill(billId, partyId, ackPayments);
+    setPending(false);
+    if (res.error) {
+      setError(res.error);
+    } else {
+      onDone();
+      window.location.reload();
+    }
+  }
+
+  if (preview && !preview.ok) {
+    return (
+      <p className="mt-1.5 text-[11px] text-red-700">
+        {preview.error}{" "}
+        <button type="button" className="underline" onClick={onDone}>
+          Close
+        </button>
+      </p>
+    );
+  }
+
+  return (
+    <div className="mt-2 rounded-lg border border-red-200 bg-red-50/70 p-3 text-[11px] text-red-800">
+      {!preview ? (
+        <p>Checking what will be removed…</p>
+      ) : (
+        <>
+          <p className="font-semibold">
+            {preview.kind === "mirror"
+              ? `Remove invoice ${preview.invoiceLabel} from the Finance ledger?`
+              : "Delete this bill permanently?"}
+          </p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            <li>
+              <span className="font-semibold">{preview.itemRows}</span> item row{preview.itemRows === 1 ? "" : "s"} — invoice
+              total <span className="font-semibold">{inr(preview.totalAmt)}</span>
+            </li>
+            <li>Companies: {preview.companies.map((c) => `${c.name} ${inr(c.amount)}`).join(" · ")}</li>
+            <li>
+              {preview.paymentCount === 0
+                ? "No payments on these rows."
+                : `${preview.paymentCount} payment${preview.paymentCount === 1 ? "" : "s"} (${inr(preview.paymentTotal)}) will be deleted with them.`}
+            </li>
+            {preview.kind === "mirror" && <li>The Purchase/Courier/Duty bill itself is kept, so you can fix and re-post it.</li>}
+            {preview.undated && <li>This bill has no vendor invoice date, so only this row is resolved — not the whole invoice.</li>}
+            {preview.rowsKept > 0 && (
+              <li>
+                {preview.rowsKept} row{preview.rowsKept === 1 ? "" : "s"} belong to a company you can&apos;t access and will
+                stay.
+              </li>
+            )}
+          </ul>
+        </>
+      )}
+      {preview && preview.kind === "mirror" && preview.paymentCount > 0 && (
+        <label className="mt-2 flex items-start gap-1.5 font-semibold">
+          <input
+            type="checkbox"
+            checked={ackPayments}
+            onChange={(e) => setAckPayments(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span>
+            Also delete the {preview.paymentCount} payment{preview.paymentCount === 1 ? "" : "s"} (
+            {inr(preview.paymentTotal)}) — I understand this payment history is removed.
+          </span>
+        </label>
+      )}
+      {error && <p className="mt-1 font-semibold text-red-700">{error}</p>}
+      <div className="mt-2 flex gap-3">
+        <button
+          type="button"
+          onClick={run}
+          disabled={
+            pending ||
+            !preview ||
+            (preview.kind === "mirror" && preview.paymentCount > 0 && !ackPayments)
+          }
+          className="font-semibold text-red-700 underline disabled:opacity-60"
+        >
+          {pending
+            ? "Removing..."
+            : preview && preview.kind === "mirror"
+              ? `Yes, remove ${preview.itemRows} row${preview.itemRows === 1 ? "" : "s"}`
+              : "Yes, delete"}
+        </button>
+        <button type="button" className="underline" onClick={onDone}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function inr(n: number): string {
+  return `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+}
+
+function LedgerDeleteButton({ id, partyId, onDone }: { id: string; partyId: string; onDone: () => void }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -283,11 +412,10 @@ function LedgerDeleteButton({ what, id, partyId, onDone }: { what: "bill" | "pay
     setPending(true);
     setError(null);
     // Imported lazily so the page's first paint doesn't pull the delete
-    // action's server reference until it's actually needed — both actions
+    // action's server reference until it's actually needed — the actions
     // live in the same module as the edit forms above.
     const mod = await import("./admin-actions");
-    const res =
-      what === "bill" ? await mod.adminDeleteBill(id, partyId) : await mod.adminDeletePayment(id, partyId);
+    const res = await mod.adminDeletePayment(id, partyId);
     setPending(false);
     if (res.error) {
       setError(res.error);

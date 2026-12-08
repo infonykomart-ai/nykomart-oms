@@ -134,6 +134,9 @@ type Recent = {
   // baad me to vo bhi show hona chahiye admin ko": entry/updated stamps are
   // rendered only when page.tsx says the viewer holds permissions_admin.
   canSeeAudit: boolean;
+  // 2026-12-08h — Admin (employee_admin or permissions_admin): reveals the
+  // "Remove from Finance" controls on Purchase / Courier / Duty bills.
+  canRemoveFromFinance: boolean;
   freightBills: FreightBillRow[];
   dutyBills: DutyBillRow[];
   csbFilings: EditableCsbFiling[];
@@ -309,10 +312,24 @@ export function DocumentEntryTabs({
       <div>
         {tabBar}
         {tab === "courier-bill" && (
-          <FreightBillSection bills={recent.freightBills} companies={companies} parties={parties} filter={billFilters.freightBill} />
+          <FreightBillSection
+            bills={recent.freightBills}
+            companies={companies}
+            parties={parties}
+            filter={billFilters.freightBill}
+            canSeeAudit={recent.canSeeAudit}
+            canRemoveFromFinance={recent.canRemoveFromFinance}
+          />
         )}
         {tab === "duty-tax-bill" && (
-          <DutyBillSection bills={recent.dutyBills} companies={companies} parties={parties} filter={billFilters.dutyBill} />
+          <DutyBillSection
+            bills={recent.dutyBills}
+            companies={companies}
+            parties={parties}
+            filter={billFilters.dutyBill}
+            canSeeAudit={recent.canSeeAudit}
+            canRemoveFromFinance={recent.canRemoveFromFinance}
+          />
         )}
         {tab === "courier-bill-pdf" && <CourierBillPdfSection />}
       </div>
@@ -609,6 +626,7 @@ export function DocumentEntryTabs({
           parties={parties}
           companies={companies}
           canSeeAudit={recent.canSeeAudit}
+          canRemoveFromFinance={recent.canRemoveFromFinance}
         />
         </div>
         <div className={tab === "csb-filing" ? undefined : "print:hidden"}>
@@ -775,11 +793,14 @@ function PurchaseBillInvoiceList({
   parties,
   companies,
   canSeeAudit,
+  canRemoveFromFinance,
 }: {
   invoices: PurchaseBillInvoiceRow[];
   parties: Party[];
   companies: Company[];
   canSeeAudit: boolean;
+  /** 2026-12-08h — Admin: reveals "Remove from Finance" on a posted invoice. */
+  canRemoveFromFinance: boolean;
 }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [viewingKey, setViewingKey] = useState<string | null>(null);
@@ -900,6 +921,7 @@ function PurchaseBillInvoiceList({
                 total={inv.grandTotal}
                 postedCount={inv.financePostedCount}
                 postedTotal={inv.financePostedTotal}
+                canRemoveFromFinance={canRemoveFromFinance}
                 sent={
                   inv.finance_bpr_id
                     ? { billPassRegisterId: inv.finance_bpr_id, companyId: inv.financeCompanyId ?? inv.companyId ?? "" }

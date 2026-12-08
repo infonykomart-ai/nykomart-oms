@@ -1,10 +1,12 @@
 "use client";
 
 import { useActionState, useEffect, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { PrintDialog } from "@/components/print-dialog";
 import {
   saveDutyBill,
   deleteDutyBill,
+  removeDutyBillFromFinance,
   assignDutyAwb,
   deleteDutyAwbAssignment,
   lookupOrderForReconciliation,
@@ -91,10 +93,17 @@ export function DutyBillSection({
   companies,
   parties,
   filter,
+  canSeeAudit,
+  canRemoveFromFinance,
 }: {
   bills: DutyBillRow[];
   companies: { id: string; name: string }[];
   parties: PartyOption[];
+  // Admin only: entry/updated stamps.
+  canSeeAudit: boolean;
+  // 2026-12-08h — Admin (employee_admin or permissions_admin): reveals
+  // "Remove from Finance and edit".
+  canRemoveFromFinance: boolean;
   // 2026-08-22: current {vendor, from, to} filter values, same as
   // FreightBillSection's own `filter` prop — see that file's comment.
   filter: { vendor: string; from: string; to: string };
@@ -250,7 +259,14 @@ export function DutyBillSection({
           <a href="/dashboard/documents?tab=duty-tax-bill" className="text-[11px] text-slate-400 underline">Clear</a>
         </form>
         {bills.map((b) => (
-          <DutyBillCard key={b.id} bill={b} companies={companies} parties={parties} />
+          <DutyBillCard
+            key={b.id}
+            bill={b}
+            companies={companies}
+            parties={parties}
+            canSeeAudit={canSeeAudit}
+            canRemoveFromFinance={canRemoveFromFinance}
+          />
         ))}
         {bills.length === 0 && <p className="text-xs text-slate-400">None created yet.</p>}
       </div>
@@ -258,12 +274,30 @@ export function DutyBillSection({
   );
 }
 
-function DutyBillCard({ bill, companies, parties }: { bill: DutyBillRow; companies: { id: string; name: string }[]; parties: PartyOption[] }) {
+function DutyBillCard({
+  bill,
+  companies,
+  parties,
+  canSeeAudit,
+  canRemoveFromFinance,
+}: {
+  bill: DutyBillRow;
+  companies: { id: string; name: string }[];
+  parties: PartyOption[];
+  canSeeAudit: boolean;
+  /** 2026-12-08h — Admin: reveals "Remove from Finance & edit". */
+  canRemoveFromFinance: boolean;
+}) {
+  const router = useRouter();
   const [expanded, setExpanded] = useState(false);
   const [bulkMode, setBulkMode] = useState(false);
   const [financeMode, setFinanceMode] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  // 2026-12-08f — payments found on the mirrored entry: the server's count is
+  // shown here and must be ticked before the unlink is attempted again.
+  const [payAck, setPayAck] = useState<{ count: number; total: number } | null>(null);
+  const [ackPayments, setAckPayments] = useState(false);
   const [isPending, startTransition] = useTransition();
   const [editState, editAction, editPending] = useActionState(updateDutyBillDetails, initialSimple);
   const partyGroups = groupPartyOptions(parties);
@@ -274,6 +308,46 @@ function DutyBillCard({ bill, companies, parties }: { bill: DutyBillRow; compani
       setEditMode(false);
     }
   }, [editState.success]);
+
+  // 2026-12-08e — same as the Courier Bill card's: unlink the Finance mirror
+  // from here, then open the edit form. Admin only, audited server-side.
+  // 2026-12-08f — a mirrored bill that already has payments needs a second,
+  // explicit yes before its payment history goes: the server refuses the first
+  // attempt and hands back the count/amount, and the panel below shows the same
+  // tick box the Party Ledger uses.
+  async function runRemoveFromFinance(confirmPayments: boolean) {
+    setDeleteError("");
+    const result = await removeDutyBillFromFinance(bill.id, confirmPayments);
+    if (result.success) {
+      setPayAck(null);
+      setAckPayments(false);
+      setEditMode(true);
+      // Re-fetch the server data so "in Bill Pass Register" / the mover go away.
+      router.refresh();
+      return;
+    }
+    if (result.paymentCount) {
+      setPayAck({ count: result.paymentCount, total: result.paymentTotal ?? 0 });
+      setAckPayments(false);
+    }
+    setDeleteError(result.error ?? "Could not remove this bill from Finance.");
+  }
+
+  function handleRemoveFromFinance() {
+    if (payAck) {
+      void runRemoveFromFinance(ackPayments);
+      return;
+    }
+    if (
+      !window.confirm(
+        `Remove Duty & Tax Bill "${bill.invoice_no}" from the Finance ledger so it can be edited?\n\nIts party-ledger entry disappears (this is logged). The bill and its AWBs stay here.`
+      )
+    )
+      return;
+    startTransition(async () => {
+      await runRemoveFromFinance(false);
+    });
+  }
 
   function handleDeleteBill() {
     if (!window.confirm(`Delete Duty & Tax Bill "${bill.invoice_no}"? This cannot be undone.`)) return;
@@ -350,6 +424,17 @@ function DutyBillCard({ bill, companies, parties }: { bill: DutyBillRow; compani
               💰 Send to Bill Pass Register
             </button>
           )}
+          {canRemoveFromFinance && bill.sentToFinance && (
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={handleRemoveFromFinance}
+              title="Admin only — deletes this bill's Finance-ledger entry (audited) and opens the edit form"
+              className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+            >
+              🔓 Remove from Finance &amp; edit
+            </button>
+          )}
           <button
             type="button"
             disabled={isPending}
@@ -360,6 +445,50 @@ function DutyBillCard({ bill, companies, parties }: { bill: DutyBillRow; compani
           </button>
         </div>
       </div>
+
+      {payAck && (
+        <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-amber-900">
+          <label className="flex items-start gap-1.5 font-semibold">
+            <input
+              type="checkbox"
+              checked={ackPayments}
+              onChange={(e) => setAckPayments(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              Also delete the {payAck.count} payment{payAck.count === 1 ? "" : "s"} (₹
+              {payAck.total.toLocaleString("en-IN", { maximumFractionDigits: 2 })}) — I understand this
+              payment history is removed.
+            </span>
+          </label>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              disabled={isPending || !ackPayments}
+              onClick={() =>
+                startTransition(async () => {
+                  await runRemoveFromFinance(true);
+                })
+              }
+              className="rounded border border-red-200 bg-red-50 px-2 py-0.5 font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+            >
+              {isPending ? "Removing…" : "Delete payments & remove from Finance"}
+            </button>
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={() => {
+                setPayAck(null);
+                setAckPayments(false);
+                setDeleteError("");
+              }}
+              className="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-600 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {editMode && (
         <form action={editAction} className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
