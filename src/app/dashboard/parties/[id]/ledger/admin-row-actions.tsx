@@ -77,7 +77,7 @@ export function LedgerBillAdminActions({
       {confirming ? (
         <p className="mt-1.5 text-[11px] text-red-700">
           {defaults.source
-            ? `Remove this ${defaults.source.replace(/_/g, " ")} entry from the Finance ledger? The source document is kept, and this line's payments are deleted.`
+            ? `Remove this ${defaults.source.replace(/_/g, " ")} from the Finance ledger? Every item row of the invoice goes; the source document is kept and its payments here are deleted.`
             : "Delete this bill and its payments permanently?"}{" "}
           <LedgerDeleteButton what="bill" id={billId} partyId={partyId} onDone={() => setConfirming(false)} />{" "}
           <button type="button" className="underline" onClick={() => setConfirming(false)}>

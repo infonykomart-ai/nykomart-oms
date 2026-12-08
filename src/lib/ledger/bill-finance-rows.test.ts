@@ -157,6 +157,21 @@ test("a courier/duty mirror resolves its own row and nothing from purchase invoi
   assert.deepEqual(rows.map((r) => r.id), ["bpr-duty"]);
 });
 
+test("an invoice split across companies resolves every item row", async () => {
+  const split = fakeClient({
+    purchase_bills: [
+      { id: "pb-x1", vendor_party_id: PARTY, vendor_invoice_no: "76", vendor_invoice_date: DATE },
+      { id: "pb-x2", vendor_party_id: PARTY, vendor_invoice_no: "76", vendor_invoice_date: DATE },
+    ],
+    bill_pass_register: [
+      { ...mirror("m-x1", "purchase_bill", "pb-x1", "76", DATE) } as unknown as Record<string, unknown>,
+      { ...mirror("m-x2", "purchase_bill", "pb-x2", "76", DATE), company_id: "company-rugara" } as unknown as Record<string, unknown>,
+    ],
+  });
+  const rows = await resolveFinanceBillRows(split, mirror("m-x1", "purchase_bill", "pb-x1", "76", DATE));
+  assert.deepEqual(rows.map((r) => r.id).sort(), ["m-x1", "m-x2"], "both halves of the invoice are unlinked together");
+});
+
 test("a manual entry resolves to itself", async () => {
   const rows = await resolveFinanceBillRows(client, {
     id: "bpr-manual",

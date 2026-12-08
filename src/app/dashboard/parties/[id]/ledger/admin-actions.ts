@@ -25,13 +25,15 @@
 //    itself is wrong, so the two don't drift for long.
 //  - DELETE a bill: manual/imported rows (source IS NULL) are deleted
 //    directly. Auto-mirrored rows (purchase_bill/freight_bill/duty_tax_bill)
-//    are UNLINKED here — the finance row and its payments go, the source
+//    are UNLINKED here — the finance row(s) and their payments go, the source
 //    Purchase/Courier/Duty bill is kept — the same rule Remove From Finance
-//    uses (bill-payment/actions.ts). That is what makes a wrong duty/courier
-//    entry fixable: without it the row could never leave the Finance ledger,
-//    and the source screen refuses to save while it is in there. Any other
-//    source (salary_payment/employee_advance) has no such unlink path and
-//    stays refused.
+//    uses (bill-payment/actions.ts). For a purchase bill that means the WHOLE
+//    invoice (one row per item), resolved by resolveFinanceBillRows, never just
+//    the clicked item row: the rest of the invoice would stay payable and the
+//    source screen would still refuse to save. That is what makes a wrong
+//    duty/courier/purchase entry fixable. Any other source
+//    (salary_payment/employee_advance) has no such unlink path and stays
+//    refused.
 //  - EDIT/DELETE a payment: always allowed for Admin — a payment is a
 //    standalone ledger event with no mirror anywhere. After either, the
 //    bill's total_paid is recomputed FROM the payments ledger (same
@@ -42,6 +44,7 @@ import { revalidatePath } from "next/cache";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit/log-audit";
+import { resolveFinanceBillRows, type FinanceBillRow } from "@/lib/ledger/bill-finance-rows";
 
 export type LedgerAdminState = { error: string | null; success: boolean };
 
@@ -106,7 +109,8 @@ export async function adminEditBill(_prev: LedgerAdminState, formData: FormData)
 /**
  * Admin delete of one bill. Manual/imported rows (source IS NULL) go directly;
  * an auto-mirrored row (purchase_bill/freight_bill/duty_tax_bill) is unlinked
- * from the Finance ledger instead, keeping its source document.
+ * from the Finance ledger instead — the WHOLE vendor invoice (every item row,
+ * in the companies this login can reach) — keeping its source document.
  */
 export async function adminDeleteBill(billId: string, partyId: string): Promise<LedgerAdminState> {
   const employee = await requireCapability("employee_admin");
@@ -114,7 +118,7 @@ export async function adminDeleteBill(billId: string, partyId: string): Promise<
 
   const { data: bill } = await supabase
     .from("bill_pass_register")
-    .select("id, company_id, source, invoice_no")
+    .select("id, company_id, source, source_id, party_id, vendor_invoice_no, invoice_date, total_paid, invoice_no")
     .eq("id", billId)
     .single();
   if (!bill || !employee.companyIds.includes(bill.company_id)) {
@@ -130,15 +134,29 @@ export async function adminDeleteBill(billId: string, partyId: string): Promise<
     };
   }
 
+  // 2026-12-08b — a Purchase Bill invoice is ONE document (one finance row per
+  // item), so deleting only the clicked row would leave the rest of the invoice
+  // payable in the ledger — and the source screen refuses to save while ANY of
+  // it is still there. Resolve the whole document exactly like Remove From All
+  // Companies: party + exact invoice no. + invoice date, every company this
+  // login can reach (see resolveFinanceBillRows). Courier/Duty are one row, so
+  // they resolve to themselves (plus any legacy duplicate copy).
+  const resolved: FinanceBillRow[] = bill.source ? await resolveFinanceBillRows(supabase, bill) : [bill];
+  const targets = resolved.filter((r) => employee.companyIds.includes(r.company_id));
+  const targetIds = Array.from(new Set(targets.map((r) => r.id)));
+  if (targetIds.length === 0) {
+    return { error: "This bill is not in a company you can access.", success: false };
+  }
+
   // Delete the bill's payment rows first (no ON DELETE CASCADE guaranteed
   // on this FK in every historical schema load — do it explicitly).
   const { error: payError } = await supabase
     .from("bill_pass_register_payments")
     .delete()
-    .eq("bill_pass_register_id", billId);
+    .in("bill_pass_register_id", targetIds);
   if (payError) return { error: payError.message, success: false };
 
-  const { error } = await supabase.from("bill_pass_register").delete().eq("id", billId);
+  const { error } = await supabase.from("bill_pass_register").delete().in("id", targetIds);
   if (error) return { error: error.message, success: false };
 
   // Only an unlink is logged — a manual row had no mirror to keep in sync.
@@ -151,7 +169,13 @@ export async function adminDeleteBill(billId: string, partyId: string): Promise<
       entityType: "bill_pass_register",
       entityId: billId,
       entityLabel: bill.invoice_no ?? billId,
-      changes: { source: bill.source, removedBy: employee.name, via: "party_ledger_admin_delete" },
+      changes: {
+        source: bill.source,
+        removedBy: employee.name,
+        via: "party_ledger_admin_delete",
+        removed_count: targetIds.length,
+        removed_company_ids: Array.from(new Set(targets.map((r) => r.company_id))),
+      },
     });
   }
 
