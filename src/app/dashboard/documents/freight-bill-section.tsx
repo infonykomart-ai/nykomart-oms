@@ -292,6 +292,10 @@ function FreightBillCard({
   const [financeMode, setFinanceMode] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  // 2026-12-08f — payments found on the mirrored entry: the server's count is
+  // shown here and must be ticked before the unlink is attempted again.
+  const [payAck, setPayAck] = useState<{ count: number; total: number } | null>(null);
+  const [ackPayments, setAckPayments] = useState(false);
   const [isPending, startTransition] = useTransition();
   const [editState, editAction, editPending] = useActionState(updateFreightBillDetails, initialSimple);
   const partyGroups = groupPartyOptions(parties);
@@ -306,23 +310,41 @@ function FreightBillCard({
   // 2026-12-08e — unlink the Finance mirror right here, then open the edit
   // form, so a wrong bill no longer needs a detour through the Party Ledger.
   // The mirror is what the ledger shows; the bill + its AWBs stay put.
+  // 2026-12-08f — a mirrored bill that already has payments needs a second,
+  // explicit yes before its payment history goes: the server refuses the first
+  // attempt and hands back the count/amount, and the panel below shows the same
+  // tick box the Party Ledger uses.
+  async function runRemoveFromFinance(confirmPayments: boolean) {
+    setDeleteError("");
+    const result = await removeCourierBillFromFinance(bill.id, confirmPayments);
+    if (result.success) {
+      setPayAck(null);
+      setAckPayments(false);
+      setEditMode(true);
+      // Re-fetch the server data so "in Bill Pass Register" / the mover go away.
+      router.refresh();
+      return;
+    }
+    if (result.paymentCount) {
+      setPayAck({ count: result.paymentCount, total: result.paymentTotal ?? 0 });
+      setAckPayments(false);
+    }
+    setDeleteError(result.error ?? "Could not remove this bill from Finance.");
+  }
+
   function handleRemoveFromFinance() {
+    if (payAck) {
+      void runRemoveFromFinance(ackPayments);
+      return;
+    }
     if (
       !window.confirm(
         `Remove Courier Bill "${bill.invoice_no}" from the Finance ledger so it can be edited?\n\nIts party-ledger entry disappears (this is logged). The bill and its AWBs stay here.`
       )
     )
       return;
-    setDeleteError("");
     startTransition(async () => {
-      const result = await removeCourierBillFromFinance(bill.id);
-      if (result.error) {
-        setDeleteError(result.error);
-        return;
-      }
-      setEditMode(true);
-      // Re-fetch the server data so "in Bill Pass Register" / the mover go away.
-      router.refresh();
+      await runRemoveFromFinance(false);
     });
   }
 
@@ -421,6 +443,50 @@ function FreightBillCard({
           </button>
         </div>
       </div>
+
+      {payAck && (
+        <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-amber-900">
+          <label className="flex items-start gap-1.5 font-semibold">
+            <input
+              type="checkbox"
+              checked={ackPayments}
+              onChange={(e) => setAckPayments(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              Also delete the {payAck.count} payment{payAck.count === 1 ? "" : "s"} (₹
+              {payAck.total.toLocaleString("en-IN", { maximumFractionDigits: 2 })}) — I understand this
+              payment history is removed.
+            </span>
+          </label>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              disabled={isPending || !ackPayments}
+              onClick={() =>
+                startTransition(async () => {
+                  await runRemoveFromFinance(true);
+                })
+              }
+              className="rounded border border-red-200 bg-red-50 px-2 py-0.5 font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+            >
+              {isPending ? "Removing…" : "Delete payments & remove from Finance"}
+            </button>
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={() => {
+                setPayAck(null);
+                setAckPayments(false);
+                setDeleteError("");
+              }}
+              className="rounded border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-600 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {editMode && (
         <form action={editAction} className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">

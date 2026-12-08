@@ -4414,15 +4414,23 @@ export async function deleteDutyBill(id: string): Promise<SimpleResult> {
 // Whole document, not one row: resolveFinanceBillRows, exactly like the other
 // unlink paths, so a duty/courier mirror split by a legacy duplicate goes too.
 //
-// Deliberately REFUSED once payments exist: deleting the mirror cascades to
-// bill_pass_register_payments, and that history must only be thrown away
-// through the Party Ledger's explicit payment acknowledgement. The message
-// sends the Admin there instead of quietly doing it from this screen.
+// Once payments exist the unlink is refused unless the caller passes an
+// explicit acknowledgement: deleting the mirror cascades to
+// bill_pass_register_payments, so the same click must not wipe payment
+// history. The refusal carries the count and amount back so this screen can
+// show the tick box the Party Ledger shows, instead of sending the Admin away.
 // =============================================================================
+export type RemoveFromFinanceResult = SimpleResult & {
+  /** Set when the unlink was refused because Bill Payment rows exist. */
+  paymentCount?: number;
+  paymentTotal?: number;
+};
+
 async function removeMirrorFromFinance(
   source: "freight_bill" | "duty_tax_bill",
-  sourceId: string
-): Promise<SimpleResult> {
+  sourceId: string,
+  confirmPaymentDeletion = false
+): Promise<RemoveFromFinanceResult> {
   const employee = await requireCapability("permissions_admin");
   const supabase = createServiceRoleClient();
   const label = source === "freight_bill" ? "Courier Bill" : "Duty & Tax Bill";
@@ -4448,10 +4456,13 @@ async function removeMirrorFromFinance(
     .select("amount")
     .in("bill_pass_register_id", targetIds);
   const paymentCount = (pays ?? []).length;
-  if (paymentCount > 0) {
+  const paymentTotal = (pays ?? []).reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
+  if (paymentCount > 0 && !confirmPaymentDeletion) {
     return {
-      error: `This ${label} has ${paymentCount} payment${paymentCount === 1 ? "" : "s"} recorded in Bill Payment. Remove it from the Party Ledger instead — that screen asks you to confirm deleting the payments.`,
+      error: `This ${label} has ${paymentCount} payment${paymentCount === 1 ? "" : "s"} (₹${paymentTotal.toLocaleString("en-IN", { maximumFractionDigits: 2 })}) recorded in Bill Payment. Tick the box below to delete the payments along with the Finance entry, or cancel.`,
       success: false,
+      paymentCount,
+      paymentTotal,
     };
   }
 
@@ -4473,6 +4484,9 @@ async function removeMirrorFromFinance(
       removedBy: employee.name,
       removed_via: "documents.remove_from_finance_and_edit",
       removed_count: targetIds.length,
+      removed_payment_count: paymentCount,
+      removed_payment_total: paymentTotal,
+      payments_confirmed: paymentCount > 0 ? confirmPaymentDeletion : false,
       removed_company_ids: Array.from(new Set(targets.map((r) => r.company_id))),
     },
   });
@@ -4484,15 +4498,21 @@ async function removeMirrorFromFinance(
 }
 
 /** 2026-12-08e — the Courier Bill screen's "Remove from Finance and edit". */
-export async function removeCourierBillFromFinance(freightBillId: string): Promise<SimpleResult> {
+export async function removeCourierBillFromFinance(
+  freightBillId: string,
+  confirmPaymentDeletion = false
+): Promise<RemoveFromFinanceResult> {
   if (!freightBillId) return { error: "Missing Courier Bill.", success: false };
-  return removeMirrorFromFinance("freight_bill", freightBillId);
+  return removeMirrorFromFinance("freight_bill", freightBillId, confirmPaymentDeletion);
 }
 
 /** 2026-12-08e — the Duty & Tax Bill screen's "Remove from Finance and edit". */
-export async function removeDutyBillFromFinance(dutyTaxBillId: string): Promise<SimpleResult> {
+export async function removeDutyBillFromFinance(
+  dutyTaxBillId: string,
+  confirmPaymentDeletion = false
+): Promise<RemoveFromFinanceResult> {
   if (!dutyTaxBillId) return { error: "Missing Duty & Tax Bill.", success: false };
-  return removeMirrorFromFinance("duty_tax_bill", dutyTaxBillId);
+  return removeMirrorFromFinance("duty_tax_bill", dutyTaxBillId, confirmPaymentDeletion);
 }
 
 export async function assignDutyAwb(_prev: DocFormState, formData: FormData): Promise<DocFormState> {
