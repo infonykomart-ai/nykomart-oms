@@ -214,7 +214,11 @@ export async function adminPreviewBillDelete(billId: string): Promise<BillDelete
  * from the Finance ledger instead — the WHOLE vendor invoice (every item row,
  * in the companies this login can reach) — keeping its source document.
  */
-export async function adminDeleteBill(billId: string, partyId: string): Promise<LedgerAdminState> {
+export async function adminDeleteBill(
+  billId: string,
+  partyId: string,
+  confirmPaymentDeletion = false
+): Promise<LedgerAdminState> {
   const employee = await requireCapability("employee_admin");
   const supabase = createServiceRoleClient();
 
@@ -232,6 +236,27 @@ export async function adminDeleteBill(billId: string, partyId: string): Promise<
   const { error: targetError, targets } = await resolveDeleteTargets(supabase, bill, employee.companyIds);
   if (targetError) return { error: targetError, success: false };
   const targetIds = Array.from(new Set(targets.map((r) => r.id)));
+
+  // 2026-12-08d — unlinking a PAID mirror destroys real payment history. The
+  // preview dialog already states how many payments go; this makes the server
+  // insist on a second, explicit acknowledgement for them, so the same click
+  // that removes an unpaid mirror can't silently wipe the paid one.
+  let paymentCount = 0;
+  let paymentTotal = 0;
+  if (bill.source) {
+    const { data: pays } = await supabase
+      .from("bill_pass_register_payments")
+      .select("amount")
+      .in("bill_pass_register_id", targetIds);
+    paymentCount = (pays ?? []).length;
+    paymentTotal = Math.round((pays ?? []).reduce((s, p) => s + Number(p.amount), 0) * 100) / 100;
+    if (paymentCount > 0 && !confirmPaymentDeletion) {
+      return {
+        error: `${paymentCount} payment${paymentCount === 1 ? "" : "s"} (₹${paymentTotal.toLocaleString("en-IN")}) are recorded against this invoice. Tick “also delete these payments” to remove them together, or remove the payments first.`,
+        success: false,
+      };
+    }
+  }
 
   // Delete the bill's payment rows first (no ON DELETE CASCADE guaranteed
   // on this FK in every historical schema load — do it explicitly).
@@ -260,6 +285,8 @@ export async function adminDeleteBill(billId: string, partyId: string): Promise<
         via: "party_ledger_admin_delete",
         removed_count: targetIds.length,
         removed_company_ids: Array.from(new Set(targets.map((r) => r.company_id))),
+        removed_payment_count: paymentCount,
+        removed_payment_total: paymentTotal,
       },
     });
   }

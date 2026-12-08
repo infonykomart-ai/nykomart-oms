@@ -286,6 +286,9 @@ function LedgerDeleteBillButton({ billId, partyId, onDone }: { billId: string; p
   const [preview, setPreview] = useState<BillDeletePreview | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 2026-12-08d — unlinking a mirrored invoice that has payments needs a
+  // second, explicit yes: the same click must not wipe payment history.
+  const [ackPayments, setAckPayments] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -303,7 +306,7 @@ function LedgerDeleteBillButton({ billId, partyId, onDone }: { billId: string; p
     setPending(true);
     setError(null);
     const mod = await import("./admin-actions");
-    const res = await mod.adminDeleteBill(billId, partyId);
+    const res = await mod.adminDeleteBill(billId, partyId, ackPayments);
     setPending(false);
     if (res.error) {
       setError(res.error);
@@ -357,12 +360,30 @@ function LedgerDeleteBillButton({ billId, partyId, onDone }: { billId: string; p
           </ul>
         </>
       )}
+      {preview && preview.kind === "mirror" && preview.paymentCount > 0 && (
+        <label className="mt-2 flex items-start gap-1.5 font-semibold">
+          <input
+            type="checkbox"
+            checked={ackPayments}
+            onChange={(e) => setAckPayments(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span>
+            Also delete the {preview.paymentCount} payment{preview.paymentCount === 1 ? "" : "s"} (
+            {inr(preview.paymentTotal)}) — I understand this payment history is removed.
+          </span>
+        </label>
+      )}
       {error && <p className="mt-1 font-semibold text-red-700">{error}</p>}
       <div className="mt-2 flex gap-3">
         <button
           type="button"
           onClick={run}
-          disabled={pending || !preview}
+          disabled={
+            pending ||
+            !preview ||
+            (preview.kind === "mirror" && preview.paymentCount > 0 && !ackPayments)
+          }
           className="font-semibold text-red-700 underline disabled:opacity-60"
         >
           {pending
