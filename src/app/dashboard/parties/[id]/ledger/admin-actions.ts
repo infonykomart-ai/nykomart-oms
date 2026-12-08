@@ -106,6 +106,108 @@ export async function adminEditBill(_prev: LedgerAdminState, formData: FormData)
   return { error: null, success: true };
 }
 
+/** Sources Admin may unlink from the Finance ledger (the source document is kept). */
+const MIRROR_SOURCES = ["purchase_bill", "freight_bill", "duty_tax_bill"];
+
+/**
+ * 2026-12-08c — the ONE resolution used by both the delete and its preview, so
+ * the confirmation can never describe something different from what goes.
+ * Purchase Bill is one finance row PER ITEM (one document), so the whole
+ * invoice is resolved — see resolveFinanceBillRows — and filtered to the
+ * companies this login can reach. Courier/Duty resolve to their own row (plus
+ * any legacy duplicate copy).
+ */
+async function resolveDeleteTargets(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  bill: FinanceBillRow,
+  companyIds: string[]
+): Promise<{ error: string | null; resolved: FinanceBillRow[]; targets: FinanceBillRow[] }> {
+  if (bill.source && !MIRROR_SOURCES.includes(bill.source)) {
+    return {
+      error: `This is an auto-mirrored ${bill.source.replace(/_/g, " ")} entry — delete it at its source screen instead, so the two records stay in sync.`,
+      resolved: [],
+      targets: [],
+    };
+  }
+  const resolved: FinanceBillRow[] = bill.source ? await resolveFinanceBillRows(supabase, bill) : [bill];
+  const targets = resolved.filter((r) => companyIds.includes(r.company_id));
+  if (targets.length === 0) {
+    return { error: "This bill is not in a company you can access.", resolved, targets: [] };
+  }
+  return { error: null, resolved, targets };
+}
+
+export type BillDeletePreview =
+  | { ok: false; error: string }
+  | {
+      ok: true;
+      kind: "mirror" | "manual";
+      invoiceLabel: string;
+      itemRows: number;
+      totalAmt: number;
+      companies: { name: string; amount: number }[];
+      paymentCount: number;
+      paymentTotal: number;
+      rowsKept: number;
+      undated: boolean;
+    };
+
+/**
+ * Exactly what `adminDeleteBill` would remove right now: how many item rows,
+ * which companies (and how much of the invoice sits in each), the invoice
+ * total and how many payments go. Read-only.
+ */
+export async function adminPreviewBillDelete(billId: string): Promise<BillDeletePreview> {
+  const employee = await requireCapability("employee_admin");
+  const supabase = createServiceRoleClient();
+
+  const { data: bill } = await supabase
+    .from("bill_pass_register")
+    .select("id, company_id, source, source_id, party_id, vendor_invoice_no, invoice_date, total_paid, invoice_no, total_amt")
+    .eq("id", billId)
+    .single();
+  if (!bill || !employee.companyIds.includes(bill.company_id)) {
+    return { ok: false, error: "Bill not found or not in a company you can access." };
+  }
+
+  const { error, resolved, targets } = await resolveDeleteTargets(supabase, bill, employee.companyIds);
+  if (error) return { ok: false, error };
+
+  const targetIds = Array.from(new Set(targets.map((r) => r.id)));
+  const companyIds = Array.from(new Set(targets.map((r) => r.company_id)));
+  const [{ data: amountRows }, { data: payments }, { data: companyRows }] = await Promise.all([
+    supabase.from("bill_pass_register").select("id, company_id, total_amt").in("id", targetIds),
+    supabase.from("bill_pass_register_payments").select("amount").in("bill_pass_register_id", targetIds),
+    supabase.from("companies").select("id, name").in("id", companyIds),
+  ]);
+  const nameById = new Map((companyRows ?? []).map((c) => [c.id, c.name]));
+
+  const byCompany = new Map<string, number>();
+  let totalAmt = 0;
+  for (const row of amountRows ?? []) {
+    const amt = Number(row.total_amt ?? 0);
+    totalAmt += amt;
+    byCompany.set(row.company_id, (byCompany.get(row.company_id) ?? 0) + amt);
+  }
+  const paymentTotal = (payments ?? []).reduce((sum, p) => sum + Number(p.amount), 0);
+
+  return {
+    ok: true,
+    kind: bill.source ? "mirror" : "manual",
+    invoiceLabel: bill.vendor_invoice_no || bill.invoice_no || billId,
+    itemRows: targetIds.length,
+    totalAmt: Math.round(totalAmt * 100) / 100,
+    companies: Array.from(byCompany.entries()).map(([id, amount]) => ({
+      name: nameById.get(id) ?? "Unknown company",
+      amount: Math.round(amount * 100) / 100,
+    })),
+    paymentCount: (payments ?? []).length,
+    paymentTotal: Math.round(paymentTotal * 100) / 100,
+    rowsKept: resolved.length - targetIds.length,
+    undated: Boolean(bill.source) && !bill.invoice_date,
+  };
+}
+
 /**
  * Admin delete of one bill. Manual/imported rows (source IS NULL) go directly;
  * an auto-mirrored row (purchase_bill/freight_bill/duty_tax_bill) is unlinked
@@ -124,29 +226,12 @@ export async function adminDeleteBill(billId: string, partyId: string): Promise<
   if (!bill || !employee.companyIds.includes(bill.company_id)) {
     return { error: "Bill not found or not in a company you can access.", success: false };
   }
-  // 2026-12-08 — mirrors can be UNLINKED (see this file's header): the
-  // finance row + its payments are deleted, the source document is kept.
-  const MIRROR_SOURCES = ["purchase_bill", "freight_bill", "duty_tax_bill"];
-  if (bill.source && !MIRROR_SOURCES.includes(bill.source)) {
-    return {
-      error: `This is an auto-mirrored ${bill.source.replace(/_/g, " ")} entry — delete it at its source screen instead, so the two records stay in sync.`,
-      success: false,
-    };
-  }
-
-  // 2026-12-08b — a Purchase Bill invoice is ONE document (one finance row per
-  // item), so deleting only the clicked row would leave the rest of the invoice
-  // payable in the ledger — and the source screen refuses to save while ANY of
-  // it is still there. Resolve the whole document exactly like Remove From All
-  // Companies: party + exact invoice no. + invoice date, every company this
-  // login can reach (see resolveFinanceBillRows). Courier/Duty are one row, so
-  // they resolve to themselves (plus any legacy duplicate copy).
-  const resolved: FinanceBillRow[] = bill.source ? await resolveFinanceBillRows(supabase, bill) : [bill];
-  const targets = resolved.filter((r) => employee.companyIds.includes(r.company_id));
+  // 2026-12-08b — same resolution the preview dialog shows (resolveDeleteTargets):
+  // the WHOLE vendor invoice for a purchase bill, every reachable company, so
+  // the rest of it can't stay payable while the source screen refuses to save.
+  const { error: targetError, targets } = await resolveDeleteTargets(supabase, bill, employee.companyIds);
+  if (targetError) return { error: targetError, success: false };
   const targetIds = Array.from(new Set(targets.map((r) => r.id)));
-  if (targetIds.length === 0) {
-    return { error: "This bill is not in a company you can access.", success: false };
-  }
 
   // Delete the bill's payment rows first (no ON DELETE CASCADE guaranteed
   // on this FK in every historical schema load — do it explicitly).
