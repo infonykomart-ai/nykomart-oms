@@ -1,6 +1,7 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient, createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
+import type { EmployeeRow } from "@/lib/db/employee-row";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { todayIST, addDaysToDateStr, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, summarizeCategories } from "@/lib/attendance/payroll";
@@ -117,7 +118,17 @@ export default async function AttendanceAdminPage({
         : ["00000000-0000-0000-0000-000000000000"];
 
   const [{ data: teamEmployees }, { data: attendanceRows }, { data: holidays }, { data: dailyLogs }, { data: pendingWorkRows }, { data: completionRows }, { data: roles }, { data: roleTemplates }] = await Promise.all([
-    supabase.from("employees").select("id, name, date_of_joining, role_id").eq("company_id", selectedCompanyId).eq("active", true).order("name"),
+    // date_of_leaving arrives with db/2026-12-09a — retry without it on a
+    // database where that file has not been run yet.
+    tolerateMissingColumnRead((withLeaving) =>
+      supabase
+        .from("employees")
+        .select(`id, name, date_of_joining${withLeaving ? ", date_of_leaving" : ""}, role_id`)
+        .eq("company_id", selectedCompanyId)
+        .eq("active", true)
+        .order("name")
+        .returns<EmployeeRow[]>()
+    ),
     supabase.from("attendance").select("employee_id, attendance_date, status").eq("company_id", selectedCompanyId).gte("attendance_date", monthStart).lte("attendance_date", monthEnd),
     supabase.from("holidays").select("id, holiday_date, name, company_id").or(`company_id.eq.${selectedCompanyId},company_id.is.null`).gte("holiday_date", monthStart).lte("holiday_date", monthEnd).order("holiday_date"),
     // 2026-08-11 (round 3): "md admin ke page par show ho jaye" — only
@@ -261,6 +272,7 @@ export default async function AttendanceAdminPage({
       attendanceByDate: rowsByEmployee.get(e.id) ?? new Map(),
       todayStr: today,
       joinDate: e.date_of_joining,
+      leaveDate: e.date_of_leaving ?? null,
     });
     return { employee: e, summary: summarizeCategories(days) };
   });

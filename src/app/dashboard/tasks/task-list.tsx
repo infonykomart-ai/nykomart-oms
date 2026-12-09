@@ -34,6 +34,8 @@ export type TaskRow = {
   breakSeconds: number;
   /** Start of the OPEN break, or null when the employee is working. */
   breakStartedAt: string | null;
+  /** 2026-12-09a — previous owners, newest first. Empty = never reassigned. */
+  assignmentHistory?: { fromName: string; toName: string; changedAt: string }[];
 };
 
 const PRIORITY_BADGE: Record<string, string> = {
@@ -181,6 +183,20 @@ export function TaskList({ tasks }: { tasks: TaskRow[] }) {
               </div>
               <p className="mt-1 text-sm text-slate-800">{t.description}</p>
               <p className="mt-0.5 text-xs text-slate-400">From {t.assignedByName}</p>
+              {t.assignmentHistory && t.assignmentHistory.length > 0 && (
+                <details className="mt-1 text-xs text-slate-500">
+                  <summary className="cursor-pointer font-medium text-slate-600">
+                    Reassigned {t.assignmentHistory.length} time(s)
+                  </summary>
+                  <ul className="mt-1 space-y-0.5 border-l border-slate-200 pl-2">
+                    {t.assignmentHistory.map((h, index) => (
+                      <li key={`${h.changedAt}-${index}`}>
+                        {h.fromName} → {h.toName} · {formatISTTime(h.changedAt)}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
             </div>
             <div className="flex flex-col items-end gap-1 text-xs">
               <div className="flex items-baseline gap-2">

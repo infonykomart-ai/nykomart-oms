@@ -1,6 +1,7 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient, createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
+import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, addDaysToDateStr, daysInMonth, datesInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, summarizeCategories, type DayCategory } from "@/lib/attendance/payroll";
 import { carryOverPendingDailyLogs } from "@/lib/attendance/carry-over";
@@ -262,7 +263,14 @@ export default async function AttendancePage({
         // (already imported at the top of this file) — this was the one
         // remaining call site still using the old hardcoded day.
         .lte("holiday_date", `${year}-${String(month).padStart(2, "0")}-${String(daysInMonth(year, month)).padStart(2, "0")}`),
-      supabase.from("employees").select("date_of_joining, telegram_chat_id").eq("id", employee.id).single(),
+      tolerateMissingColumnRead((withLeaving) =>
+        supabase
+          .from("employees")
+          .select(`date_of_joining${withLeaving ? ", date_of_leaving" : ""}, telegram_chat_id`)
+          .eq("id", employee.id)
+          .single()
+          .returns<EmployeeRow>()
+      ),
       // 2026-12-04d — a deleted report disappears from every list; the
       // deleted_at column only exists once db/2026-12-04d is run, so the read
       // retries without the filter on a database that hasn't got it yet.
@@ -334,6 +342,7 @@ export default async function AttendancePage({
     attendanceByDate,
     todayStr: today,
     joinDate: emp?.date_of_joining ?? null,
+    leaveDate: emp?.date_of_leaving ?? null,
   });
   const summary = summarizeCategories(days);
   const holidayNameByDate = new Map((holidays ?? []).map((h) => [h.holiday_date, h.name]));

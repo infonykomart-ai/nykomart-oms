@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
+import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
+import type { EmployeeRow } from "@/lib/db/employee-row";
 import { daysInMonth, todayIST } from "@/lib/attendance/ist-date";
 import { categorizeMonth, computeMonthlyPayroll } from "@/lib/attendance/payroll";
 import { computeCtcBreakdown } from "@/lib/attendance/statutory";
@@ -465,11 +467,14 @@ export async function submitSalaryPayment(_prev: FinanceActionState, formData: F
   // "no salary set" / "no attendance". Use the real last day of the month.
   const monthEnd = `${payMonth}-${String(daysInMonth(year, month)).padStart(2, "0")}`;
 
-  const { data: emp, error: empError } = await supabase
-    .from("employees")
-    .select("id, name, company_id, date_of_joining")
-    .eq("id", employeeId)
-    .single();
+  const { data: emp, error: empError } = await tolerateMissingColumnRead((withLeaving) =>
+    supabase
+      .from("employees")
+      .select(`id, name, company_id, date_of_joining${withLeaving ? ", date_of_leaving" : ""}`)
+      .eq("id", employeeId)
+      .single()
+      .returns<EmployeeRow>()
+  );
   if (empError || !emp) return { error: "Employee not found.", success: false };
   // Same company-scoping gap as giveAdvance — the client-side dropdown
   // isn't a security boundary.
@@ -516,6 +521,7 @@ export async function submitSalaryPayment(_prev: FinanceActionState, formData: F
     // (page.tsx, which correctly uses today) had just shown the admin.
     todayStr: today,
     joinDate: emp.date_of_joining,
+    leaveDate: emp.date_of_leaving ?? null,
   });
   // 2026-10-17 — THE authoritative month calculation, identical to the
   // Salary page's preview (computeMonthlyPayroll): base salary +

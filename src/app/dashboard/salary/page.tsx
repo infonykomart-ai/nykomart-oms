@@ -1,5 +1,7 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
+import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
+import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, computeMonthlyPayroll } from "@/lib/attendance/payroll";
 import { computeCtcBreakdown } from "@/lib/attendance/statutory";
@@ -57,7 +59,15 @@ export default async function SalaryPage({
     { data: salaryPaymentsThisMonth },
     { data: ledgerRowsRaw },
   ] = await Promise.all([
-    supabase.from("employees").select("id, name, date_of_joining").eq("company_id", selectedCompanyId).eq("active", true).order("name"),
+    tolerateMissingColumnRead((withLeaving) =>
+      supabase
+        .from("employees")
+        .select(`id, name, date_of_joining${withLeaving ? ", date_of_leaving" : ""}`)
+        .eq("company_id", selectedCompanyId)
+        .eq("active", true)
+        .order("name")
+        .returns<EmployeeRow[]>()
+    ),
     supabase
       .from("employee_salary")
       .select(
@@ -138,6 +148,7 @@ export default async function SalaryPage({
       attendanceByDate: rowsByEmployee.get(e.id) ?? new Map(),
       todayStr: today,
       joinDate: e.date_of_joining,
+      leaveDate: e.date_of_leaving ?? null,
     });
     // 2026-10-17 — one shared calculation (src/lib/attendance/payroll.ts's
     // computeMonthlyPayroll) for base salary + Sunday/holiday extra-duty pay

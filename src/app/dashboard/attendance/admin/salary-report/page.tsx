@@ -13,6 +13,8 @@
 import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
+import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
+import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, computeMonthlyPayroll } from "@/lib/attendance/payroll";
 import { computeCtcBreakdown } from "@/lib/attendance/statutory";
@@ -72,12 +74,15 @@ export default async function SalaryReportPage({
     { data: salaryPayments },
     { data: departments },
   ] = await Promise.all([
-    supabase
-      .from("employees")
-      .select("id, name, employee_code, department_id, date_of_joining")
-      .eq("company_id", selectedCompanyId)
-      .eq("active", true)
-      .order("name"),
+    tolerateMissingColumnRead((withLeaving) =>
+      supabase
+        .from("employees")
+        .select(`id, name, employee_code, department_id, date_of_joining${withLeaving ? ", date_of_leaving" : ""}`)
+        .eq("company_id", selectedCompanyId)
+        .eq("active", true)
+        .order("name")
+        .returns<EmployeeRow[]>()
+    ),
     supabase
       .from("employee_salary")
       .select(
@@ -140,6 +145,7 @@ export default async function SalaryReportPage({
       attendanceByDate: rowsByEmployee.get(e.id) ?? new Map(),
       todayStr: today,
       joinDate: e.date_of_joining,
+      leaveDate: e.date_of_leaving ?? null,
     });
     const paid = paidByEmployee.get(e.id);
     // One shared calculation for every salary surface (see

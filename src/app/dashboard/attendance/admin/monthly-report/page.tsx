@@ -1,5 +1,7 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient } from "@/lib/supabase/server";
+import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
+import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, daysInMonth } from "@/lib/attendance/ist-date";
 import { buildMonthlyReport, REPORT_TYPES, type ReportKey, type ReportEmployee, type AttendanceRow } from "@/lib/attendance/monthly-report";
 import { MonthlyReportFilters } from "./monthly-report-filters";
@@ -60,12 +62,15 @@ export default async function MonthlyReportPage({
     (departmentId && departmentNameById.get(departmentId)) || null;
 
   const { data: employeesRaw } = effectiveCompanyIds.length
-    ? await supabase
-        .from("employees")
-        .select("id, name, employee_code, company_id, date_of_joining, department_id")
-        .in("company_id", effectiveCompanyIds)
-        .eq("active", true)
-        .order("name")
+    ? await tolerateMissingColumnRead((withLeaving) =>
+        supabase
+          .from("employees")
+          .select(`id, name, employee_code, company_id, date_of_joining${withLeaving ? ", date_of_leaving" : ""}, department_id`)
+          .in("company_id", effectiveCompanyIds)
+          .eq("active", true)
+          .order("name")
+          .returns<EmployeeRow[]>()
+      )
     : { data: [] };
   const allEmployees = employeesRaw ?? [];
 
@@ -88,6 +93,7 @@ export default async function MonthlyReportPage({
       company_id: e.company_id,
       company_name: companyNameMap.get(e.company_id) ?? "—",
       date_of_joining: e.date_of_joining,
+      date_of_leaving: e.date_of_leaving,
       department: resolveDepartment(e.department_id),
     }));
 

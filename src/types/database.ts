@@ -6819,6 +6819,7 @@ export type Database = {
           employee_code?: string | null;
           designation?: string | null;
           date_of_joining?: string | null;
+          date_of_leaving?: string | null;
           whatsapp_no?: string | null;
           gender?: "Male" | "Female" | null;
           marital_status?: "Married" | "Unmarried" | null;
@@ -6860,6 +6861,7 @@ export type Database = {
           employee_code?: string | null;
           designation?: string | null;
           date_of_joining?: string | null;
+          date_of_leaving?: string | null;
           whatsapp_no?: string | null;
           gender?: "Male" | "Female" | null;
           marital_status?: "Married" | "Unmarried" | null;

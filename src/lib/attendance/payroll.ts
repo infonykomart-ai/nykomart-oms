@@ -38,6 +38,7 @@ export function categorizeMonth({
   attendanceByDate,
   todayStr,
   joinDate,
+  leaveDate,
 }: {
   year: number;
   month: number; // 1-12
@@ -46,10 +47,15 @@ export function categorizeMonth({
   attendanceByDate: Map<string, { status: string | null; leave_type_id?: string | null; leave_unpaid?: boolean | null }>;
   todayStr: string; // "YYYY-MM-DD" IST today — days after this are "Future", not Absent
   joinDate?: string | null; // date_of_joining — days before this are excluded entirely (not counted either way)
+  leaveDate?: string | null; // date_of_leaving — days after this are excluded entirely, not counted as Absent
 }): DayResult[] {
   const results: DayResult[] = [];
   for (const date of datesInMonth(year, month)) {
     if (joinDate && date < joinDate) continue;
+    // 2026-12-09a — an employee who has left is not Absent after their last
+    // working day. The day is left out of the month entirely, exactly like a
+    // date before joining, so it is not paid, not deducted and not counted.
+    if (leaveDate && date > leaveDate) continue;
     if (date > todayStr) {
       results.push({ date, category: "Future" });
       continue;

@@ -41,6 +41,8 @@ export function TaskRouteClient({
     breakSeconds: number;
     /** Start of the OPEN break, or null when working. */
     breakStartedAt: string | null;
+    /** 2026-12-09a — previous owners, newest first. Empty = never reassigned. */
+    assignmentHistory?: { fromName: string; toName: string; changedAt: string }[];
   }[];
   todaySecondsByTaskId: Map<string, number>;
   assigners: Map<string, string>;
@@ -180,6 +182,20 @@ export function TaskRouteClient({
                   {t.category ? ` · ${t.category}` : ""}
                   {t.website ? ` · 🌐 ${t.website}` : ""}
                 </p>
+                {t.assignmentHistory && t.assignmentHistory.length > 0 && (
+                  <details className="mt-1 text-xs text-slate-500">
+                    <summary className="cursor-pointer font-medium text-slate-600">
+                      Reassigned {t.assignmentHistory.length} time(s)
+                    </summary>
+                    <ul className="mt-1 space-y-0.5 border-l border-slate-200 pl-2">
+                      {t.assignmentHistory.map((h, index) => (
+                        <li key={`${h.changedAt}-${index}`}>
+                          {h.fromName} → {h.toName} · {new Date(h.changedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
                 <div className="mt-2 flex flex-wrap gap-2 text-xs text-slate-500">
                   <span>Created {new Date(t.created_at).toLocaleString()}</span>
                   {t.timerStartedAt ? (

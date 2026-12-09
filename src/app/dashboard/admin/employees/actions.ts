@@ -10,6 +10,7 @@
 // employees.
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
+import { tolerateMissingColumn } from "@/lib/db/missing-column";
 import { logAudit } from "@/lib/audit/log-audit";
 import { revalidatePath } from "next/cache";
 import { randomUUID } from "node:crypto";
@@ -639,21 +640,24 @@ export async function updateEmployeeDetails(_prev: EmployeeDetailsFormState, for
     }
   }
 
-  const { error } = await supabase
-    .from("employees")
-    .update({
-      name,
-      email,
-      company_id: homeCompanyId,
-      designation: strOrNull(formData, "designation"),
-      // 2026-10-02b — structured department entity (validated above).
-      department_id: departmentId,
-      employee_code: strOrNull(formData, "employee_code"),
-      date_of_joining: strOrNull(formData, "date_of_joining"),
-      reports_to_employee_id: reportsToEmployeeId as never,
-      ...profileFields(formData),
-    })
-    .eq("id", employeeId);
+  const updatePayload = {
+    name,
+    email,
+    company_id: homeCompanyId,
+    designation: strOrNull(formData, "designation"),
+    // 2026-10-02b — structured department entity (validated above).
+    department_id: departmentId,
+    employee_code: strOrNull(formData, "employee_code"),
+    date_of_joining: strOrNull(formData, "date_of_joining"),
+    date_of_leaving: strOrNull(formData, "date_of_leaving"),
+    reports_to_employee_id: reportsToEmployeeId as never,
+    ...profileFields(formData),
+  };
+  // 2026-12-09a — the rest of the form must still save on a database where
+  // the leaving-date column has not been added yet (src/lib/db/missing-column.ts).
+  const { error } = await tolerateMissingColumn(updatePayload, "date_of_leaving", (payload) =>
+    supabase.from("employees").update(payload).eq("id", employeeId)
+  );
 
   if (error) {
     // Both uniques employees carries: email (global) and (company, name).

@@ -74,6 +74,8 @@ export default async function TasksPage() {
     // OPEN break (null when not on a break). Worked time = total − both.
     breakSeconds: number;
     breakStartedAt: string | null;
+    /** 2026-12-09a — who owned this task before each reassignment. */
+    assignmentHistory: { fromName: string; toName: string; changedAt: string }[];
   };
 
   const taskRows: TaskRow[] = (tasks ?? []).map((t) => ({
@@ -93,7 +95,45 @@ export default async function TasksPage() {
     lastPausedAt: t.last_paused_at,
     breakSeconds: t.break_seconds ?? 0,
     breakStartedAt: null,
+    assignmentHistory: [],
   }));
+
+  // 2026-12-09a — reassignment trail. Read through the unchecked client so a
+  // database where 2026-12-09a is not applied yet simply shows no history.
+  if (taskRows.length > 0) {
+    const { data: historyRows } = await createServiceRoleClientUnchecked()
+      .from("task_assignment_history")
+      .select("task_id, from_employee_id, to_employee_id, changed_at")
+      .in("task_id", taskRows.map((t) => t.id))
+      .order("changed_at", { ascending: false });
+    const nameById = new Map((employees ?? []).map((e) => [e.id, e.name]));
+    const history = (historyRows ?? []) as {
+      task_id: string;
+      from_employee_id: string | null;
+      to_employee_id: string | null;
+      changed_at: string;
+    }[];
+    // A previous owner may have left the company, so they are not in the
+    // active list above — fetch just those names, without the active filter.
+    const missingNames = Array.from(
+      new Set(history.flatMap((row) => [row.from_employee_id, row.to_employee_id]).filter((id): id is string => !!id && !nameById.has(id)))
+    );
+    if (missingNames.length > 0) {
+      const { data: extraNames } = await createServiceRoleClient().from("employees").select("id, name").in("id", missingNames);
+      for (const e of extraNames ?? []) nameById.set(e.id, e.name);
+    }
+    const historyByTask = new Map<string, { fromName: string; toName: string; changedAt: string }[]>();
+    for (const row of history) {
+      const list = historyByTask.get(row.task_id) ?? [];
+      list.push({
+        fromName: nameById.get(row.from_employee_id ?? "") ?? "—",
+        toName: nameById.get(row.to_employee_id ?? "") ?? "—",
+        changedAt: row.changed_at,
+      });
+      historyByTask.set(row.task_id, list);
+    }
+    for (const row of taskRows) row.assignmentHistory = historyByTask.get(row.id) ?? [];
+  }
 
   // A lightweight "today so far" surfacing: seconds committed to today's
   // task_daily_time_log per task, read side-by-side with the live timer so

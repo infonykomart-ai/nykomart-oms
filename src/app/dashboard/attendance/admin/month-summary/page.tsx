@@ -12,6 +12,8 @@
 import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient } from "@/lib/supabase/server";
+import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
+import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, daysInMonth, istDayOfWeek } from "@/lib/attendance/ist-date";
 import { categorizeMonth, type DayCategory } from "@/lib/attendance/payroll";
 import { istTimeLabel, fmtDate, weekdayLabel, type AttendanceRow } from "@/lib/attendance/monthly-report";
@@ -56,12 +58,15 @@ export default async function MonthSummaryPage({
   const monthEnd = `${month}-${String(daysInMonth(year, monthNum)).padStart(2, "0")}`;
 
   const [{ data: employees }, { data: departments }] = await Promise.all([
-    supabase
-      .from("employees")
-      .select("id, name, employee_code, department_id, date_of_joining")
-      .eq("company_id", selectedCompanyId)
-      .eq("active", true)
-      .order("name"),
+    tolerateMissingColumnRead((withLeaving) =>
+      supabase
+        .from("employees")
+        .select(`id, name, employee_code, department_id, date_of_joining${withLeaving ? ", date_of_leaving" : ""}`)
+        .eq("company_id", selectedCompanyId)
+        .eq("active", true)
+        .order("name")
+        .returns<EmployeeRow[]>()
+    ),
     // 2026-10-02b — resolve department_id -> name for the sheet header.
     supabase.from("departments").select("id, name").eq("company_id", selectedCompanyId),
   ]);
@@ -105,6 +110,7 @@ export default async function MonthSummaryPage({
         attendanceByDate: new Map(Array.from(attendanceByDate.entries()).map(([d, r]) => [d, { status: r.status }])),
         todayStr: today,
         joinDate: employee.date_of_joining,
+        leaveDate: employee.date_of_leaving ?? null,
       })
     : [];
 

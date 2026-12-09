@@ -217,6 +217,7 @@ export function buildRangeReport({
         attendanceByDate: new Map(Array.from(attByDate.entries()).map(([d, r]) => [d, { status: r.status }])),
         todayStr,
         joinDate: emp.date_of_joining,
+        leaveDate: emp.date_of_leaving ?? null,
       });
       for (const d of categorized) {
         if (d.date >= startDate && d.date <= endDate) days.push({ date: d.date, category: d.category });

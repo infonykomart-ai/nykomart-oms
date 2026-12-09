@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
+import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
+import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, computeMonthlyPayroll } from "@/lib/attendance/payroll";
 import { SalaryReportTable, type SalaryReportRow } from "./salary-report-table";
@@ -51,7 +53,15 @@ export default async function SalaryReportPage({
     { data: holidays },
     { data: salaryPaymentsThisMonth },
   ] = await Promise.all([
-    supabase.from("employees").select("id, name, date_of_joining").eq("company_id", companyId).eq("active", true).order("name"),
+    tolerateMissingColumnRead((withLeaving) =>
+      supabase
+        .from("employees")
+        .select(`id, name, date_of_joining${withLeaving ? ", date_of_leaving" : ""}`)
+        .eq("company_id", companyId)
+        .eq("active", true)
+        .order("name")
+        .returns<EmployeeRow[]>()
+    ),
     supabase.from("employee_salary").select("employee_id, monthly_salary, allowed_leaves_per_month, effective_from").order("effective_from", { ascending: false }),
     supabase.from("attendance").select("employee_id, attendance_date, status").eq("company_id", companyId).gte("attendance_date", monthStart).lte("attendance_date", monthEnd),
     supabase.from("holidays").select("holiday_date").or(`company_id.eq.${companyId},company_id.is.null`).gte("holiday_date", monthStart).lte("holiday_date", monthEnd),
@@ -84,6 +94,7 @@ export default async function SalaryReportPage({
       attendanceByDate: rowsByEmployee.get(e.id) ?? new Map(),
       todayStr: today,
       joinDate: e.date_of_joining,
+      leaveDate: e.date_of_leaving ?? null,
     });
     // Same calculate-everything function as the Salary page + Pay Salary
     // action, so Sunday/holiday extra duty and the no-leave bonus can never

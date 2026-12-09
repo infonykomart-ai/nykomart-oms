@@ -79,6 +79,8 @@ export type ReportEmployee = {
   company_id: string;
   company_name: string;
   date_of_joining: string | null;
+  /** 2026-12-09a — days after this are not counted (not Absent). */
+  date_of_leaving?: string | null;
   // 2026-10-02 — TeamOffice parity: free-text department on employees
   // (db/2026-10-02-employee-department.sql); NULL renders as "—".
   department: string | null;
@@ -167,6 +169,7 @@ export function buildMonthlyReport({
       attendanceByDate: new Map(Array.from(attByDate.entries()).map(([d, r]) => [d, { status: r.status }])),
       todayStr,
       joinDate: emp.date_of_joining,
+      leaveDate: emp.date_of_leaving ?? null,
     });
 
     if (reportKey === "summary") {

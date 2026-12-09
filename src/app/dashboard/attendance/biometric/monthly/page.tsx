@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
+import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
+import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth } from "@/lib/attendance/payroll";
 import { ExportBar } from "@/components/export-bar";
@@ -64,12 +66,15 @@ export default async function BiometricMonthlyPage({
   const supabase = createServiceRoleClient();
   const [{ data: companies }, { data: employees }, { data: departments }] = await Promise.all([
     supabase.from("companies").select("id, name, weekly_off_days").in("id", employee.companyIds).order("name"),
-    supabase
-      .from("employees")
-      .select("id, name, employee_code, department_id, date_of_joining")
-      .eq("company_id", companyId)
-      .eq("active", true)
-      .order("name"),
+    tolerateMissingColumnRead((withLeaving) =>
+      supabase
+        .from("employees")
+        .select(`id, name, employee_code, department_id, date_of_joining${withLeaving ? ", date_of_leaving" : ""}`)
+        .eq("company_id", companyId)
+        .eq("active", true)
+        .order("name")
+        .returns<EmployeeRow[]>()
+    ),
     supabase.from("departments").select("id, name").eq("company_id", companyId),
   ]);
 
@@ -110,6 +115,7 @@ export default async function BiometricMonthlyPage({
       attendanceByDate: new Map(rows.map((r) => [r.attendance_date, { status: r.status }])),
       todayStr: today,
       joinDate: emp.date_of_joining,
+      leaveDate: emp.date_of_leaving ?? null,
     });
     const workingDays = categorized.filter((d) => d.category !== "Week Off" && d.category !== "Holiday" && d.category !== "Future").length;
     const present = categorized.filter((d) => d.category === "Present" || d.category === "Late" || d.category === "Half Day").length;

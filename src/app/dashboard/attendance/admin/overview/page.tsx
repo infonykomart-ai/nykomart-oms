@@ -13,6 +13,8 @@ import Link from "next/link";
 // dashboard, that is the working console.
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient } from "@/lib/supabase/server";
+import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
+import type { EmployeeRow } from "@/lib/db/employee-row";
 import { datesInMonth, daysInMonth, istDayOfWeek, todayIST } from "@/lib/attendance/ist-date";
 import { categorizeMonth, type DayCategory } from "@/lib/attendance/payroll";
 import { BarChart, DonutChart, type BarDatum, type DonutDatum } from "@/components/simple-charts";
@@ -77,7 +79,15 @@ export default async function AttendanceOverviewPage({
 
   const [{ data: activeEmp }, { data: inactiveRows }, { data: todayRows }, { data: monthRows }, { data: companyHolidays }, { data: globalHolidays }] =
     await Promise.all([
-      supabase.from("employees").select("id, name, date_of_joining").eq("company_id", selectedCompanyId).eq("active", true).order("name"),
+      tolerateMissingColumnRead((withLeaving) =>
+        supabase
+          .from("employees")
+          .select(`id, name, date_of_joining${withLeaving ? ", date_of_leaving" : ""}`)
+          .eq("company_id", selectedCompanyId)
+          .eq("active", true)
+          .order("name")
+          .returns<EmployeeRow[]>()
+      ),
       supabase.from("employees").select("id").eq("company_id", selectedCompanyId).eq("active", false),
       supabase.from("attendance").select("employee_id, status").eq("company_id", selectedCompanyId).eq("attendance_date", today),
       supabase
@@ -149,6 +159,7 @@ export default async function AttendanceOverviewPage({
       attendanceByDate: rowsByEmployee.get(emp.id) ?? new Map<string, { status: string | null }>(),
       todayStr: today,
       joinDate: emp.date_of_joining,
+      leaveDate: emp.date_of_leaving ?? null,
     });
     for (const d of categorized) {
       if ((d.category === "Present" || d.category === "Late") && presentPerDate.has(d.date)) {

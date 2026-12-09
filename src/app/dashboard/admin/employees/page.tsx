@@ -36,14 +36,11 @@ export default async function EmployeesAdminPage() {
 
   const [{ data: employees }, { data: roles }, { data: roleCaps }, { data: companies }, { data: companyAccess }, { data: stores }, { data: storeAccess }, { data: advances }, { data: documentsRaw }, { data: departments }, { data: storeAccessLog }] =
     await Promise.all([
-      supabase
-        .from("employees")
-        .select(
-          // 2026-10-19 — created_at rides along so the table can show WHEN the
-          // employee record was entered (separate from date_of_joining).
-          "id, name, email, active, designation, department_id, employee_code, company_id, role_id, date_of_joining, whatsapp_no, telegram_chat_id, gender, marital_status, dob, anniversary_date, photo_url, family_contact_1_name, family_contact_1_relation, family_contact_1_number, family_contact_2_name, family_contact_2_relation, family_contact_2_number, pan_number, uan_number, pf_number, esi_number, bank_account_holder_name, bank_account_no, bank_ifsc, bank_name, reports_to_employee_id, created_at"
-        )
-        .order("created_at", { ascending: false }),
+      // 2026-12-09a — `*` rather than a named list: date_of_leaving arrives with
+      // that migration, and naming a column an older database has not got makes
+      // PostgREST reject the whole query. This page maps rows into its own
+      // EmployeeDetails shape, so extra columns never reach the browser.
+      supabase.from("employees").select("*").order("created_at", { ascending: false }),
       supabase.from("roles").select("id, name").order("name"),
       // 2026-11-21 — role capabilities, so this page can warn about logins
       // that the strict Ad Spend store rule would lock out (ad_spend_entry

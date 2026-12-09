@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  categorizeMonth,
   computeDeduction,
   computeMonthlyPayroll,
   summarizeCategories,
@@ -262,4 +263,19 @@ test("absences and half days reduce the net pay", () => {
   assert.equal(out.deductedDays, 2.5);
   assert.equal(out.deductionAmount, 1250);
   assert.equal(out.netPay, 13750);
+});
+
+test("days after date_of_leaving are excluded, not counted as Absent", () => {
+  const days = categorizeMonth({
+    year: 2026,
+    month: 12,
+    weeklyOffDays: [0],
+    holidayDates: new Set(),
+    attendanceByDate: new Map(),
+    todayStr: "2026-12-31",
+    leaveDate: "2026-12-15",
+  });
+  assert.equal(days.length, 15);
+  assert.equal(days.at(-1)?.date, "2026-12-15");
+  assert.ok(!days.some((d) => d.date > "2026-12-15"));
 });

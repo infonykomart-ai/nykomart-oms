@@ -9,6 +9,8 @@
 // default 1000-row cap, and a silently truncated year report would be
 // worse than no report at all.
 import { createClient } from "@/lib/supabase/server";
+import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
+import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST } from "@/lib/attendance/ist-date";
 import { buildRangeReport, type RangeReportKey, type RangeLeaveRequest } from "@/lib/attendance/range-report";
 import type { AttendanceRow, ReportColumnDef, ReportEmployee, ReportRow } from "@/lib/attendance/monthly-report";
@@ -117,12 +119,15 @@ export async function loadRangeReport({
   );
 
   const { data: employeesRaw } = effectiveCompanyIds.length
-    ? await supabase
-        .from("employees")
-        .select("id, name, employee_code, company_id, date_of_joining, department_id")
-        .in("company_id", effectiveCompanyIds)
-        .eq("active", true)
-        .order("name")
+    ? await tolerateMissingColumnRead((withLeaving) =>
+        supabase
+          .from("employees")
+          .select(`id, name, employee_code, company_id, date_of_joining${withLeaving ? ", date_of_leaving" : ""}, department_id`)
+          .in("company_id", effectiveCompanyIds)
+          .eq("active", true)
+          .order("name")
+          .returns<EmployeeRow[]>()
+      )
     : { data: [] };
   const allEmployeesRaw = employeesRaw ?? [];
 
@@ -150,6 +155,7 @@ export async function loadRangeReport({
       company_id: e.company_id,
       company_name: companyNameMap.get(e.company_id) ?? "—",
       date_of_joining: e.date_of_joining,
+      date_of_leaving: e.date_of_leaving,
       department: resolveDepartment(e.department_id),
     }));
 
