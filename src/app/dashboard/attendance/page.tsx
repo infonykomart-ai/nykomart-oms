@@ -661,7 +661,7 @@ export default async function AttendancePage({
   return (
     <div>
       <div className="mb-6">
-        <h1 className="text-2xl font-semibold text-slate-900">🕒 Attendance &amp; Daily Report</h1>
+        <h1 className="text-2xl font-semibold text-slate-900">🕒 Attendance, Tasks &amp; Daily Report</h1>
       </div>
 
       <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
