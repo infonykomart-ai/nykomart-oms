@@ -9,7 +9,6 @@ import { computeCurrencyConversion, type ConversionResult } from "@/lib/orders/c
 import { closeUpUrlsForOrder, syncOrderAttachments } from "@/lib/orders/closeup-photos";
 import { notifyCompanion } from "@/lib/companion/notify";
 import { logEntryError } from "@/lib/error-log/log-entry-error";
-import { logOrderCreate } from "@/lib/work-report/client";
 import { validateDateFields } from "@/lib/fy-date";
 import { tolerateMissingColumns } from "@/lib/db/missing-column";
 import { orderSkuAvailability, summarizeAvailability } from "@/lib/inventory/order-stock";
@@ -761,11 +760,6 @@ export async function createOrder(_prev: OrderFormState, formData: FormData): Pr
   } catch (e) {
     // Never block the order creation; log and continue
     console.error("autoCreateDailyWorkLogForOrder failed", { refNo: result.refNo, error: e });
-  }
-
-  // 2026-12-05e — Log Employee Work Report for order create activity
-  if (result.orderId) {
-    await logOrderCreate(employee.id, employee.name, result.orderId, result.refNo!);
   }
 
   revalidatePath("/dashboard/orders/new");

@@ -45,7 +45,6 @@ import { resyncDispatchSummary } from "@/lib/order-packages/resync-dispatch-summ
 // had db/2026-10-26-order-shipment-forwarding-no.sql run yet must still record
 // the manual booking, just without the second number.
 import { tolerateMissingColumn } from "@/lib/db/missing-column";
-import { logAwbAssignment } from "@/lib/work-report/client";
 import type { ManualBookingCourierChoice } from "./manual-booking-config";
 
 type ServiceClient = ReturnType<typeof createServiceRoleClient>;
@@ -196,7 +195,5 @@ export async function createManualBooking(_prev: ManualBookingState, formData: F
 
   revalidatePath("/dashboard/courier-booking");
   revalidatePath("/dashboard/orders");
-  // 2026-12-05e — Log Employee Work Report for AWB assignment
-  await logAwbAssignment(employee.id, employee.name, orderId, awbNo!);
   return { error: null, success: true, shipmentId: shipment.id, awbNo };
 }

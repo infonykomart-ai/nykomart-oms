@@ -19,6 +19,7 @@ import { NextResponse } from "next/server";
 import { createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { logEntryError } from "@/lib/error-log/log-entry-error";
 import { defaultRebuildWindow, rebuildDailyReports, type DailyReportRebuild } from "@/lib/reports/daily";
+import { finishJobRun, startJobRun } from "@/lib/intelligence/scheduler";
 
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
@@ -28,6 +29,11 @@ export async function GET(request: Request) {
   if (request.headers.get("authorization") !== `Bearer ${secret}`) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
+
+  // 2026-12-09a — scheduler health. The row is written before the work and
+  // closed after it, so a run that dies halfway stays "running" and is
+  // visible instead of silently missing.
+  const jobRunId = await startJobRun("activity-drain");
 
   // 2026-12-02d — Phase 4 auto tasks: one task per source record that needs
   // attention (bill awaiting finance, return awaiting approval, order on hold,
@@ -63,6 +69,10 @@ export async function GET(request: Request) {
       reason: `Activity queue drain failed: ${error.message}`,
       referenceType: "activity_event_queue",
       raisedByName: "System",
+    });
+    await finishJobRun(jobRunId, {
+      status: "failed",
+      errorMessage: error.message,
     });
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
@@ -120,6 +130,14 @@ export async function GET(request: Request) {
       raisedByName: "System",
     });
   }
+
+  await finishJobRun(jobRunId, {
+    status: failed > 0 || daily.error ? "partial" : "success",
+    processed,
+    failed,
+    errorMessage: daily.error,
+    detail: { idleSessionsClosed, daily },
+  });
 
   return NextResponse.json({ ok: true, processed, failed, idleSessionsClosed, daily });
 }

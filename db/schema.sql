@@ -11622,3 +11622,156 @@ ALTER TABLE inventory_master_variant_photos ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS inventory_read ON inventory_master_variant_photos;
 CREATE POLICY inventory_read ON inventory_master_variant_photos
   FOR SELECT TO authenticated USING (true);
+
+-- =============================================================================
+-- SECTION 37 — EMPLOYEE INTELLIGENCE (2026-12-09a)
+-- =============================================================================
+-- Folded from db/2026-12-09a-employee-intelligence.sql. Report confirmation,
+-- verified quality events, KPI policy, task assignment history, scheduler
+-- health and the employee leaving date. Additive only; the activity engine
+-- (employee_activity_events) remains the single activity store.
+
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS date_of_leaving date;
+
+CREATE TABLE IF NOT EXISTS employee_daily_report_submissions (
+  id                       uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id               uuid NOT NULL REFERENCES companies(id),
+  employee_id              uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  report_date              date NOT NULL,
+  status                   text NOT NULL DEFAULT 'draft'
+                             CHECK (status IN ('draft', 'submitted', 'approved', 'returned')),
+  employee_remarks         text,
+  submitted_at             timestamptz,
+  reviewed_by_employee_id  uuid REFERENCES employees(id),
+  reviewed_at              timestamptz,
+  review_note              text,
+  version                  int NOT NULL DEFAULT 1,
+  created_at               timestamptz NOT NULL DEFAULT now(),
+  updated_at               timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (employee_id, report_date)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_submissions_company_date
+  ON employee_daily_report_submissions(company_id, report_date DESC, status);
+CREATE INDEX IF NOT EXISTS idx_daily_submissions_employee_date
+  ON employee_daily_report_submissions(employee_id, report_date DESC);
+ALTER TABLE employee_daily_report_submissions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE employee_daily_report_submissions FORCE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS employee_daily_report_review_events (
+  id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  submission_id      uuid NOT NULL REFERENCES employee_daily_report_submissions(id) ON DELETE CASCADE,
+  action             text NOT NULL CHECK (action IN ('submit', 'approve', 'return', 'resubmit')),
+  actor_employee_id  uuid REFERENCES employees(id),
+  note               text,
+  created_at         timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_daily_review_submission
+  ON employee_daily_report_review_events(submission_id, created_at);
+ALTER TABLE employee_daily_report_review_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE employee_daily_report_review_events FORCE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS employee_quality_events (
+  id                       uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id               uuid NOT NULL REFERENCES companies(id),
+  employee_id              uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  event_date               date NOT NULL,
+  kind                     text NOT NULL CHECK (kind IN
+                             ('confirmed_error', 'correction', 'duplicate', 'reopened', 'dispatch_error')),
+  source_table             text,
+  source_id                text,
+  note                     text,
+  verified_by_employee_id  uuid NOT NULL REFERENCES employees(id),
+  verified_at              timestamptz NOT NULL DEFAULT now(),
+  created_at               timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_quality_source
+  ON employee_quality_events(company_id, source_table, source_id, kind)
+  WHERE source_table IS NOT NULL AND source_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_quality_employee_date
+  ON employee_quality_events(employee_id, event_date DESC);
+CREATE INDEX IF NOT EXISTS idx_quality_company_date
+  ON employee_quality_events(company_id, event_date DESC, kind);
+ALTER TABLE employee_quality_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE employee_quality_events FORCE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS employee_kpi_policies (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id     uuid NOT NULL REFERENCES companies(id),
+  department_id  uuid REFERENCES departments(id),
+  weights        jsonb NOT NULL DEFAULT
+                   '{"output":25,"quality":30,"timeliness":20,"attendance":15,"compliance":10}'::jsonb,
+  min_samples    int NOT NULL DEFAULT 5 CHECK (min_samples >= 1),
+  active         boolean NOT NULL DEFAULT true,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now(),
+  CHECK (jsonb_typeof(weights) = 'object')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_kpi_policy_scope
+  ON employee_kpi_policies(company_id, COALESCE(department_id, '00000000-0000-0000-0000-000000000000'::uuid));
+ALTER TABLE employee_kpi_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE employee_kpi_policies FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS original_assignee_employee_id uuid REFERENCES employees(id);
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS completed_by_employee_id uuid REFERENCES employees(id);
+
+CREATE TABLE IF NOT EXISTS task_assignment_history (
+  id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  task_id                 uuid NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  from_employee_id        uuid REFERENCES employees(id),
+  to_employee_id          uuid REFERENCES employees(id),
+  changed_by_employee_id  uuid REFERENCES employees(id),
+  changed_at              timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_task_assignment_history_task
+  ON task_assignment_history(task_id, changed_at DESC);
+ALTER TABLE task_assignment_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE task_assignment_history FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION set_task_original_assignee()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF NEW.original_assignee_employee_id IS NULL THEN
+    NEW.original_assignee_employee_id := NEW.assigned_to_employee_id;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_tasks_original_assignee ON tasks;
+CREATE TRIGGER trg_tasks_original_assignee
+  BEFORE INSERT ON tasks FOR EACH ROW EXECUTE FUNCTION set_task_original_assignee();
+
+CREATE OR REPLACE FUNCTION log_task_assignment_change()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF NEW.assigned_to_employee_id IS DISTINCT FROM OLD.assigned_to_employee_id THEN
+    INSERT INTO task_assignment_history (task_id, from_employee_id, to_employee_id, changed_by_employee_id)
+    VALUES (NEW.id, OLD.assigned_to_employee_id, NEW.assigned_to_employee_id,
+            NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid);
+  END IF;
+  IF NEW.status = 'Done' AND NEW.completed_by_employee_id IS NULL THEN
+    NEW.completed_by_employee_id := NEW.assigned_to_employee_id;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_tasks_assignment_history ON tasks;
+CREATE TRIGGER trg_tasks_assignment_history
+  BEFORE UPDATE OF assigned_to_employee_id, status ON tasks
+  FOR EACH ROW EXECUTE FUNCTION log_task_assignment_change();
+
+CREATE TABLE IF NOT EXISTS scheduler_job_runs (
+  id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  job_name       text NOT NULL,
+  started_at     timestamptz NOT NULL DEFAULT now(),
+  finished_at    timestamptz,
+  status         text NOT NULL DEFAULT 'running'
+                   CHECK (status IN ('running', 'success', 'failed', 'partial')),
+  processed      int NOT NULL DEFAULT 0,
+  failed         int NOT NULL DEFAULT 0,
+  detail         jsonb,
+  error_message  text
+);
+CREATE INDEX IF NOT EXISTS idx_scheduler_job_runs_name
+  ON scheduler_job_runs(job_name, started_at DESC);
+ALTER TABLE scheduler_job_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scheduler_job_runs FORCE ROW LEVEL SECURITY;

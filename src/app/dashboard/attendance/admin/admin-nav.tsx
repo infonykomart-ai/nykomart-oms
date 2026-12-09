@@ -24,6 +24,7 @@ const ENTRIES: Entry[] = [
   { href: "/dashboard/attendance/admin", label: "🏠 Home" },
   { href: "/dashboard/attendance/admin/overview", label: "📊 Dashboard" },
   { href: "/dashboard/attendance/admin/daily-report", label: "📅 Daily" },
+  { href: "/dashboard/attendance/admin/employee-intelligence", label: "🧠 Intelligence" },
   { href: "/dashboard/attendance/admin/monthly-report", label: "📆 Monthly" },
   { href: "/dashboard/attendance/admin/periodic-report", label: "🗓️ Periodic" },
   { href: "/dashboard/attendance/admin/yearly-report", label: "📈 Yearly" },

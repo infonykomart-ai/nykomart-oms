@@ -35,6 +35,11 @@ function timeHM(iso: string | null): string {
   return new Date(iso).toLocaleTimeString("en-IN", { ...IST_LOCALE, hour: "2-digit", minute: "2-digit" });
 }
 
+function formatISTDate(iso: string | null): string {
+  if (!iso) return "—";
+  return new Date(iso).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", year: "numeric", month: "short", day: "numeric" });
+}
+
 function minutesText(minutes: number): string {
   if (minutes <= 0) return "—";
   const h = Math.floor(minutes / 60);
@@ -302,11 +307,11 @@ export async function OmsDaySection({ searchParams }: { searchParams: Promise<SP
 
       <p className="text-[11px] text-slate-400">
         {report.idleEmployees > 0
-          ? `${report.idleEmployees} active employee(s) had no recorded action on this date and are not listed. `
+          ? `${report.idleEmployees} employee(s) had no recorded action on this date and are not listed. `
           : ""}
         Login/last seen come from the session heartbeat; active time counts minutes with at least one saved action,
         not a guessed timer. Page views never count as work. Baseline is the employee&apos;s previous active days from{" "}
-        {addDaysToDateStr(date, -6)}.
+        {formatISTDate(addDaysToDateStr(date, -6))} — {formatISTDate(date)}.
       </p>
     </section>
   );

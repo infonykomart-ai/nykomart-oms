@@ -32,6 +32,7 @@ import { MyRecurringWorkForm, type MyRecurringItemRow } from "./my-recurring-wor
 import { AssignTaskForm } from "../tasks/assign-task-form";
 import { TaskList, type TaskRow } from "../tasks/task-list";
 import { AssignedByMeList, type AssignedTaskRow } from "../tasks/assigned-by-me-list";
+import { DailyReportSubmit } from "./daily-report-submit";
 
 const CATEGORY_BADGE: Record<DayCategory, string> = {
   Present: "bg-green-100 text-green-700",
@@ -57,6 +58,15 @@ export default async function AttendancePage({
 }) {
   const employee = await requireCapability("attendance_punch");
   const supabase = await createClient();
+  // 2026-12-09a — today's confirmation of the automatic report. Read through
+  // the unchecked client so a database where 2026-12-09a is not applied yet
+  // shows "not submitted" instead of failing the whole page.
+  const { data: todayReportSubmission } = await createServiceRoleClientUnchecked()
+    .from("employee_daily_report_submissions")
+    .select("status, employee_remarks, review_note")
+    .eq("employee_id", employee.id)
+    .eq("report_date", todayIST())
+    .maybeSingle();
   // 2026-08-12 (round 6): "submit ki report submit dikha raha hai lekin
   // admin panal me nahi dikh rahi, logout kar ke vaps login kar rahe to
   // vo report hat ja rahi" — ROOT CAUSE: same class of bug as the task
@@ -683,6 +693,12 @@ export default async function AttendancePage({
             punchedIn={!!todayRow?.punch_in}
             punchedOut={!!todayRow?.punch_out}
             onBreak={!!openBreak}
+          />
+          <DailyReportSubmit
+            date={todayIST()}
+            status={todayReportSubmission?.status ?? null}
+            remarks={todayReportSubmission?.employee_remarks ?? null}
+            reviewNote={todayReportSubmission?.review_note ?? null}
           />
         </div>
 

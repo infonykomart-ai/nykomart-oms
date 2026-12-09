@@ -272,6 +272,78 @@ export type FinSettingsRow = {
   updated_at: string | null;
 };
 
+// 2026-12-09a — Employee Intelligence row types.
+export type EmployeeDailyReportSubmissionRow = {
+  id: string;
+  company_id: string;
+  employee_id: string;
+  report_date: string;
+  status: "draft" | "submitted" | "approved" | "returned";
+  employee_remarks: string | null;
+  submitted_at: string | null;
+  reviewed_by_employee_id: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type EmployeeDailyReportReviewEventRow = {
+  id: string;
+  submission_id: string;
+  action: "submit" | "approve" | "return" | "resubmit";
+  actor_employee_id: string | null;
+  note: string | null;
+  created_at: string;
+};
+
+export type EmployeeQualityEventRow = {
+  id: string;
+  company_id: string;
+  employee_id: string;
+  event_date: string;
+  kind: "confirmed_error" | "correction" | "duplicate" | "reopened" | "dispatch_error";
+  source_table: string | null;
+  source_id: string | null;
+  note: string | null;
+  verified_by_employee_id: string;
+  verified_at: string;
+  created_at: string;
+};
+
+export type EmployeeKpiPolicyRow = {
+  id: string;
+  company_id: string;
+  department_id: string | null;
+  weights: Json;
+  min_samples: number;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TaskAssignmentHistoryRow = {
+  id: string;
+  task_id: string;
+  from_employee_id: string | null;
+  to_employee_id: string | null;
+  changed_by_employee_id: string | null;
+  changed_at: string;
+};
+
+export type SchedulerJobRunRow = {
+  id: number;
+  job_name: string;
+  started_at: string;
+  finished_at: string | null;
+  status: "running" | "success" | "failed" | "partial";
+  processed: number;
+  failed: number;
+  detail: Json | null;
+  error_message: string | null;
+};
+
 export type Database = {
   public: {
     Tables: {
@@ -6704,6 +6776,8 @@ export type Database = {
           employee_code: string | null;
           designation: string | null;
           date_of_joining: string | null;
+          /** 2026-12-09a: a date after leaving is not Absent. */
+          date_of_leaving: string | null;
           whatsapp_no: string | null;
           gender: "Male" | "Female" | null;
           marital_status: "Married" | "Unmarried" | null;
@@ -11746,6 +11820,10 @@ export type Database = {
           /** 2026-12-04c: soft delete — hidden from lists, history kept. */
           deleted_at: string | null;
           deleted_by_employee_id: string | null;
+          /** 2026-12-09a: first owner, kept across reassignment. */
+          original_assignee_employee_id: string | null;
+          /** 2026-12-09a: the employee who actually completed the task. */
+          completed_by_employee_id: string | null;
         };
         Insert: {
           id?: string;
@@ -12098,6 +12176,44 @@ export type Database = {
         Row: FinSettingsRow;
         Insert: Partial<FinSettingsRow>;
         Update: Partial<FinSettingsRow>;
+        Relationships: [];
+      };
+      // 2026-12-09a — Employee Intelligence tables. Read/written through
+      // createServiceRoleClientUnchecked() until types are regenerated.
+      employee_daily_report_submissions: {
+        Row: EmployeeDailyReportSubmissionRow;
+        Insert: Partial<EmployeeDailyReportSubmissionRow>;
+        Update: Partial<EmployeeDailyReportSubmissionRow>;
+        Relationships: [];
+      };
+      employee_daily_report_review_events: {
+        Row: EmployeeDailyReportReviewEventRow;
+        Insert: Partial<EmployeeDailyReportReviewEventRow>;
+        Update: Partial<EmployeeDailyReportReviewEventRow>;
+        Relationships: [];
+      };
+      employee_quality_events: {
+        Row: EmployeeQualityEventRow;
+        Insert: Partial<EmployeeQualityEventRow>;
+        Update: Partial<EmployeeQualityEventRow>;
+        Relationships: [];
+      };
+      employee_kpi_policies: {
+        Row: EmployeeKpiPolicyRow;
+        Insert: Partial<EmployeeKpiPolicyRow>;
+        Update: Partial<EmployeeKpiPolicyRow>;
+        Relationships: [];
+      };
+      task_assignment_history: {
+        Row: TaskAssignmentHistoryRow;
+        Insert: Partial<TaskAssignmentHistoryRow>;
+        Update: Partial<TaskAssignmentHistoryRow>;
+        Relationships: [];
+      };
+      scheduler_job_runs: {
+        Row: SchedulerJobRunRow;
+        Insert: Partial<SchedulerJobRunRow>;
+        Update: Partial<SchedulerJobRunRow>;
         Relationships: [];
       };
     };
@@ -12602,132 +12718,7 @@ export type Database = {
         Returns: number;
       };
     
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_employee_activity: {
-        Args: { p_employee_id: string; p_employee_name: string; p_module: string; p_activity_type: string; p_order_id?: string | null; p_po_number?: string | null; p_transaction_id?: string | null; p_previous_data?: Json | null; p_updated_data?: Json | null; p_status?: string; p_remarks?: string; p_report_type?: Json; p_system_id?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_order_create: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_order_update: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_previous_data: Json; p_updated_data: Json; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_order_hold: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_order_cancel: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_order_return: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_stock_in: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id?: string | null; p_po_number?: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_stock_update: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id?: string | null; p_po_number?: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_reservation: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_po_number: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_deduction: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id?: string | null; p_po_number?: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_stock_release: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id?: string | null; p_po_number?: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_invoice_generate: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_invoice_id: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_credit_note: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_debit_note: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_refund_process: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_awb_assignment: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_awb_number: string; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_courier_assignment: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_dispatch_invoice: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_dispatch_completion: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_closeup_photo: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_whatsapp_message: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_return_processing: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_return_cancel: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_hold_action: {
-        Args: { p_employee_id: string; p_employee_name: string; p_order_id: string | null; p_ref_no: string | null; p_module?: string };
-        Returns: string;
-      };
-      // 2026-12-05e — Employee Work Report RPC (db/2026-12-05e-employee-work-report-rpc.sql).
-      log_system_activity: {
-        Args: { p_employee_name: string; p_module: string; p_activity_type: string; p_order_id?: string | null; p_po_number?: string | null; p_transaction_id?: string | null; p_previous_data?: Json | null; p_updated_data?: Json | null; p_module_specific?: Json };
-        Returns: string;
-      };
-};
+    };
     Enums: {
       address_type: "Residential" | "Commercial";
       attendance_source: "Web Punch" | "TeamOffice Import" | "Manual Entry" | "Biometric";

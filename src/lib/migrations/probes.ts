@@ -1596,20 +1596,17 @@ export async function probeMigrations(
         { name: "attendance_breaks.started_at", promise: hasColumn(client, "attendance_breaks", "started_at") },
         { name: "attendance_breaks.seconds", promise: hasColumn(client, "attendance_breaks", "seconds") },
       ]),
-    // 2026-12-05e — centralized Employee Work Report table. Until this file
-    // is run the table is missing, so every work-report write is refused.
-    probe("db/2026-12-05e-employee-work-report.sql", "Employee Work Reports — centralized activity log",
-      "Nothing can log employee or system activity: every work-report write is refused because employee_work_reports does not exist.",
+    // 2026-12-09a — Employee Intelligence. Until it is run, report
+    // confirmation, quality events, KPI policies, assignment history and
+    // scheduler health are all unavailable (each caller degrades to "—").
+    probe("db/2026-12-09a-employee-intelligence.sql", "Employee Intelligence (submissions, quality, KPI, scheduler health)",
+      "Daily report confirmation cannot be stored, quality events cannot be recorded and the scheduler health card stays empty.",
       [
-        { name: "employee_work_reports.report_type", promise: hasColumn(client, "employee_work_reports", "report_type") },
-        { name: "employee_work_reports.system_id", promise: hasColumn(client, "employee_work_reports", "system_id") },
-      ]),
-    // 2026-12-05e — the log_* RPC functions. A function is not visible
-    // through PostgREST, so there is no honest automated probe (manualProbe).
-    probe("db/2026-12-05e-employee-work-report-rpc.sql", "Employee Work Report RPC functions (all OMS modules)",
-      "The work-report table exists, but every module still logs nothing: the log_employee_activity / log_order_* RPCs are missing, and each call is refused.",
-      [
-        { name: "log_* RPCs (functions, not API-visible)", promise: manualProbe() },
+        { name: "employee_daily_report_submissions table", promise: hasColumn(client, "employee_daily_report_submissions", "report_date") },
+        { name: "employee_quality_events table", promise: hasColumn(client, "employee_quality_events", "kind") },
+        { name: "employee_kpi_policies table", promise: hasColumn(client, "employee_kpi_policies", "weights") },
+        { name: "task_assignment_history table", promise: hasColumn(client, "task_assignment_history", "task_id") },
+        { name: "scheduler_job_runs table", promise: hasColumn(client, "scheduler_job_runs", "job_name") },
       ]),
   ]);
 }

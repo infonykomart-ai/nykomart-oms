@@ -22,7 +22,6 @@ import { releaseOrderStock } from "@/lib/inventory/order-stock";
 import { isMissingAgreementSchema } from "@/lib/agreements/migration";
 import { logAudit } from "@/lib/audit/log-audit";
 import { logEntryError } from "@/lib/error-log/log-entry-error";
-import { logReturnProcessing, logOrderReturn } from "@/lib/work-report/client";
 
 // NOT exported: a "use server" module may only export async functions, and a
 // const here fails the production build (Turbopack: "Only async functions are
@@ -161,8 +160,6 @@ export async function createReturnRequest(
     entityLabel: order.id,
     changes: { reason: input.reason.trim(), refund_amount: wantsRefund ? Number(input.refundAmount) : null },
   });
-  // 2026-12-05e — Log Employee Work Report for return processing request
-  await logReturnProcessing(employee.id, employee.name, order.id, order.ref_no);
 
   revalidatePath("/dashboard/returns");
   return { ok: true, id: data.id };
@@ -257,8 +254,6 @@ export async function decideReturnRequest(input: {
 
   const { error: orderError } = await supabase.from("orders").update({ status: "Returned" }).eq("id", effective.order_id);
   if (orderError) return reopen(`Could not mark the order Returned: ${orderError.message}`);
-  // 2026-12-05e — Log Employee Work Report for return activity
-  await logOrderReturn(employee.id, employee.name, effective.order_id, null);
 
   let appliedRefundId: string | null = null;
   let refundApplied = false;

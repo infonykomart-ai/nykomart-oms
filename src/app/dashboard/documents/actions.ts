@@ -34,8 +34,6 @@
 
 import { requireCapability, requireAnyCapability, type AuthedEmployee } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
-// 2026-12-05e — Employee Work Report RPC integration for credit/debit notes.
-import { logCreditNote, logDebitNote } from "@/lib/work-report/client";
 import { parseSizeToSqFt } from "@/lib/size-parser";
 import { allocateTotal, debitNoteTotal, money2, resolveDebitNoteAdjustmentAmount } from "@/lib/notes/gst-allocation";
 import {
@@ -405,11 +403,6 @@ export async function saveCreditNote(_prev: DocFormState, formData: FormData): P
     gstRatePct: strOrNull(formData, "gst_rate_pct") ? Number(str(formData, "gst_rate_pct")) : null,
     cnKind: strOrNull(formData, "cn_kind"),
   });
-
-  // 2026-12-05e — Log Employee Work Report for credit note activity
-  await logCreditNote(employee.id, employee.name, strOrNull(formData, "order_id") ?? "", strOrNull(formData, "credit_note_date") ?? "");
-  // 2026-12-05e — Log Employee Work Report for debit note activity
-  await logDebitNote(employee.id, employee.name, strOrNull(formData, "order_id") ?? "", strOrNull(formData, "debit_note_date") ?? "");
 
   if (result.error) return initialFail(result.error);
   revalidatePath("/dashboard/documents");
@@ -987,11 +980,6 @@ export async function saveDebitNote(_prev: DocFormState, formData: FormData): Pr
       }
     })(),
   });
-
-  // 2026-12-05e — Log Employee Work Report for credit note activity
-  await logCreditNote(employee.id, employee.name, strOrNull(formData, "order_id") ?? "", strOrNull(formData, "credit_note_date") ?? "");
-  // 2026-12-05e — Log Employee Work Report for debit note activity
-  await logDebitNote(employee.id, employee.name, strOrNull(formData, "order_id") ?? "", strOrNull(formData, "debit_note_date") ?? "");
 
   if (result.error) return initialFail(result.error);
   revalidatePath("/dashboard/documents");

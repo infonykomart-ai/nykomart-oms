@@ -36,7 +36,6 @@ import {
 } from "@/lib/inventory/service";
 import type { ChallanLineInput } from "@/lib/inventory/service";
 import type { InventoryStage, StockSource } from "@/lib/inventory/stages";
-import { logStockIn, logStockUpdate, logReservation, logStockRelease } from "@/lib/work-report/client";
 
 const BASE = "/dashboard/inventory";
 
@@ -98,13 +97,6 @@ export async function inwardAction(formData: FormData): Promise<void> {
   });
 
   if (result.error) failed(target, result.error);
-  // 2026-12-05e — Log Employee Work Report for stock-in activity
-  await logStockIn(
-    employee.id,
-    employee.name,
-    null,
-    (result.data as { reference?: string | null } | null)?.reference || null
-  );
   revalidatePath(BASE, "layout");
   done(target, `Stock received — ${result.data!.pcs} PCS / ${result.data!.sqft} SQ FT now on hand.`);
 }
@@ -127,8 +119,6 @@ export async function adjustmentAction(formData: FormData): Promise<void> {
   });
 
   if (result.error) failed(target, result.error);
-  // 2026-12-05e — Log Employee Work Report for stock update activity
-  await logStockUpdate(employee.id, employee.name, null, null);
   revalidatePath(BASE, "layout");
   done(target, "Correction posted to the ledger.");
 }
@@ -177,8 +167,6 @@ export async function reserveAction(formData: FormData): Promise<void> {
   });
 
   if (result.error) failed(target, result.error);
-  // 2026-12-05e — Log Employee Work Report for reservation activity
-  await logReservation(employee.id, employee.name, lookup.order!.id, lookup.order!.ref_no);
   revalidatePath(BASE, "layout");
   done(target, `Reserved for ${lookup.order!.ref_no} — ${result.data!.availableAfter} PCS still free.`);
 }
@@ -196,8 +184,6 @@ export async function releaseAction(formData: FormData): Promise<void> {
   });
 
   if (result.error) failed(target, result.error);
-  // 2026-12-05e — Log Employee Work Report for stock release activity
-  await logStockRelease(employee.id, employee.name, null, null);
   revalidatePath(BASE, "layout");
   done(target, "Reservation released — stock is available again.");
 }
