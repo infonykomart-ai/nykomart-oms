@@ -3,6 +3,7 @@ import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
 import { EmployeesHeader } from "./employees-header";
 import { EmployeeForm } from "./employee-form";
 import { EmployeeRowActions } from "./employee-row-actions";
+import type { EmployeeDetails } from "./employee-details-form";
 import { LockoutWarning } from "./lockout-warning";
 // 2026-09-30 — per-row Telegram connection status + one-click Test send,
 // see employee-telegram-cell.tsx (replaced the WhatsApp cell the same day
@@ -36,11 +37,15 @@ export default async function EmployeesAdminPage() {
 
   const [{ data: employees }, { data: roles }, { data: roleCaps }, { data: companies }, { data: companyAccess }, { data: stores }, { data: storeAccess }, { data: advances }, { data: documentsRaw }, { data: departments }, { data: storeAccessLog }] =
     await Promise.all([
-      // 2026-12-09a — `*` rather than a named list: date_of_leaving arrives with
-      // that migration, and naming a column an older database has not got makes
-      // PostgREST reject the whole query. This page maps rows into its own
-      // EmployeeDetails shape, so extra columns never reach the browser.
-      supabase.from("employees").select("*").order("created_at", { ascending: false }),
+      // 2026-12-09 — explicit list, never `*`: this row is handed to a client
+      // component, and `*` would ship password_hash (and auth ids) to the
+      // browser. Only the columns this page and its Edit Details form read.
+      supabase
+        .from("employees")
+        .select(
+          "id, name, email, active, company_id, role_id, department_id, employee_code, designation, date_of_joining, date_of_leaving, reports_to_employee_id, telegram_chat_id, photo_url, created_at, whatsapp_no, gender, marital_status, dob, anniversary_date, family_contact_1_name, family_contact_1_relation, family_contact_1_number, family_contact_2_name, family_contact_2_relation, family_contact_2_number, pan_number, uan_number, pf_number, esi_number, bank_account_holder_name, bank_account_no, bank_ifsc, bank_name"
+        )
+        .order("created_at", { ascending: false }),
       supabase.from("roles").select("id, name").order("name"),
       // 2026-11-21 — role capabilities, so this page can warn about logins
       // that the strict Ad Spend store rule would lock out (ad_spend_entry
@@ -162,6 +167,43 @@ export default async function EmployeesAdminPage() {
   // Header stats — computed once here, props-only from the client's view.
   const list = employees ?? [];
   const activeCount = list.filter((e) => e.active).length;
+
+  // 2026-12-09 — the client form gets ONLY the fields it edits. Passing the
+  // whole database row shipped every selected column to the browser, which is
+  // how password_hash could leak even with a safe SELECT.
+  type EmployeeListRow = NonNullable<typeof employees>[number];
+  const toEmployeeDetails = (e: EmployeeListRow): EmployeeDetails => ({
+    id: e.id,
+    name: e.name,
+    email: e.email,
+    company_id: e.company_id,
+    designation: e.designation,
+    department_id: e.department_id,
+    employee_code: e.employee_code,
+    date_of_joining: e.date_of_joining,
+    date_of_leaving: e.date_of_leaving,
+    reports_to_employee_id: e.reports_to_employee_id,
+    whatsapp_no: e.whatsapp_no,
+    gender: e.gender,
+    marital_status: e.marital_status,
+    dob: e.dob,
+    anniversary_date: e.anniversary_date,
+    photo_url: e.photo_url,
+    family_contact_1_name: e.family_contact_1_name,
+    family_contact_1_relation: e.family_contact_1_relation,
+    family_contact_1_number: e.family_contact_1_number,
+    family_contact_2_name: e.family_contact_2_name,
+    family_contact_2_relation: e.family_contact_2_relation,
+    family_contact_2_number: e.family_contact_2_number,
+    pan_number: e.pan_number,
+    uan_number: e.uan_number,
+    pf_number: e.pf_number,
+    esi_number: e.esi_number,
+    bank_account_holder_name: e.bank_account_holder_name,
+    bank_account_no: e.bank_account_no,
+    bank_ifsc: e.bank_ifsc,
+    bank_name: e.bank_name,
+  });
 
   return (
     <div className="pb-6">
@@ -294,7 +336,7 @@ export default async function EmployeesAdminPage() {
                         employeeId={e.id}
                         employeeName={e.name}
                         active={e.active}
-                        details={e}
+                        details={toEmployeeDetails(e)}
                         roleId={e.role_id}
                         roles={roles ?? []}
                         stores={stores ?? []}
