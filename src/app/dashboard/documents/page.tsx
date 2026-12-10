@@ -74,6 +74,14 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
   // filter that legitimately matches more than 8 rows isn't silently
   // truncated back down to the unfiltered "recent" page size.
   const FILTERED_LIMIT = 200;
+  // 2026-12-10 — this list, its invoice cards, the A4 sheet and the per-item
+  // edit form read only the columns below. `select("*")` also sent order_id,
+  // total_sq_feet and entered_by_employee_id, which nothing on this screen
+  // reads — 400 rows of dead weight on every load. The "*" retry further down
+  // keeps the old promise intact: on a database where one of the newest SQL
+  // files has not run yet, the list still fills instead of failing whole.
+  const PB_LIST_COLUMNS =
+    "id, company_id, vendor_party_id, vendor_invoice_no, vendor_invoice_date, work_description, qty, qty_unit, sq_feet, unit_rate, gst_rate_pct, gst_type, round_off_amt, total_amount, g_total_plus_gst, bill_kind, size_mode, created_at, updated_at, entered_by_name, length_value, length_unit, width_value, width_unit, area_value, area_display_unit, rate_input_value, rate_input_unit, measurement_precision, measurement_rounding" as const;
   const pbFiltered = !!(pbVendor || pbFrom || pbTo);
   const fbFiltered = !!(fbVendor || fbFrom || fbTo);
   const dbFiltered = !!(dbVendor || dbFrom || dbTo);
@@ -165,31 +173,18 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
       .eq("company_id", employee.currentCompanyId)
       .order("created_at", { ascending: false })
       .limit(8),
-    (() => {
-      let query = supabase
-        .from("purchase_bills")
-        // 2026-10-21 — deliberately "*" instead of a column list. This list
-        // now reads audit columns added by newer migrations
-        // (created_at/updated_at from 2026-10-20, entered_by_* from
-        // 2026-10-21); naming them explicitly would make the ENTIRE Purchase
-        // Bill list error out — showing nothing at all — on a database where
-        // one of those SQL files has not been run yet. "*" returns whatever
-        // columns exist, and every field below already has a null fallback,
-        // so an un-run migration degrades one line of text instead of the
-        // whole register. The Admin's Schema Status card says which file.
-        .select("*")
-        .eq("company_id", employee.currentCompanyId)
-        .order("created_at", { ascending: false })
-        // 2026-10-20 — was limit(8) ROWS: fine while every row was its own
-        // card, but a single 6-item invoice could eat 6 of those 8 slots and
-        // the list is now grouped into ONE card per invoice (see
-        // groupPurchaseBillInvoices). Fetch enough rows to fill the same
-        // "recent 8 invoices" the user used to see, then cap by GROUP below.
-        .limit(pbFiltered ? FILTERED_LIMIT * 5 : 400);
-      if (pbVendor) query = query.eq("vendor_party_id", pbVendor);
-      if (pbFrom) query = query.gte("vendor_invoice_date", pbFrom);
-      if (pbTo) query = query.lte("vendor_invoice_date", pbTo);
-      return query;
+    (async () => {
+      // 2026-10-20 — was limit(8) ROWS: fine while every row was its own
+      // card, but a single 6-item invoice could eat 6 of those 8 slots and
+      // the list is now grouped into ONE card per invoice (see
+      // groupPurchaseBillInvoices). Fetch enough rows to fill the same
+      // "recent 8 invoices" the user used to see, then cap by GROUP below.
+      const narrowed = await purchaseBillsQuery(PB_LIST_COLUMNS);
+      if (!narrowed.error) return narrowed;
+      // 2026-10-21 — a named-but-missing column (an un-run migration) rejects
+      // the whole query; "*" then returns whatever exists, so the register
+      // degrades one line of text instead of going empty.
+      return purchaseBillsQuery("*");
     })(),
     (() => {
       let query = supabase
@@ -299,6 +294,30 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
   const freightBillIds = (recentFreightBills ?? []).map((b) => b.id);
   const dutyBillIds = (recentDutyBills ?? []).map((b) => b.id);
   const purchaseBillIds = (recentPurchaseBills ?? []).map((b) => b.id);
+  // 2026-12-10 — the same narrowed column list, with the same "*" retry, for
+  // the sibling rows another company holds for a shown invoice.
+  function purchaseBillsQuery<Q extends string>(cols: Q) {
+    let query = supabase
+      .from("purchase_bills")
+      .select(cols)
+      .eq("company_id", employee.currentCompanyId)
+      .order("created_at", { ascending: false })
+      .limit(pbFiltered ? FILTERED_LIMIT * 5 : 400);
+    if (pbVendor) query = query.eq("vendor_party_id", pbVendor);
+    if (pbFrom) query = query.gte("vendor_invoice_date", pbFrom);
+    if (pbTo) query = query.lte("vendor_invoice_date", pbTo);
+    return query;
+  }
+  async function siblingPurchaseBillsQuery(invoiceNos: string[]) {
+    const narrowed = await supabase
+      .from("purchase_bills")
+      .select(PB_LIST_COLUMNS)
+      .in("vendor_invoice_no", invoiceNos)
+      .in("company_id", employee.companyIds);
+    if (!narrowed.error) return narrowed;
+    return supabase.from("purchase_bills").select("*").in("vendor_invoice_no", invoiceNos).in("company_id", employee.companyIds);
+  }
+
   const [{ data: freightAssignments }, { data: dutyAssignments }, { data: financeLinks }, { data: purchaseFinanceLinks }] = await Promise.all([
     freightBillIds.length
       ? supabase
@@ -529,11 +548,7 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
     )
   );
   const { data: siblingPurchaseBills } = shownInvoiceNos.length
-    ? await supabase
-        .from("purchase_bills")
-        .select("*")
-        .in("vendor_invoice_no", shownInvoiceNos)
-        .in("company_id", employee.companyIds)
+    ? await siblingPurchaseBillsQuery(shownInvoiceNos)
     : { data: [] as unknown[] };
 
   const siblingItemsById = new Map<string, ReturnType<typeof toPurchaseItem>>();
