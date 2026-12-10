@@ -182,7 +182,17 @@ export type DailyLogInput = {
  * client-supplied employee_id), so one login can never edit another
  * employee's report even if the row id were somehow guessed.
  */
-export async function upsertDailyLog(input: DailyLogInput): Promise<{ error: string | null; id: string | null; updatedAt: string | null }> {
+export async function upsertDailyLog(input: DailyLogInput): Promise<{
+  error: string | null;
+  id: string | null;
+  updatedAt: string | null;
+  /**
+   * 2026-12-10 — set when the row was already submitted before this save
+   * (a second tab, or a page left open from before the submit). The form uses
+   * it to draw the read-only "✓ Submitted" card instead of a red error.
+   */
+  submittedAt?: string | null;
+}> {
   const employee = await getAuthedEmployee();
   const dateError = validateLogDate(input.logDate);
   if (dateError) return { error: dateError, id: null, updatedAt: null };
@@ -229,8 +239,25 @@ export async function upsertDailyLog(input: DailyLogInput): Promise<{ error: str
       // .is("submitted_at", null) guard excluded it (already submitted) or
       // the id/employee_id didn't match. Any OTHER error code is a real DB
       // problem and shouldn't be masked behind the generic message.
-      const message = error.code === "PGRST116" ? "This report has already been submitted and can't be edited." : error.message;
-      return { error: message, id: null, updatedAt: null };
+      //
+      // 2026-12-10 — "REPORT ALREADY SUBMITTED" red error on a stale tab:
+      // the row IS this employee's and IS submitted, so the honest answer is
+      // not an error at all. Hand back the real submitted_at and let the form
+      // turn the row into its read-only card. A red error only stays when the
+      // row is genuinely gone (deleted / never existed).
+      if (error.code === "PGRST116") {
+        const { data: existing } = await supabase
+          .from("daily_work_logs")
+          .select("id, updated_at, submitted_at")
+          .eq("id", input.id)
+          .eq("employee_id", employee.id)
+          .maybeSingle();
+        if (existing?.submitted_at) {
+          return { error: null, id: existing.id, updatedAt: existing.updated_at, submittedAt: existing.submitted_at };
+        }
+        return { error: "This report is no longer available — reload the page.", id: null, updatedAt: null };
+      }
+      return { error: error.message, id: null, updatedAt: null };
     }
     return { error: null, id: data.id, updatedAt: data.updated_at };
   }
@@ -338,7 +365,13 @@ export async function submitDailyLog(id: string): Promise<SubmitActionResult> {
 // now disables itself the INSTANT it's clicked, before this request even
 // starts, instead of only after the first of the two old requests resolved
 // — see daily-report-form.tsx's handleSubmit.
-export async function saveAndSubmitDailyLog(input: DailyLogInput): Promise<{ error: string | null; id: string | null; submittedAt: string | null }> {
+export async function saveAndSubmitDailyLog(input: DailyLogInput): Promise<{
+  error: string | null;
+  id: string | null;
+  submittedAt: string | null;
+  /** 2026-12-10 — the row was already submitted; the form shows its read-only card. */
+  alreadySubmitted?: boolean;
+}> {
   // Same business rule as submitDailyLog: only a row marked Completed can
   // be finalized. Checked directly against the input here (this action
   // writes exactly that work_status), rather than writing first and
@@ -383,6 +416,23 @@ export async function saveAndSubmitDailyLog(input: DailyLogInput): Promise<{ err
       .select("id, submitted_at")
       .single();
     if (error || !data) {
+      // 2026-12-10 — same "already submitted" complaint as upsertDailyLog:
+      // a stale tab's Submit hit the .is("submitted_at", null) guard and got a
+      // red error for a row that really is submitted. Report it as done, with
+      // the real timestamp, so the row flips to its read-only card.
+      if (error?.code === "PGRST116") {
+        const { data: existing } = await supabase
+          .from("daily_work_logs")
+          .select("id, submitted_at")
+          .eq("id", input.id)
+          .eq("employee_id", employee.id)
+          .maybeSingle();
+        if (existing?.submitted_at) {
+          revalidatePath("/dashboard/attendance");
+          revalidatePath("/dashboard/attendance/admin");
+          return { error: null, id: existing.id, submittedAt: existing.submitted_at, alreadySubmitted: true };
+        }
+      }
       const message = error?.code === "PGRST116" ? "This report has already been submitted." : (error?.message ?? "Could not submit.");
       return { error: message, id: null, submittedAt: null };
     }

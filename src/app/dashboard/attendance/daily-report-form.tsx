@@ -293,7 +293,19 @@ export function DailyReportForm({
     });
     if (result.id) {
       setRows((prev) =>
-        prev.map((r) => (r.clientId === clientId ? { ...r, id: result.id, serverUpdatedAt: result.updatedAt } : r))
+        prev.map((r) =>
+          r.clientId === clientId
+            ? {
+                ...r,
+                id: result.id,
+                serverUpdatedAt: result.updatedAt,
+                // 2026-12-10 — a save that hit an already-submitted row (stale
+                // tab) comes back with its real submitted_at; show the
+                // read-only card instead of leaving the editable form up.
+                submittedAt: result.submittedAt ?? r.submittedAt,
+              }
+            : r
+        )
       );
       setRowErrors((prev) => {
         if (!(clientId in prev)) return prev;
