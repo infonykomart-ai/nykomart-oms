@@ -267,7 +267,7 @@
     if (b && b.getAttribute("src") !== src) b.src = src;
   }
   refreshAssistantAvatar();
-  setInterval(refreshAssistantAvatar, 60000); // cheap check — actual image only changes on the hour
+  setInterval(refreshAssistantAvatar, 300000); // cheap check — actual image only changes on the hour
 
   function api(path, options) {
     options = options || {};
@@ -347,5 +347,5 @@
     }).catch(function () {});
   }
   loadAlerts();
-  setInterval(loadAlerts, 60000); // har minute refresh — "alert deta rahega"
+  setInterval(loadAlerts, 300000); // 2026-12-10: every 5 min (was 1) — each poll is a server request
 })();

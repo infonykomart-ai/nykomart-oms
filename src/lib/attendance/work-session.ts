@@ -18,8 +18,15 @@
 // Seconds are recomputed from the timestamps here (and in the SQL functions);
 // never trusted from a client.
 
-/** Heartbeat cadence the browser sends while the tab is visible. */
-export const HEARTBEAT_SECONDS = 60;
+/**
+ * Heartbeat cadence the browser sends while the tab is visible.
+ *
+ * 2026-12-10 — was 60s. Every heartbeat is a full serverless request (auth
+ * lookup + one RPC), and the free Vercel plan hit its 4-hour Fluid Active CPU
+ * limit with ~23 tabs open all day. 180s keeps worked time accurate to three
+ * minutes while cutting that traffic to a third.
+ */
+export const HEARTBEAT_SECONDS = 180;
 /** Silence after which an open session is closed at its last heartbeat. */
 export const IDLE_SECONDS = 900;
 /** A session with no heartbeat for this long is shown as "not seen". */

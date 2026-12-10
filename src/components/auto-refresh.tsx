@@ -25,6 +25,11 @@
 //
 // Mount this once near the top of a page's JSX — it renders nothing.
 //
+// 2026-12-10 — the default is now 60s (was 15s). Each tick re-renders the
+// WHOLE page on the server, and four screens left open all day at 15s was a
+// large share of the free plan's Fluid Active CPU limit. One minute still
+// reads as "near-live" for a work queue.
+//
 // `enabled` (default true) — pass `false` to pause entirely without
 // unmounting, e.g. Courier Booking mounts this INSIDE its client-side tab
 // switcher (courier-booking-tabs.tsx) with `enabled={tab is one of the
@@ -45,7 +50,7 @@ function isEditingRightNow(): boolean {
   return false;
 }
 
-export function AutoRefresh({ intervalMs = 15000, enabled = true }: { intervalMs?: number; enabled?: boolean }) {
+export function AutoRefresh({ intervalMs = 60000, enabled = true }: { intervalMs?: number; enabled?: boolean }) {
   // `useRouter()`'s returned object is stable across renders in the Next.js
   // App Router (it doesn't change identity), so it's safe to use directly
   // inside the effect below without a ref — no "update a ref during

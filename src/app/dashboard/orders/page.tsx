@@ -316,7 +316,7 @@ export default async function OrdersPage({
       {/* 2026-09-10 — "har 10-20 second me data sync hota rahe": see
           src/components/auto-refresh.tsx for what this does and why it's
           safe (pauses while typing, pauses on a hidden tab). */}
-      <AutoRefresh intervalMs={15000} />
+      <AutoRefresh intervalMs={60000} />
       <div className="mb-6 flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">

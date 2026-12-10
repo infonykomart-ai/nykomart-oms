@@ -115,7 +115,7 @@ export function CourierBookingTabs({
 
   return (
     <div className="space-y-4">
-      <AutoRefresh intervalMs={15000} enabled={AUTO_REFRESH_TABS.has(tab)} />
+      <AutoRefresh intervalMs={60000} enabled={AUTO_REFRESH_TABS.has(tab)} />
       <div className="flex flex-wrap gap-1 border-b border-slate-200">
         {TABS.map((t) => (
           <button

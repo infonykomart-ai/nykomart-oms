@@ -97,8 +97,13 @@ export function DashboardHeader({
         {/* 2026-08-22: Theme settings — open to every signed-in employee,
             same "not a capability tile" precedent as My Profile/Messages/
             Help Center just below (see capability-info.ts). */}
+        {/* 2026-12-10 — prefetch off: the prefetch of a header link renders
+            that whole page on the server, so every navigation paid for three
+            extra renders (theme, messages, profile) toward the free plan's
+            Fluid Active CPU limit. One click still loads them. */}
         <Link
           href="/dashboard/settings/theme"
+          prefetch={false}
           className="oms-icon-btn flex h-9 w-9 items-center justify-center rounded-lg text-lg"
           title="Theme settings"
         >
@@ -109,7 +114,7 @@ export function DashboardHeader({
         {/* 2026-08-12: "sabhi ko apni profile update karne ka option ho" —
             the name/avatar is now a link to the self-service My Profile
             page, open to every signed-in employee. */}
-        <Link href="/dashboard/profile" className="oms-icon-btn flex items-center gap-2 rounded-lg px-1.5 py-1 text-right" title="My Profile">
+        <Link href="/dashboard/profile" prefetch={false} className="oms-icon-btn flex items-center gap-2 rounded-lg px-1.5 py-1 text-right" title="My Profile">
           <div className="hidden min-w-0 md:block">
             <div className="max-w-[10rem] truncate text-sm font-medium leading-tight text-[var(--oms-text)]">{employeeName}</div>
             <div className="max-w-[10rem] truncate text-xs leading-tight text-[var(--oms-text-muted)]">{roleName}</div>

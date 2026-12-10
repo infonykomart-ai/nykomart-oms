@@ -789,7 +789,7 @@ export default async function AttendanceAdminPage({
   return (
     <div>
       {/* 2026-09-10 — near-live data sync (see src/components/auto-refresh.tsx). */}
-      <AutoRefresh intervalMs={15000} />
+      <AutoRefresh intervalMs={60000} />
 
       {/* 2026-09-26 — "UI professional bano jese fedex ups dhl me chalta
           hai": one dark title bar anchors the page the way a courier
