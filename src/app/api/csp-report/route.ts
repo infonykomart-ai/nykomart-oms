@@ -25,6 +25,15 @@ import { logEntryError } from "@/lib/error-log/log-entry-error";
 const MAX_BODY_BYTES = 8_000;
 const MAX_REPORTS = 5;
 
+// 2026-12-10 — a violation repeats on EVERY page view (the same five inline
+// script reports on every load of "/" and /login), so persisting each one is
+// pure duplicate work: ~500 rows a week, each one a database write inside a
+// fresh function invocation. The browser's report is still accepted; a reason
+// already stored by this function instance in the last 10 minutes is skipped.
+// Reports are an audit trail, not a counter, so losing repeats changes nothing.
+const REPEAT_WINDOW_MS = 10 * 60 * 1000;
+const loggedRecently = new Map<string, number>();
+
 type CspReportBody = {
   "document-uri"?: string;
   "violated-directive"?: string;
@@ -91,9 +100,18 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     reasons.push(reason);
   }
 
+  const now = Date.now();
+  const freshReasons = reasons.filter((reason) => {
+    const last = loggedRecently.get(reason);
+    if (last !== undefined && now - last < REPEAT_WINDOW_MS) return false;
+    loggedRecently.set(reason, now);
+    return true;
+  });
+  if (freshReasons.length === 0) return new NextResponse(null, { status: 204 });
+
   try {
     const supabase = createServiceRoleClient();
-    for (const reason of reasons) {
+    for (const reason of freshReasons) {
       await logEntryError(supabase, {
         companyId: null,
         source: "system",
@@ -106,6 +124,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   } catch (error) {
     // Missing service-role config or a transient DB failure must not turn a
     // report-only policy into a visible error — the server log is enough.
+    // Forget the reasons so the next report can try again instead of being
+    // suppressed for ten minutes after a failed write.
+    for (const reason of freshReasons) loggedRecently.delete(reason);
     console.warn("[csp-report] could not persist report:", error instanceof Error ? error.message : error);
   }
 

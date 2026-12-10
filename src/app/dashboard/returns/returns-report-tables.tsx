@@ -413,6 +413,11 @@ const ORDER_REFUND_COLUMNS: SheetColumn<OrderRefundRow>[] = [
     cell: (r) => (
       <Link
         href={`/dashboard/orders/${r.order_id}`}
+        // 2026-12-10 — no prefetch: an order link in every row of a report
+        // table made the browser ask the server to render that whole order
+        // page on sight. Speculative renders like this are the CPU the free
+        // Vercel plan ran out of.
+        prefetch={false}
         className="font-medium text-amber-700 underline decoration-dotted hover:text-amber-900"
         title="Open this order"
       >
@@ -429,6 +434,10 @@ const ORDER_REFUND_COLUMNS: SheetColumn<OrderRefundRow>[] = [
       r.order_no ? (
         <Link
           href={`/dashboard/orders?q=${encodeURIComponent(r.order_no)}`}
+          // 2026-12-10 — the Orders page is one of the heaviest screens (300
+          // rows plus its own queries), so never render it speculatively from a
+          // report row.
+          prefetch={false}
           className="text-blue-700 underline decoration-dotted hover:text-blue-900"
           title="Find this marketplace order on the Orders page"
         >
@@ -447,6 +456,7 @@ const ORDER_REFUND_COLUMNS: SheetColumn<OrderRefundRow>[] = [
       r.buyer_name ? (
         <Link
           href={`/dashboard/orders?q=${encodeURIComponent(r.buyer_name)}`}
+          prefetch={false}
           className="block max-w-[200px] truncate text-blue-700 underline decoration-dotted hover:text-blue-900"
           title={`See every order for ${r.buyer_name}`}
         >
@@ -632,6 +642,7 @@ const HISTORICAL_REFUND_COLUMNS: SheetColumn<HistoricalRefundRow>[] = [
       r.marketplace_order_no ? (
         <Link
           href={`/dashboard/orders?q=${encodeURIComponent(r.marketplace_order_no)}`}
+          prefetch={false}
           className="text-blue-700 underline decoration-dotted hover:text-blue-900"
           title="Find this marketplace order on the Orders page"
         >
@@ -650,6 +661,7 @@ const HISTORICAL_REFUND_COLUMNS: SheetColumn<HistoricalRefundRow>[] = [
       r.buyer_name ? (
         <Link
           href={`/dashboard/orders?q=${encodeURIComponent(r.buyer_name)}`}
+          prefetch={false}
           className="block max-w-[200px] truncate text-blue-700 underline decoration-dotted hover:text-blue-900"
           title={`See every order for ${r.buyer_name}`}
         >

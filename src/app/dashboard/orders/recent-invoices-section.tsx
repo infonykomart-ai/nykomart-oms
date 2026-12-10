@@ -46,7 +46,9 @@ export function RecentInvoicesSection({ invoices }: { invoices: RecentInvoiceRow
             {invoices.map((inv) => (
               <tr key={inv.id} className="border-t border-slate-100 hover:bg-amber-50/60">
                 <td className="px-2 py-1.5 whitespace-nowrap">
-                  <Link href={`/dashboard/invoices/${inv.id}`} className="font-medium text-amber-700 underline">
+                  {/* 2026-12-10 — prefetch off: 100 rows here would each render
+                      the full invoice page on the server before anyone clicked. */}
+                  <Link href={`/dashboard/invoices/${inv.id}`} prefetch={false} className="font-medium text-amber-700 underline">
                     {inv.invoice_no}
                   </Link>
                   <span className="ml-1 text-[10px] text-slate-400">({inv.master_invoice_no})</span>

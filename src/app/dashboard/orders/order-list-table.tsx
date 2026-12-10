@@ -447,6 +447,11 @@ export function OrderListTable({
           {o.invoice_id && (
             <Link
               href={`/dashboard/invoices/${o.invoice_id}`}
+              // 2026-12-10 — no prefetch: this page renders up to 300 rows, and
+              // every visible row link made Next render that whole invoice page
+              // on the server before anyone asked for it. That speculative work
+              // was a large part of the free plan's CPU limit.
+              prefetch={false}
               title="Open this order's invoice"
               className="rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 hover:bg-blue-200"
             >
@@ -1019,7 +1024,7 @@ export function OrderListTable({
           {initialSearch.trim() && (
             <p className="mt-2 text-xs">
               Nothing in the selected company matches &ldquo;{initialSearch.trim()}&rdquo;.{" "}
-              <Link href={allCompaniesSearchHref} className="font-medium text-amber-600 underline">
+              <Link href={allCompaniesSearchHref} prefetch={false} className="font-medium text-amber-600 underline">
                 Search all companies →
               </Link>
             </p>
@@ -1088,7 +1093,7 @@ export function OrderListTable({
                       <p className="p-2 text-center text-slate-400">
                         No orders match the current search / column filters.{" "}
                         {initialSearch.trim() && (
-                          <Link href={allCompaniesSearchHref} className="font-medium text-amber-600 underline">
+                          <Link href={allCompaniesSearchHref} prefetch={false} className="font-medium text-amber-600 underline">
                             Search all companies →
                           </Link>
                         )}
@@ -1429,6 +1434,12 @@ export function OrderListTable({
                                 )}
                                 <Link
                                   href={`/dashboard/orders/${o.id}`}
+                                  // 2026-12-10 — prefetch off. Each order detail is
+                                  // a full server render; with 300 rows in this
+                                  // table the browser was asking for every visible
+                                  // "Download" page on sight, which burned CPU on
+                                  // pages nobody opened. A click still loads it.
+                                  prefetch={false}
                                   className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-100"
                                 >
                                   Download
