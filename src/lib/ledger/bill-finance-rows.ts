@@ -38,12 +38,22 @@ export type PurchaseInvoiceSeed = {
   vendor_invoice_date?: string | null;
 };
 
+/** Loose comparison key for a supplier name: case, padding and repeated spaces must not split one vendor. */
+const normalizeVendorName = (v: string | null | undefined) => (v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+
 /**
  * Every purchase_bills item row of ONE vendor invoice document.
  *
- * ONE invoice = ONE document, identified by party + vendor invoice no. +
+ * ONE invoice = ONE document, identified by vendor + vendor invoice no. +
  * invoice date — the same identity the duplicate guard, the merge key and
  * "Change company" use. This is the ONLY place that rule is written down.
+ *
+ * 2026-12-09 — the vendor is matched by NAME, not only by party id. One
+ * supplier is often filed as its own party row in each company, so the same
+ * invoice carries a different vendor_party_id in Nyko Mart and in Rugara. A
+ * party id match alone posted only half of such an invoice to Finance ("ek
+ * bill me 12 PO hai, 5 ek company me aur 7 dusri company me"). The bill sheet
+ * (loadPurchaseBillSheetById) already matches by name for this exact reason.
  *
  * The number is matched EXACTLY, never with ilike: a pattern like "76" would
  * also pick up "176" or "76/A", another vendor invoice entirely. The stored
@@ -63,10 +73,20 @@ export async function resolvePurchaseInvoiceItemIds(
   const invoiceNo = (seed.vendor_invoice_no ?? "").trim();
   if (!seed.vendor_party_id || !invoiceNo || !seed.vendor_invoice_date) return [seed.id];
 
+  // Every party row that carries this supplier's name — one per company.
+  const partyIds = new Set<string>([seed.vendor_party_id]);
+  const { data: parties } = await client.from("parties").select("id, name");
+  const seedName = normalizeVendorName((parties ?? []).find((p) => p.id === seed.vendor_party_id)?.name);
+  if (seedName) {
+    for (const p of parties ?? []) {
+      if (normalizeVendorName(p.name) === seedName) partyIds.add(p.id);
+    }
+  }
+
   const { data: siblings } = await client
     .from("purchase_bills")
     .select("id")
-    .eq("vendor_party_id", seed.vendor_party_id)
+    .in("vendor_party_id", Array.from(partyIds))
     .eq("vendor_invoice_no", invoiceNo)
     .eq("vendor_invoice_date", seed.vendor_invoice_date);
   return Array.from(new Set([seed.id, ...(siblings ?? []).map((s) => s.id)]));

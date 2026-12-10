@@ -2105,7 +2105,26 @@ export async function sendPurchaseBillInvoiceToFinance(
   const invoiceNo = (first.vendor_invoice_no ?? "").trim();
   const partyId = first.vendor_party_id;
   if (!invoiceNo || !partyId) return { error: "This invoice has no vendor / invoice number yet.", success: null };
-  if (billRows.some((r) => (r.vendor_invoice_no ?? "").trim().toLowerCase() !== invoiceNo.toLowerCase() || r.vendor_party_id !== partyId)) {
+
+  // 2026-12-09 — one supplier is often filed as its own party row in each
+  // company, so the SAME invoice carries a different vendor_party_id in Nyko
+  // Mart and in Rugara. Those rows are still one document: match the vendor by
+  // NAME (the rule the bill sheet and resolvePurchaseInvoiceItemIds use), not
+  // by party id. The invoice number must still match exactly.
+  const vendorIds = Array.from(new Set(billRows.map((r) => r.vendor_party_id).filter((v): v is string => !!v)));
+  const { data: vendorParties } = vendorIds.length
+    ? await supabase.from("parties").select("id, name").in("id", vendorIds)
+    : { data: [] as { id: string; name: string }[] };
+  const vendorNameById = new Map((vendorParties ?? []).map((p) => [p.id, p.name]));
+  const vendorKey = (id: string | null) =>
+    (id ? vendorNameById.get(id) ?? "" : "").trim().replace(/\s+/g, " ").toLowerCase();
+  const seedVendorKey = vendorKey(partyId);
+  const sameVendor = (id: string | null) => (seedVendorKey ? vendorKey(id) === seedVendorKey : id === partyId);
+  if (
+    billRows.some(
+      (r) => (r.vendor_invoice_no ?? "").trim().toLowerCase() !== invoiceNo.toLowerCase() || !sameVendor(r.vendor_party_id)
+    )
+  ) {
     return { error: "Those rows are not one single vendor invoice — refresh the list.", success: null };
   }
 

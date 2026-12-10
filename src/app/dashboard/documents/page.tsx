@@ -4,7 +4,7 @@ import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
 import { DocumentEntryTabs } from "./document-entry-tabs";
 import { listRelatedNotesForBills } from "./actions";
 import { groupPurchaseBillInvoices } from "@/lib/bill-grouping";
-import { purchaseBillGrandTotal } from "@/lib/purchase-bill-money";
+import { purchaseBillGrandTotal, type PurchaseBillMoneyFields } from "@/lib/purchase-bill-money";
 import { QueryErrorBanner } from "@/components/query-error-banner";
 
 // Document Entry module (2026-08-07) — the dashboard's "Document Entry"
@@ -379,10 +379,6 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
   // rows only → the card sees the missing slice and can send it.
   const livePurchaseFinanceLinks = (purchaseFinanceLinks ?? []).filter((f) => !f.merged_into_bill_id);
   const bprIdByPurchaseBillId = new Map(livePurchaseFinanceLinks.map((f) => [f.source_id, f.id]));
-  // 2026-10-29 — which company holds each sent invoice in the Finance ledger
-  // (the Send-to-Finance box shows it and offers to move it).
-  const bprCompanyByPurchaseBillId = new Map(livePurchaseFinanceLinks.map((f) => [f.source_id, f.company_id]));
-  const bprAmountByPurchaseBillId = new Map(livePurchaseFinanceLinks.map((f) => [f.source_id, Number(f.total_amt ?? 0)]));
   // 2026-11-01 — how much of each item actually reached the Finance ledger.
   // "Invoice 88 ka 18,460 aana chahiye tha, ledger me 11,482.80 hai": the
   // invoice's items were posted in pieces (6 items booked, 5 never), and the
@@ -465,6 +461,91 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
       : Promise.resolve({ data: [] as { id: string; ref_no: string }[] }),
   ]);
   const receivedChalanOrderRefNo = new Map((receivedChalanOrders ?? []).map((o) => [o.id, o.ref_no]));
+
+  // 2026-12-09 — ONE invoice, even when its POs sit in different companies.
+  //
+  // The list below is scoped to the selected company, so a vendor invoice
+  // entered with 5 POs in Nyko Mart and 7 in Rugara showed as two cards, each
+  // carrying only its own half and its own round-off — the "bahut jyada
+  // confusion" in the total. Every card now resolves ALL item rows of its
+  // vendor invoice across every company this login can reach (matched by
+  // vendor NAME + exact invoice number + invoice date + bill kind, the same
+  // rule the bill sheet uses), totals the whole invoice, and hands the Finance
+  // box every item id. Sending it books the full invoice in one company.
+  type InvoiceRowLike = {
+    id: string;
+    vendor_party_id: string;
+    vendor_invoice_no: string;
+    vendor_invoice_date: string | null;
+    bill_kind?: string | null;
+  };
+  const normVendorText = (v: string | null | undefined) => (v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  const purchaseRowKey = (r: InvoiceRowLike) =>
+    `${normVendorText(partyName.get(r.vendor_party_id))}|${normVendorText(r.vendor_invoice_no)}|${(r.vendor_invoice_date ?? "").slice(0, 10)}|${r.bill_kind ?? "purchase"}`;
+
+  const recentPurchaseRows = (recentPurchaseBills ?? []) as unknown as InvoiceRowLike[];
+  // Only the invoices that will actually be shown (the list is capped to 8
+  // groups, or FILTERED_LIMIT when filtered) — reading siblings for every one
+  // of the up-to-400 recently fetched rows could hit PostgREST's row cap and
+  // silently drop some of them.
+  const shownInvoiceKeys = new Set<string>();
+  for (const r of recentPurchaseRows) {
+    shownInvoiceKeys.add(purchaseRowKey(r));
+    if (shownInvoiceKeys.size >= (pbFiltered ? FILTERED_LIMIT : 8)) break;
+  }
+  const shownInvoiceNos = Array.from(
+    new Set(
+      recentPurchaseRows
+        .filter((r) => shownInvoiceKeys.has(purchaseRowKey(r)))
+        .map((r) => (r.vendor_invoice_no ?? "").trim())
+        .filter(Boolean)
+    )
+  );
+  const { data: siblingPurchaseBills } = shownInvoiceNos.length
+    ? await supabase
+        .from("purchase_bills")
+        .select("*")
+        .in("vendor_invoice_no", shownInvoiceNos)
+        .in("company_id", employee.companyIds)
+    : { data: [] as unknown[] };
+
+  const invoiceRowsByKey = new Map<string, InvoiceRowLike[]>();
+  for (const r of [...recentPurchaseRows, ...((siblingPurchaseBills ?? []) as unknown as InvoiceRowLike[])]) {
+    const key = purchaseRowKey(r);
+    if (!shownInvoiceKeys.has(key)) continue;
+    const list = invoiceRowsByKey.get(key) ?? [];
+    if (!list.some((x) => x.id === r.id)) list.push(r);
+    invoiceRowsByKey.set(key, list);
+  }
+
+  const invoiceItemIds = Array.from(new Set([...invoiceRowsByKey.values()].flat().map((r) => r.id)));
+  const { data: invoiceFinanceLinks } = invoiceItemIds.length
+    ? await supabase
+        .from("bill_pass_register")
+        .select("id, source_id, company_id, total_amt, merged_into_bill_id")
+        .eq("source", "purchase_bill")
+        .in("source_id", invoiceItemIds)
+    : {
+        data: [] as {
+          id: string;
+          source_id: string | null;
+          company_id: string;
+          total_amt: number | null;
+          merged_into_bill_id: string | null;
+        }[],
+      };
+
+  // 2026-11-01 — only LIVE ledger rows count as booked (a merged duplicate is
+  // audit-only and its amount is zeroed). Same rule as purchaseFinanceLinks.
+  const invoiceBprIdByPbId = new Map<string, string>();
+  const invoiceBprCompanyByBprId = new Map<string, string>();
+  const invoiceBprAmountByBprId = new Map<string, number>();
+  for (const link of invoiceFinanceLinks ?? []) {
+    if (link.merged_into_bill_id || !link.source_id) continue;
+    invoiceBprIdByPbId.set(link.source_id, link.id);
+    invoiceBprCompanyByBprId.set(link.id, link.company_id);
+    invoiceBprAmountByBprId.set(link.id, Number(link.total_amt ?? 0));
+  }
   // 2026-10-20 — Document Entry → Purchase Bill is now ONE entry per vendor
   // invoice, expandable to its item rows (see src/lib/bill-grouping.ts's
   // groupPurchaseBillInvoices and document-entry-tabs.tsx's
@@ -494,32 +575,48 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
       finance_bpr_id: bprIdByPurchaseBillId.get(r.id) ?? null,
     }))
   )
-    .map((g) => ({
-      ...g,
-      vendorName: partyName.get(g.vendor_party_id) ?? "",
-      // 2026-10-28 — the per-invoice Debit Note shortcut needs these (see
-      // document-entry-tabs.tsx); both already came through the group.
-      companyId: g.company_id,
-      vendorPartyId: g.vendor_party_id,
-      // One invoice can be entered by one person (the normal case, all items
-      // share the stamp). If a later item was added by someone else, the
-      // per-item line inside "▸ Items" still names them individually.
-      enteredByName: g.items.find((i) => i.entered_by_name)?.entered_by_name ?? null,
-      taxableTotal: g.items.reduce((s, i) => s + Number(i.total_amount ?? 0), 0),
-      grandTotal: g.items.reduce((s, i) => s + purchaseBillGrandTotal(i), 0),
-      // First sent-to-Finance row drives the statement sheet; an invoice is
-      // one bill_pass_register group there (see lib/bill-grouping.ts).
-      finance_bpr_id: g.items.find((i) => i.finance_bpr_id)?.finance_bpr_id ?? null,
-      financeCompanyId: (() => {
-        const item = g.items.find((i) => i.finance_bpr_id);
-        return item ? bprCompanyByPurchaseBillId.get(item.id) ?? null : null;
-      })(),
-      // 2026-11-01 — partial coverage, so the card can offer "send the rest"
-      // instead of claiming the whole invoice is already booked.
-      financePostedCount: g.items.filter((i) => i.finance_bpr_id).length,
-      financePostedTotal: g.items.reduce((s, i) => s + (i.finance_bpr_id ? Number(bprAmountByPurchaseBillId.get(i.id) ?? 0) : 0), 0),
-      notes: g.items.flatMap((i) => i.related_notes),
-    }))
+    .map((g) => {
+      // 2026-12-09 — every item row of this vendor invoice, in every company
+      // (see the sibling read above). The card and its Finance box use the
+      // WHOLE invoice, never just the half that happens to sit in the company
+      // currently selected in the top bar.
+      const invoiceKey = purchaseRowKey(g.items[0] as unknown as InvoiceRowLike);
+      const invoiceRowsForCard = invoiceRowsByKey.get(invoiceKey) ?? (g.items as unknown as InvoiceRowLike[]);
+      const postedForCard = invoiceRowsForCard.flatMap((row) => {
+        const bprId = invoiceBprIdByPbId.get(row.id);
+        return bprId ? [{ row, bprId }] : [];
+      });
+      return {
+        ...g,
+        vendorName: partyName.get(g.vendor_party_id) ?? "",
+        // 2026-10-28 — the per-invoice Debit Note shortcut needs these (see
+        // document-entry-tabs.tsx); both already came through the group.
+        companyId: g.company_id,
+        vendorPartyId: g.vendor_party_id,
+        // One invoice can be entered by one person (the normal case, all items
+        // share the stamp). If a later item was added by someone else, the
+        // per-item line inside "▸ Items" still names them individually.
+        enteredByName: g.items.find((i) => i.entered_by_name)?.entered_by_name ?? null,
+        taxableTotal: invoiceRowsForCard.reduce(
+          (s, r) => s + Number((r as unknown as { total_amount: number | null }).total_amount ?? 0),
+          0
+        ),
+        grandTotal: invoiceRowsForCard.reduce(
+          (s, r) => s + purchaseBillGrandTotal(r as unknown as PurchaseBillMoneyFields),
+          0
+        ),
+        // First sent-to-Finance row drives the statement sheet; an invoice is
+        // one bill_pass_register group there (see lib/bill-grouping.ts).
+        finance_bpr_id: postedForCard[0]?.bprId ?? null,
+        financeCompanyId: postedForCard[0] ? invoiceBprCompanyByBprId.get(postedForCard[0].bprId) ?? null : null,
+        // 2026-11-01 — partial coverage, so the card can offer "send the rest"
+        // instead of claiming the whole invoice is already booked.
+        financePostedCount: postedForCard.length,
+        financePostedTotal: postedForCard.reduce((s, x) => s + (invoiceBprAmountByBprId.get(x.bprId) ?? 0), 0),
+        billIds: invoiceRowsForCard.map((r) => r.id),
+        notes: g.items.flatMap((i) => i.related_notes),
+      };
+    })
     .slice(0, pbFiltered ? FILTERED_LIMIT : 8);
 
   const receivedChalanRows = (recentReceivedChalans ?? []).map((c) => ({

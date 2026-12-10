@@ -23,14 +23,20 @@ type Filter = { column: string; value: unknown };
  * eq / in / limit / maybeSingle, and the builder itself is awaitable (like the
  * real one). Every filter narrows the in-memory table.
  */
-function fakeClient(tables: { purchase_bills: Record<string, unknown>[]; bill_pass_register: Record<string, unknown>[] }) {
+function fakeClient(tables: {
+  purchase_bills: Record<string, unknown>[];
+  bill_pass_register: Record<string, unknown>[];
+  parties?: Record<string, unknown>[];
+}) {
   const inFilter = (rowValue: unknown, filterValue: unknown) =>
     Array.isArray(filterValue) ? filterValue.includes(rowValue) : rowValue === filterValue;
 
   function builder(table: keyof typeof tables) {
     const filters: Filter[] = [];
     const rows = () =>
-      tables[table].filter((row) => filters.every((f) => inFilter((row as Record<string, unknown>)[f.column], f.value)));
+      (tables[table] ?? []).filter((row) =>
+        filters.every((f) => inFilter((row as Record<string, unknown>)[f.column], f.value))
+      );
 
     const b = {
       select: () => b,
@@ -170,6 +176,29 @@ test("an invoice split across companies resolves every item row", async () => {
   });
   const rows = await resolveFinanceBillRows(split, mirror("m-x1", "purchase_bill", "pb-x1", "76", DATE));
   assert.deepEqual(rows.map((r) => r.id).sort(), ["m-x1", "m-x2"], "both halves of the invoice are unlinked together");
+});
+
+test("the same supplier filed under another company's party row is still one invoice", async () => {
+  const split = fakeClient({
+    purchase_bills: [
+      { id: "pb-n1", vendor_party_id: "party-nyko", vendor_invoice_no: "88", vendor_invoice_date: DATE },
+      { id: "pb-r1", vendor_party_id: "party-rugara", vendor_invoice_no: "88", vendor_invoice_date: DATE },
+      { id: "pb-x", vendor_party_id: "party-other", vendor_invoice_no: "88", vendor_invoice_date: DATE },
+    ],
+    bill_pass_register: [],
+    parties: [
+      { id: "party-nyko", name: "Sharda International Rugs" },
+      { id: "party-rugara", name: "  sharda international   rugs " },
+      { id: "party-other", name: "Another Vendor" },
+    ],
+  });
+  const ids = await resolvePurchaseInvoiceItemIds(split, {
+    id: "pb-n1",
+    vendor_party_id: "party-nyko",
+    vendor_invoice_no: "88",
+    vendor_invoice_date: DATE,
+  });
+  assert.deepEqual(ids.sort(), ["pb-n1", "pb-r1"], "the other company's copy of the same invoice is a sibling");
 });
 
 test("a manual entry resolves to itself", async () => {

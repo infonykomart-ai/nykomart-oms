@@ -115,6 +115,13 @@ type PurchaseBillInvoiceRow = PurchaseBillInvoiceGroup<PurchaseBillItem> & {
   /** 2026-11-01 — item rows already booked, and what they add up to. */
   financePostedCount: number;
   financePostedTotal: number;
+  /**
+   * 2026-12-09 — EVERY item row of this vendor invoice, in every company
+   * (the card is listed under the current company only). The Finance box posts
+   * the whole invoice with these ids, so 5 POs in one company and 7 in another
+   * reach the ledger as one full payment.
+   */
+  billIds: string[];
   notes: RelatedNote[];
 };
 
@@ -915,7 +922,7 @@ function PurchaseBillInvoiceList({
                   Party Ledger until this invoice is sent from here, and its
                   company can be changed afterwards without deleting it. */}
               <PurchaseFinanceBox
-                billIds={inv.items.map((i) => i.id)}
+                billIds={inv.billIds}
                 companies={companies}
                 defaultCompanyId={inv.companyId}
                 total={inv.grandTotal}
