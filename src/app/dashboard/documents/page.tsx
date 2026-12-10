@@ -479,6 +479,33 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
     vendor_invoice_date: string | null;
     bill_kind?: string | null;
   };
+  // One raw purchase_bills row → the item shape the card, its "▸ Items" list
+  // and the A4 sheet read. Used for the current company's rows AND for the
+  // sibling rows another company holds, so all 12 POs of one invoice render
+  // the same way.
+  type RecentPurchaseRow = NonNullable<typeof recentPurchaseBills>[number];
+  const toPurchaseItem = (r: RecentPurchaseRow) => ({
+    ...r,
+    qty: Number(r.qty),
+    sq_feet: Number(r.sq_feet),
+    unit_rate: Number(r.unit_rate),
+    total_amount: Number(r.total_amount ?? 0),
+    // 0 = explicitly "No GST" (db/2026-10-20-...sql); the historical 5%
+    // fallback only applies to a NULL from before the GST picker existed.
+    // Collapsed back to null for the UI: the picker's "No GST" option IS
+    // the empty value, and the money helpers treat both the same. The
+    // stored total (g_total_plus_gst) is what every amount reads, so this
+    // mapping can never change a rupee.
+    gst_rate_pct: r.gst_rate_pct != null && Number(r.gst_rate_pct) > 0 ? Number(r.gst_rate_pct) : null,
+    round_off_amt: Number(r.round_off_amt ?? 0),
+    g_total_plus_gst: r.g_total_plus_gst != null ? Number(r.g_total_plus_gst) : null,
+    vendorName: partyName.get(r.vendor_party_id) ?? "",
+    // 2026-10-21 — "kisne entry ki": undefined (rather than null) when the
+    // column does not exist yet, so `?? null` covers the un-migrated case.
+    entered_by_name: r.entered_by_name ?? null,
+    related_notes: notesFor(bprIdByPurchaseBillId.get(r.id)),
+    finance_bpr_id: bprIdByPurchaseBillId.get(r.id) ?? null,
+  });
   const normVendorText = (v: string | null | undefined) => (v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
   const purchaseRowKey = (r: InvoiceRowLike) =>
     `${normVendorText(partyName.get(r.vendor_party_id))}|${normVendorText(r.vendor_invoice_no)}|${(r.vendor_invoice_date ?? "").slice(0, 10)}|${r.bill_kind ?? "purchase"}`;
@@ -508,6 +535,11 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
         .in("vendor_invoice_no", shownInvoiceNos)
         .in("company_id", employee.companyIds)
     : { data: [] as unknown[] };
+
+  const siblingItemsById = new Map<string, ReturnType<typeof toPurchaseItem>>();
+  for (const r of (siblingPurchaseBills ?? []) as RecentPurchaseRow[]) {
+    siblingItemsById.set(r.id, toPurchaseItem(r));
+  }
 
   const invoiceRowsByKey = new Map<string, InvoiceRowLike[]>();
   for (const r of [...recentPurchaseRows, ...((siblingPurchaseBills ?? []) as unknown as InvoiceRowLike[])]) {
@@ -551,30 +583,7 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
   // groupPurchaseBillInvoices and document-entry-tabs.tsx's
   // PurchaseBillInvoiceList). Money comes from src/lib/purchase-bill-money.ts
   // so the card, the A4 sheet and Bill Payment can never disagree again.
-  const purchaseBillInvoices = groupPurchaseBillInvoices(
-    (recentPurchaseBills ?? []).map((r) => ({
-      ...r,
-      qty: Number(r.qty),
-      sq_feet: Number(r.sq_feet),
-      unit_rate: Number(r.unit_rate),
-      total_amount: Number(r.total_amount ?? 0),
-      // 0 = explicitly "No GST" (db/2026-10-20-...sql); the historical 5%
-      // fallback only applies to a NULL from before the GST picker existed.
-      // Collapsed back to null for the UI: the picker's "No GST" option IS
-      // the empty value, and the money helpers treat both the same. The
-      // stored total (g_total_plus_gst) is what every amount reads, so this
-      // mapping can never change a rupee.
-      gst_rate_pct: r.gst_rate_pct != null && Number(r.gst_rate_pct) > 0 ? Number(r.gst_rate_pct) : null,
-      round_off_amt: Number(r.round_off_amt ?? 0),
-      g_total_plus_gst: r.g_total_plus_gst != null ? Number(r.g_total_plus_gst) : null,
-      vendorName: partyName.get(r.vendor_party_id) ?? "",
-      // 2026-10-21 — "kisne entry ki": undefined (rather than null) when the
-      // column does not exist yet, so `?? null` covers the un-migrated case.
-      entered_by_name: r.entered_by_name ?? null,
-      related_notes: notesFor(bprIdByPurchaseBillId.get(r.id)),
-      finance_bpr_id: bprIdByPurchaseBillId.get(r.id) ?? null,
-    }))
-  )
+  const purchaseBillInvoices = groupPurchaseBillInvoices((recentPurchaseBills ?? []).map(toPurchaseItem))
     .map((g) => {
       // 2026-12-09 — every item row of this vendor invoice, in every company
       // (see the sibling read above). The card and its Finance box use the
@@ -582,12 +591,23 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
       // currently selected in the top bar.
       const invoiceKey = purchaseRowKey(g.items[0] as unknown as InvoiceRowLike);
       const invoiceRowsForCard = invoiceRowsByKey.get(invoiceKey) ?? (g.items as unknown as InvoiceRowLike[]);
+      // Every item row of the invoice, this company's rows first — so the card
+      // reads "12 items · 1 invoice" and "▸ Items" lists all 12 POs, not just
+      // the half the selected company holds.
+      const itemsForCard = invoiceRowsForCard.map(
+        (row) =>
+          g.items.find((i) => i.id === row.id) ??
+          siblingItemsById.get(row.id) ??
+          toPurchaseItem(row as RecentPurchaseRow)
+      );
       const postedForCard = invoiceRowsForCard.flatMap((row) => {
         const bprId = invoiceBprIdByPbId.get(row.id);
         return bprId ? [{ row, bprId }] : [];
       });
       return {
         ...g,
+        items: itemsForCard,
+        isGroup: itemsForCard.length > 1,
         vendorName: partyName.get(g.vendor_party_id) ?? "",
         // 2026-10-28 — the per-invoice Debit Note shortcut needs these (see
         // document-entry-tabs.tsx); both already came through the group.
@@ -613,7 +633,7 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
         // instead of claiming the whole invoice is already booked.
         financePostedCount: postedForCard.length,
         financePostedTotal: postedForCard.reduce((s, x) => s + (invoiceBprAmountByBprId.get(x.bprId) ?? 0), 0),
-        billIds: invoiceRowsForCard.map((r) => r.id),
+        billIds: itemsForCard.map((i) => i.id),
         notes: g.items.flatMap((i) => i.related_notes),
       };
     })
