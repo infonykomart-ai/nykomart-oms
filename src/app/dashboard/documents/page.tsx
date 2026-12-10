@@ -6,6 +6,8 @@ import { listRelatedNotesForBills } from "./actions";
 import { groupPurchaseBillInvoices } from "@/lib/bill-grouping";
 import { purchaseBillGrandTotal, type PurchaseBillMoneyFields } from "@/lib/purchase-bill-money";
 import { QueryErrorBanner } from "@/components/query-error-banner";
+import type { Database } from "@/types/database";
+import type { PostgrestError } from "@supabase/supabase-js";
 
 // Document Entry module (2026-08-07) — the dashboard's "Document Entry"
 // tile has pointed at /dashboard/documents since the Invoice round, but
@@ -82,6 +84,9 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
   // files has not run yet, the list still fills instead of failing whole.
   const PB_LIST_COLUMNS =
     "id, company_id, vendor_party_id, vendor_invoice_no, vendor_invoice_date, work_description, qty, qty_unit, sq_feet, unit_rate, gst_rate_pct, gst_type, round_off_amt, total_amount, g_total_plus_gst, bill_kind, size_mode, created_at, updated_at, entered_by_name, length_value, length_unit, width_value, width_unit, area_value, area_display_unit, rate_input_value, rate_input_unit, measurement_precision, measurement_rounding" as const;
+  // 2026-12-10 — rows per page for the Recent Purchase Bills read (the list
+  // shows 8 invoices; 100 rows normally holds well over 8 invoices' items).
+  const PB_PAGE_SIZE = 100;
   const pbFiltered = !!(pbVendor || pbFrom || pbTo);
   const fbFiltered = !!(fbVendor || fbFrom || fbTo);
   const dbFiltered = !!(dbVendor || dbFrom || dbTo);
@@ -177,14 +182,17 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
       // 2026-10-20 — was limit(8) ROWS: fine while every row was its own
       // card, but a single 6-item invoice could eat 6 of those 8 slots and
       // the list is now grouped into ONE card per invoice (see
-      // groupPurchaseBillInvoices). Fetch enough rows to fill the same
-      // "recent 8 invoices" the user used to see, then cap by GROUP below.
-      const narrowed = await purchaseBillsQuery(PB_LIST_COLUMNS);
+      // groupPurchaseBillInvoices). So: read in pages of 100 rows and stop
+      // as soon as 8 invoices are in hand (2026-12-10 — asking for 400 rows
+      // up front moved ~370 KB on every load to show 8 cards, ~80 rows' worth).
+      // An invoice's full item list and total still come from the per-invoice
+      // sibling read below, so a page boundary can never cut it in half.
+      const narrowed = await purchaseBillRowsForRecentInvoices(PB_LIST_COLUMNS);
       if (!narrowed.error) return narrowed;
       // 2026-10-21 — a named-but-missing column (an un-run migration) rejects
       // the whole query; "*" then returns whatever exists, so the register
       // degrades one line of text instead of going empty.
-      return purchaseBillsQuery("*");
+      return purchaseBillRowsForRecentInvoices("*");
     })(),
     (() => {
       let query = supabase
@@ -296,17 +304,53 @@ async function DocumentsPageInner(searchParamsPromise: Promise<{ [key: string]: 
   const purchaseBillIds = (recentPurchaseBills ?? []).map((b) => b.id);
   // 2026-12-10 — the same narrowed column list, with the same "*" retry, for
   // the sibling rows another company holds for a shown invoice.
-  function purchaseBillsQuery<Q extends string>(cols: Q) {
+  // 2026-12-10 — one page of the Recent Purchase Bills read. Paged with
+  // .range() (not .limit()) because the caller walks forward page by page;
+  // id is the tie-break so two rows with the same created_at can never show
+  // up on both pages or be skipped between them.
+  function purchaseBillsQuery<Q extends string>(cols: Q, from: number, size: number) {
     let query = supabase
       .from("purchase_bills")
       .select(cols)
       .eq("company_id", employee.currentCompanyId)
       .order("created_at", { ascending: false })
-      .limit(pbFiltered ? FILTERED_LIMIT * 5 : 400);
+      .order("id", { ascending: true })
+      .range(from, from + size - 1);
     if (pbVendor) query = query.eq("vendor_party_id", pbVendor);
     if (pbFrom) query = query.gte("vendor_invoice_date", pbFrom);
     if (pbTo) query = query.lte("vendor_invoice_date", pbTo);
     return query;
+  }
+
+  // 2026-12-10 — read rows page by page until one more invoice than the list
+  // can show is in hand, then stop. Stopping at target+1 (not target) means
+  // the oldest invoice that WILL be shown can never be half-read at a page
+  // boundary. The cap (8 groups unfiltered, FILTERED_LIMIT filtered) and the
+  // 400 / FILTERED_LIMIT*5 row ceiling are unchanged from the single-query
+  // version, so the same rows still arrive — just as many as the screen needs.
+  async function purchaseBillRowsForRecentInvoices(cols: string): Promise<{
+    data: Database["public"]["Tables"]["purchase_bills"]["Row"][] | null;
+    error: PostgrestError | null;
+  }> {
+    type Row = Database["public"]["Tables"]["purchase_bills"]["Row"];
+    const target = pbFiltered ? FILTERED_LIMIT : 8;
+    const maxRows = pbFiltered ? FILTERED_LIMIT * 5 : 400;
+    const rows: Row[] = [];
+    const seen = new Set<string>();
+    for (let from = 0; from < maxRows; from += PB_PAGE_SIZE) {
+      const size = Math.min(PB_PAGE_SIZE, maxRows - from);
+      const page = await purchaseBillsQuery(cols, from, size);
+      if (page.error) return { data: null, error: page.error };
+      const batch = (page.data ?? []) as unknown as Row[];
+      rows.push(...batch);
+      for (const r of batch) {
+        // Same grouping rule as groupPurchaseBillInvoices (src/lib/bill-grouping.ts).
+        seen.add(`${r.company_id ?? ""}|${r.vendor_party_id}|${(r.vendor_invoice_no ?? "").trim().toLowerCase()}`);
+      }
+      if (batch.length < size) break; // last page — nothing older to read
+      if (seen.size > target) break; // enough invoices to fill the list
+    }
+    return { data: rows, error: null };
   }
   async function siblingPurchaseBillsQuery(invoiceNos: string[]) {
     const narrowed = await supabase
