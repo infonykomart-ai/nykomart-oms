@@ -2,7 +2,7 @@
 
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 
 export type HelpArticleFormState = { error: string | null; success: boolean };
 
@@ -51,6 +51,9 @@ export async function saveHelpArticle(_prev: HelpArticleFormState, formData: For
 
   revalidatePath("/dashboard/admin/help-center");
   revalidatePath("/dashboard");
+  // 2026-12-10 — the dashboard layout reads the article list through a cached
+  // function (revalidate: 1 hour); this tag is what makes an edit show up now.
+  revalidateTag("help-articles", { expire: 0 });
   return { error: null, success: true };
 }
 
@@ -61,5 +64,6 @@ export async function deleteHelpArticle(id: string): Promise<{ error: string | n
   if (error) return { error: error.message };
   revalidatePath("/dashboard/admin/help-center");
   revalidatePath("/dashboard");
+  revalidateTag("help-articles", { expire: 0 });
   return { error: null };
 }

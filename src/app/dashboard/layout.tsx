@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { headers } from "next/headers";
 import { getAuthedEmployee, UnauthorizedError } from "@/lib/auth/require-capability";
-import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
+import { createServiceRoleClient } from "@/lib/supabase/server";
+import { unstable_cache } from "next/cache";
 import { todayIST } from "@/lib/attendance/ist-date";
 import { DashboardHeader } from "@/components/dashboard-header";
 import { DashboardSidebar } from "@/components/dashboard-sidebar";
@@ -9,7 +10,7 @@ import { DashboardMain } from "@/components/dashboard-main";
 import { redirect } from "next/navigation";
 import { CelebrationProvider } from "@/components/celebration/celebration-context";
 import { TodaysCelebrationsBanner } from "@/components/celebration/todays-celebrations-banner";
-import { getTodaysCelebrations } from "@/lib/celebration/today";
+import { getTodaysCelebrations, type Celebration } from "@/lib/celebration/today";
 import { HelpCenterProvider } from "@/components/help-center/help-center-provider";
 import { getHelpArticles } from "@/lib/help-center/get-articles";
 import { PresenceProvider } from "@/components/presence/presence-context";
@@ -30,6 +31,66 @@ import { PageViewTracker } from "@/components/activity/page-view-tracker";
 // visible. Mounted here for the same reason as the page-view beacon: no page
 // needs its own session code.
 import { WorkSessionHeartbeat } from "@/components/attendance/work-session-heartbeat";
+
+// 2026-12-10 — the free Vercel plan ran out of CPU. This layout runs on EVERY
+// dashboard page, and five of its reads are the same answer for everyone (or
+// change at most once a day): the company list, today's birthdays, the Help
+// Center articles, the employee name/photo list the messenger needs, and the
+// shared companion image. They now come from Next's data cache with a short
+// lifetime, so a page load usually skips those five round trips entirely.
+// Nothing here is per-visitor: every cached function is scoped by explicit
+// ids or has no user input at all, and none of them reads cookies or headers
+// (that would be unsafe inside a cache).
+type CompanyRow = { id: string; name: string; logo_url: string | null };
+
+const getCachedCompanies = unstable_cache(
+  async (companyIds: string[]): Promise<CompanyRow[]> => {
+    const { data } = await createServiceRoleClient()
+      .from("companies")
+      .select("id, name, logo_url")
+      .in("id", companyIds)
+      .order("name");
+    return data ?? [];
+  },
+  ["dashboard-layout-companies"],
+  { revalidate: 300, tags: ["companies"] }
+);
+
+const getCachedCelebrations = unstable_cache(
+  async (companyIds: string[], today: string): Promise<Celebration[]> => {
+    // `today` is in the key on purpose: it turns the entry over at midnight.
+    return getTodaysCelebrations(createServiceRoleClient(), companyIds, new Date(`${today}T12:00:00Z`));
+  },
+  ["dashboard-layout-celebrations"],
+  { revalidate: 900 }
+);
+
+const getCachedHelpArticles = unstable_cache(getHelpArticles, ["dashboard-layout-help-articles"], {
+  revalidate: 3600,
+  tags: ["help-articles"],
+});
+
+const getCachedMessagingEmployees = unstable_cache(
+  async () => {
+    const { data } = await createServiceRoleClient().from("employees").select("id, name, photo_url").eq("active", true);
+    return data ?? [];
+  },
+  ["dashboard-layout-messaging-employees"],
+  { revalidate: 60, tags: ["employees"] }
+);
+
+const getCachedCompanionImage = unstable_cache(
+  async () => {
+    const { data } = await createServiceRoleClient()
+      .from("companion_character_image")
+      .select("image_url, generated_at")
+      .eq("id", "default")
+      .maybeSingle();
+    return data ?? null;
+  },
+  ["dashboard-layout-companion-image"],
+  { revalidate: 600, tags: ["companion-character-image"] }
+);
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
   let employee;
@@ -57,7 +118,6 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   // the surrounding window.
   const embed = (await headers()).get("x-embed") === "1";
 
-  const supabase = await createClient();
   // 2026-10-20 — the companies list and today's celebrations used to be two
   // more SERIAL round-trips in front of the batch below ("system thoda slow
   // chl rha hai"): every dashboard page waited for the company row, then the
@@ -103,31 +163,34 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   // correct behaviour, exactly like the capability-gated branches below
   // already do by returning a plain `{count: 0}` instead of a query.
   const [
-    { data: companies },
+    companies,
     celebrations,
     helpArticles,
     { count: unreadMessageCount },
-    { data: messagingEmployees },
+    messagingEmployees,
     { count: pendingL1Count },
     { count: pendingL2Count },
     { count: overdueBillsCount },
     { data: myThemePrefs },
     { data: unreadGroupMessageCount },
-    { data: companionCharacterImage },
+    companionCharacterImage,
     { count: pendingLeaveCount },
     { count: onLeaveTodayCount },
     { data: onLeaveTodayRows },
   ] =
     await Promise.all([
-      supabase.from("companies").select("id, name, logo_url").in("id", employee.companyIds).order("name"),
+      getCachedCompanies(employee.companyIds).catch((err) => {
+        console.error("[dashboard/layout] companies failed", err);
+        return [] as CompanyRow[];
+      }),
       // Same .catch shape as everything else in this batch: a transient
       // failure here must only cost an empty celebration banner, never the
       // whole app shell (see the long note above).
-      getTodaysCelebrations(supabase, employee.companyIds).catch((err) => {
+      getCachedCelebrations(employee.companyIds, todayIST()).catch((err) => {
         console.error("[dashboard/layout] getTodaysCelebrations failed", err);
-        return [];
+        return [] as Celebration[];
       }),
-      getHelpArticles().catch((err) => {
+      getCachedHelpArticles().catch((err) => {
         console.error("[dashboard/layout] getHelpArticles failed", err);
         return [];
       }),
@@ -148,17 +211,10 @@ export default async function DashboardLayout({ children }: { children: ReactNod
       // subscription — see message-toast-provider.tsx) can show the
       // sender's name/photo without a per-toast lookup. Small table
       // (headcount-sized), cheap alongside the other layout queries above.
-      bprClient
-        .from("employees")
-        .select("id, name, photo_url")
-        .eq("active", true)
-        .then(
-          (r) => r,
-          (err) => {
-            console.error("[dashboard/layout] messagingEmployees failed", err);
-            return { data: [] };
-          }
-        ),
+      getCachedMessagingEmployees().catch((err) => {
+        console.error("[dashboard/layout] messagingEmployees failed", err);
+        return [] as { id: string; name: string; photo_url: string | null }[];
+      }),
       employee.capabilities.includes("approve_level1")
         ? bprClient
             .from("bill_pass_register")
@@ -252,18 +308,10 @@ export default async function DashboardLayout({ children }: { children: ReactNod
       // fine to run unconditionally alongside every other layout query even
       // for employees without the companion on, same reasoning as the
       // approval-count queries above being harmless no-ops when unused.
-      bprClient
-        .from("companion_character_image")
-        .select("image_url, generated_at")
-        .eq("id", "default")
-        .maybeSingle()
-        .then(
-          (r) => r,
-          (err) => {
-            console.error("[dashboard/layout] companionCharacterImage failed", err);
-            return { data: null };
-          }
-        ),
+      getCachedCompanionImage().catch((err) => {
+        console.error("[dashboard/layout] companionCharacterImage failed", err);
+        return null;
+      }),
       // 2026-10-17 — two leave_admin counts for the bell: applications
       // still awaiting a decision, and who is ON LEAVE RIGHT NOW (so the
       // admin is reminded at every screen not to mark them present).
