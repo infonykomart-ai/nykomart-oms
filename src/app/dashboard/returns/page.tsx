@@ -685,7 +685,7 @@ export default async function ReturnsPage({
             Live — refreshes every 15 seconds (pauses while you type)
           </p>
         </div>
-        <Link href="/dashboard/reports" className="shrink-0 text-sm text-slate-500 hover:underline">
+        <Link href="/dashboard/reports" prefetch={false} className="shrink-0 text-sm text-slate-500 hover:underline">
           ← Back to Reports
         </Link>
       </div>

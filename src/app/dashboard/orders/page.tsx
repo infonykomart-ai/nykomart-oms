@@ -326,8 +326,12 @@ export default async function OrdersPage({
         <div className="flex shrink-0 gap-2">
           {canManageOrders && (
             <>
+          {/* 2026-12-10 — prefetch off: these bulk pages and the WhatsApp
+              settings were rendered on the server as soon as this page was
+              opened, and that speculative work burned the free CPU limit. */}
           <Link
             href="/dashboard/orders/bulk-tracking-update"
+            prefetch={false}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
           >
             🚚 Bulk Tracking Update (CSV)
@@ -337,6 +341,7 @@ export default async function OrdersPage({
               beside the existing bulk tracking/upload buttons. */}
           <Link
             href="/dashboard/orders/bulk-vendor-assignment"
+            prefetch={false}
             className="rounded-lg border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-medium text-teal-700 hover:bg-teal-100"
           >
             👷 Bulk Assign Party (CSV)
@@ -369,6 +374,7 @@ export default async function OrdersPage({
           {canManageWhatsApp && (
             <Link
               href="/dashboard/admin/whatsapp"
+              prefetch={false}
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
             >
               💬 WhatsApp Messages
@@ -430,7 +436,7 @@ export default async function OrdersPage({
             )}
           </span>
           {canManageWhatsApp && (
-            <Link href="/dashboard/admin/whatsapp" className="font-semibold underline">
+            <Link href="/dashboard/admin/whatsapp" prefetch={false} className="font-semibold underline">
               WhatsApp settings →
             </Link>
           )}

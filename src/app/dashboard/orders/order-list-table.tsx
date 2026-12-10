@@ -1171,7 +1171,7 @@ export function OrderListTable({
                               </button>
                             )}{" "}
                             {canManageWhatsApp && (
-                              <Link href="/dashboard/admin/whatsapp" className="font-semibold underline">
+                              <Link href="/dashboard/admin/whatsapp" prefetch={false} className="font-semibold underline">
                                 WhatsApp settings →
                               </Link>
                             )}
