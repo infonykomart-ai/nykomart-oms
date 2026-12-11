@@ -3,7 +3,8 @@
 // 2026-12-09a — the employee's one-box confirmation of the automatic report.
 // The numbers above are generated; this box only adds remarks and the submit
 // state, so a typed number can never replace a recorded one.
-import { useActionState } from "react";
+import { useActionState, useEffect } from "react";
+import { useRouter } from "next/navigation";
 import { submitMyDailyReport } from "./daily-report-actions";
 
 const EMPTY_SUBMIT_STATE = { error: null, success: false, message: "" };
@@ -27,7 +28,14 @@ export function DailyReportSubmit({
   reviewNote: string | null;
 }) {
   const [state, formAction, pending] = useActionState(submitMyDailyReport, EMPTY_SUBMIT_STATE);
-  const badge = status ? STATUS_LABEL[status] : null;
+  const router = useRouter();
+  // 2026-12-11 — the save action no longer revalidates the page (that made the
+  // button wait 10s+ for the whole page to render). The message appears as soon
+  // as the row is stored; this one refresh brings the Submitted badge in.
+  useEffect(() => {
+    if (state.success) router.refresh();
+  }, [state, router]);
+  const badge = (state.success ? STATUS_LABEL.submitted : null) ?? (status ? STATUS_LABEL[status] : null);
 
   return (
     <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50/70 p-3">

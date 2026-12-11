@@ -1,6 +1,7 @@
 "use client";
 
-import { useActionState, startTransition, useState } from "react";
+import { useActionState, startTransition, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   manualPunchIn,
   manualPunchOut,
@@ -42,6 +43,7 @@ export function PunchButtons({
   punchedOut: boolean;
   onBreak: boolean;
 }) {
+  const router = useRouter();
   const [inState, inAction, inPending] = useActionState(manualPunchIn, initialState);
   const [outState, outAction, outPending] = useActionState(manualPunchOut, initialState);
   // 2026-12-04a (Phase 5) — Break / Resume work. The break is a stored
@@ -49,9 +51,38 @@ export function PunchButtons({
   // sessions minus these intervals, computed on read.
   const [breakState, breakAction, breakPending] = useActionState(manualBreakStart, initialState);
   const [resumeState, resumeAction, resumePending] = useActionState(manualBreakEnd, initialState);
-  // "Waiting for location fix" — shown between the click and the action
-  // dispatch so the button never looks dead while geolocation resolves.
+  // Which break button was pressed last, so Break/Resume can never both read
+  // "done" at once (breakState.success stays true after a later Resume).
+  const [lastBreakAction, setLastBreakAction] = useState<"break" | "resume" | null>(null);
+
+  // 2026-12-11 — "buttons properly work nahi karte": every action used to
+  // revalidate the whole Attendance page, a >10s render, so a click sat on
+  // "Punching Out..."/"Saving..." for ten seconds and looked dead. The server
+  // actions now only write; the button reads its own action result at once
+  // (below) and this refresh brings the card's times up in the background.
+  useEffect(() => {
+    if (inState.success) router.refresh();
+  }, [inState, router]);
+  useEffect(() => {
+    if (outState.success) router.refresh();
+  }, [outState, router]);
+  useEffect(() => {
+    if (breakState.success) router.refresh();
+  }, [breakState, router]);
+  useEffect(() => {
+    if (resumeState.success) router.refresh();
+  }, [resumeState, router]);
+
+  /** "Waiting for location fix" — shown between the click and the dispatch. */
   const [locating, setLocating] = useState<"in" | "out" | null>(null);
+  const isPunchedIn = punchedIn || inState.success;
+  const isPunchedOut = punchedOut || outState.success;
+  const isOnBreak =
+    lastBreakAction === "break"
+      ? breakState.success
+      : lastBreakAction === "resume"
+        ? !resumeState.success && onBreak
+        : onBreak;
 
   async function fire(kind: "in" | "out") {
     setLocating(kind);
@@ -69,8 +100,9 @@ export function PunchButtons({
   }
 
   function toggleBreak() {
+    setLastBreakAction(isOnBreak ? "resume" : "break");
     const fd = new FormData();
-    startTransition(() => (onBreak ? resumeAction : breakAction)(fd));
+    startTransition(() => (isOnBreak ? resumeAction : breakAction)(fd));
   }
 
   const breakBusy = breakPending || resumePending;
@@ -79,29 +111,29 @@ export function PunchButtons({
     <div className="flex flex-wrap items-center gap-3">
       <button
         type="button"
-        disabled={punchedIn || inPending || locating !== null}
+        disabled={isPunchedIn || inPending || locating !== null}
         onClick={() => fire("in")}
         className="rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {locating === "in" ? "📍 Locating..." : inPending ? "Punching In..." : punchedIn ? "✓ Punched In" : "▶ Punch In"}
+        {locating === "in" ? "📍 Locating..." : inPending ? "Punching In..." : isPunchedIn ? "✓ Punched In" : "▶ Punch In"}
       </button>
       <button
         type="button"
-        disabled={!punchedIn || punchedOut || outPending || locating !== null}
+        disabled={!isPunchedIn || isPunchedOut || outPending || locating !== null}
         onClick={() => fire("out")}
         className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {locating === "out" ? "📍 Locating..." : outPending ? "Punching Out..." : punchedOut ? "✓ Punched Out" : "■ Punch Out"}
+        {locating === "out" ? "📍 Locating..." : outPending ? "Punching Out..." : isPunchedOut ? "✓ Punched Out" : "■ Punch Out"}
       </button>
       {/* A break only exists inside an open working day: both ends of the
           day are refused by the server too, not just disabled here. */}
       <button
         type="button"
-        disabled={!punchedIn || punchedOut || breakBusy}
+        disabled={!isPunchedIn || isPunchedOut || breakBusy}
         onClick={toggleBreak}
         className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {breakBusy ? "Saving..." : onBreak ? "▶ Resume work" : "☕ Break"}
+        {breakBusy ? "Saving..." : isOnBreak ? "▶ Resume work" : "☕ Break"}
       </button>
       {inState.error && <p className="text-xs text-red-600">{inState.error}</p>}
       {outState.error && <p className="text-xs text-red-600">{outState.error}</p>}

@@ -4,7 +4,6 @@
 // The automatic counts stay derived; this action stores ONLY the employee's
 // remarks and the submit state, through the submit_employee_daily_report()
 // RPC (one transaction with the review trail).
-import { revalidatePath } from "next/cache";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { addDaysToDateStr, todayIST } from "@/lib/attendance/ist-date";
@@ -51,6 +50,8 @@ export async function submitMyDailyReport(
     return { error: error.message, success: false, message: "" };
   }
 
-  revalidatePath("/dashboard/attendance");
+  // 2026-12-11 — the client refreshes the page itself (daily-report-submit.tsx).
+  // Revalidating here made the Submit button wait for the whole attendance page
+  // to render again before it could show "submitted".
   return { error: null, success: true, message: `Report for ${date} submitted.` };
 }

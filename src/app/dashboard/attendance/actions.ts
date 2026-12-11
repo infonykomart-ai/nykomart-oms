@@ -40,7 +40,10 @@ export async function manualPunchIn(_prev: SimpleActionState, formData: FormData
   const supabase = createServiceRoleClient();
   const result = await recordPunchIn(supabase, employee.id, employee.currentCompanyId, "Manual Entry", parsePunchGeo(formData));
   if (!result.ok) return { error: result.error, success: false };
-  revalidatePath("/dashboard/attendance");
+  // 2026-12-11 — no revalidatePath here. It made the button wait for the WHOLE
+  // attendance page to render again (measured 10s+), so a punch looked dead.
+  // The client updates its own card at once and asks for a refresh separately
+  // (punch-buttons.tsx), so the write is reported in ~2s instead of 10s.
   return { error: null, success: true };
 }
 
@@ -51,8 +54,7 @@ export async function manualPunchOut(_prev: SimpleActionState, formData: FormDat
   const result = await recordPunchOut(supabase, employee.id, parsePunchGeo(formData));
   if (!result.ok) return { error: result.error, success: false };
   if (result.noPunchInFound) return { error: "Punch in first before punching out.", success: false };
-  revalidatePath("/dashboard/attendance");
-  return { error: null, success: true };
+  return { error: null, success: true }; // page refresh is the client's job — see manualPunchIn
 }
 
 /**
@@ -72,8 +74,7 @@ export async function manualBreakStart(_prev: SimpleActionState, _formData: Form
     p_company_id: employee.currentCompanyId,
   });
   if (error) return { error: error.message, success: false };
-  revalidatePath("/dashboard/attendance");
-  return { error: null, success: true };
+  return { error: null, success: true }; // client refreshes — see manualPunchIn
 }
 
 /** ▶ Resume work — closes the employee's open break; a double click closes nothing twice. */
@@ -82,8 +83,7 @@ export async function manualBreakEnd(_prev: SimpleActionState, _formData: FormDa
   const supabase = createServiceRoleClientUnchecked();
   const { error } = await supabase.rpc("end_attendance_break", { p_employee_id: employee.id });
   if (error) return { error: error.message, success: false };
-  revalidatePath("/dashboard/attendance");
-  return { error: null, success: true };
+  return { error: null, success: true }; // client refreshes — see manualPunchIn
 }
 
 /**
