@@ -51,27 +51,38 @@ export type DailyAdOrderRow = {
 };
 
 /**
- * One day's Meta (Facebook/Instagram) reach for one store, from
- * ad_spend_entries. Reach is a count of people, not money — it is never
- * currency-converted. REJECTED rows never reach the builder (same rule as
- * meta-data.ts daily/campaign roll-ups). Store is resolved from the
- * campaign's store_id at load time (page.tsx), so a Meta-only day still
- * shows in this sheet for the right store.
+ * One day's Meta (Facebook/Instagram) figures for one store, from
+ * ad_spend_entries. Money is in the entry's own currency (usually USD) —
+ * the sheet is USD, so the builder only counts USD entries here (INR
+ * entries belong to the Meta dashboard ₹ totals). Reach is a count of
+ * people, never converted. REJECTED rows never reach the builder (same
+ * rule as meta-data.ts daily/campaign roll-ups). Store is resolved from
+ * the campaign's store_id at load time (page.tsx), so a Meta-only day
+ * still shows in this sheet for the right store.
  */
 export type DailyAdMetaRow = {
   store_id: string;
   spend_date: string;
+  impressions: number | null;
+  clicks: number | null;
+  link_clicks: number | null;
   reach: number | null;
+  /** Spend in the entry's currency (amount_spent). */
+  amount_spent: number | null;
+  currency: string | null;
+  meta_purchases: number | null;
 };
 
 export type DailyAdReportRow = {
   date: string;
-  /** Organic orders + ad-platform attributed orders. */
+  /** Organic orders + ad-platform attributed orders (normal ads + Meta). */
   totalOrders: number;
+  /** Normal ads spend + Meta spend (both USD). */
   totalSpendUsd: number;
   visits: number;
   orders: number;
   orderAmountUsd: number;
+  /** Normal ads (Amazon/Etsy/eBay entry). */
   views: number;
   clicks: number;
   ctr: number;
@@ -79,7 +90,15 @@ export type DailyAdReportRow = {
   spendUsd: number;
   revenueUsd: number;
   adOrders: number;
-  /** Meta (Facebook/Instagram) reach for the day. A count, never converted;
+  /** Meta (Facebook/Instagram) figures for the day, kept apart from the
+   *  normal-ads columns above so the two are never mixed. 0 when no Meta
+   *  entry exists for that store/day. */
+  metaViews: number;
+  metaClicks: number;
+  metaCtr: number;
+  metaSpendUsd: number;
+  metaOrders: number;
+  /** Meta reach for the day. A count, never converted;
    *  0 when no Meta entry exists for that store/day. */
   reach: number;
   /** Revenue ÷ spend (0 when nothing was spent). */
@@ -154,6 +173,10 @@ type SpendAgg = {
   clicks: number;
   views: number;
   reach: number;
+  metaViews: number;
+  metaClicks: number;
+  metaSpend: number;
+  metaOrders: number;
   visits: number;
   etsyVisitsDaily: number;
   revenue: number;
@@ -169,6 +192,10 @@ const emptySpend = (): SpendAgg => ({
   clicks: 0,
   views: 0,
   reach: 0,
+  metaViews: 0,
+  metaClicks: 0,
+  metaSpend: 0,
+  metaOrders: 0,
   visits: 0,
   etsyVisitsDaily: 0,
   revenue: 0,
@@ -259,8 +286,8 @@ function makeRow(date: string, spend: SpendAgg, order: OrderAgg, channel: StoreC
   const spendUsd = spend.spend;
   return {
     date,
-    totalOrders: orders + spend.adOrders,
-    totalSpendUsd: spendUsd,
+    totalOrders: orders + spend.adOrders + spend.metaOrders,
+    totalSpendUsd: spendUsd + spend.metaSpend,
     visits: visitsOf(channel, spend),
     orders,
     orderAmountUsd: order.amount,
@@ -271,16 +298,25 @@ function makeRow(date: string, spend: SpendAgg, order: OrderAgg, channel: StoreC
     spendUsd,
     revenueUsd: revenue,
     adOrders: spend.adOrders,
+    metaViews: spend.metaViews,
+    metaClicks: spend.metaClicks,
+    metaCtr: ctrPct(spend.metaClicks, spend.metaViews),
+    metaSpendUsd: spend.metaSpend,
+    metaOrders: spend.metaOrders,
     reach: spend.reach,
-    roas: roasOf(revenue, spendUsd),
-    acos: acosOf(spendUsd, revenue),
+    roas: roasOf(revenue, spendUsd + spend.metaSpend),
+    acos: acosOf(spendUsd + spend.metaSpend, revenue),
     hasData:
       orders > 0 ||
       order.amount !== 0 ||
       spend.spend !== 0 ||
+      spend.metaSpend !== 0 ||
       spend.budget !== 0 ||
       spend.clicks !== 0 ||
       spend.views !== 0 ||
+      spend.metaViews !== 0 ||
+      spend.metaClicks !== 0 ||
+      spend.metaOrders !== 0 ||
       visitsOf(channel, spend) !== 0 ||
       spend.adOrders !== 0 ||
       spend.reach !== 0 ||
@@ -320,6 +356,11 @@ function blankTotals(): DailyAdTotals {
     spendUsd: 0,
     revenueUsd: 0,
     adOrders: 0,
+    metaViews: 0,
+    metaClicks: 0,
+    metaCtr: 0,
+    metaSpendUsd: 0,
+    metaOrders: 0,
     reach: 0,
     roas: 0,
     acos: 0,
@@ -344,6 +385,10 @@ function sumRows(rows: DailyAdReportRow[], channel: StoreChannel): DailyAdTotals
     totals.budgetUsd += r.budgetUsd;
     totals.spendUsd += r.spendUsd;
     totals.adOrders += r.adOrders;
+    totals.metaViews += r.metaViews;
+    totals.metaClicks += r.metaClicks;
+    totals.metaSpendUsd += r.metaSpendUsd;
+    totals.metaOrders += r.metaOrders;
     totals.reach += r.reach;
     if (channel === "etsy") {
       if (r.revenueUsd !== 0) totals.revenueUsd = r.revenueUsd;
@@ -352,8 +397,9 @@ function sumRows(rows: DailyAdReportRow[], channel: StoreChannel): DailyAdTotals
     }
   }
   totals.ctr = ctrPct(totals.clicks, totals.views);
-  totals.roas = roasOf(totals.revenueUsd, totals.spendUsd);
-  totals.acos = acosOf(totals.spendUsd, totals.revenueUsd);
+  totals.metaCtr = ctrPct(totals.metaClicks, totals.metaViews);
+  totals.roas = roasOf(totals.revenueUsd, totals.spendUsd + totals.metaSpendUsd);
+  totals.acos = acosOf(totals.spendUsd + totals.metaSpendUsd, totals.revenueUsd);
   return totals;
 }
 
@@ -375,12 +421,17 @@ export function combineTotals(list: DailyAdTotals[]): DailyAdTotals {
     out.budgetUsd += t.budgetUsd;
     out.spendUsd += t.spendUsd;
     out.adOrders += t.adOrders;
+    out.metaViews += t.metaViews;
+    out.metaClicks += t.metaClicks;
+    out.metaSpendUsd += t.metaSpendUsd;
+    out.metaOrders += t.metaOrders;
     out.reach += t.reach;
     out.revenueUsd += t.revenueUsd;
   }
   out.ctr = ctrPct(out.clicks, out.views);
-  out.roas = roasOf(out.revenueUsd, out.spendUsd);
-  out.acos = acosOf(out.spendUsd, out.revenueUsd);
+  out.metaCtr = ctrPct(out.metaClicks, out.metaViews);
+  out.roas = roasOf(out.revenueUsd, out.spendUsd + out.metaSpendUsd);
+  out.acos = acosOf(out.spendUsd + out.metaSpendUsd, out.revenueUsd);
   return out;
 }
 
@@ -535,17 +586,26 @@ export function buildDailyAdReport({
       }
     }
 
-    // Meta reach is summed by (date,country) exactly like the spend rows, so
-    // it lands in the same bucket and never double-counts. For an Amazon
-    // store the campaign has no marketplace country, so its reach goes to
-    // the combined "" bucket only (the store total still shows it); a
-    // country-specific group simply shows 0 reach for Meta. The existing
-    // spend/views/clicks/CTR maths above is untouched.
+    // Meta figures are summed by (date,country) exactly like the spend rows,
+    // so they land in the same bucket and never double-count. For an Amazon
+    // store the campaign has no marketplace country, so its numbers go to
+    // the combined "" bucket only (the store total still shows them); a
+    // country-specific group simply shows 0 for Meta. The existing
+    // spend/views/clicks/CTR maths above is untouched. Only USD entries
+    // count here: Meta money in other currencies stays on the Meta
+    // dashboard ₹ totals, never mixed into this USD sheet. Views come from
+    // impressions, clicks from link clicks (fallback: all clicks).
     for (const m of metaRows) {
       if (m.store_id !== store.id || !dateSet.has(m.spend_date)) continue;
       const key = `${m.spend_date}|`;
       const agg = spendBy.get(key) ?? emptySpend();
       agg.reach += Number(m.reach ?? 0);
+      agg.metaViews += Number(m.impressions ?? 0);
+      agg.metaClicks += Number(m.link_clicks ?? m.clicks ?? 0);
+      agg.metaOrders += Number(m.meta_purchases ?? 0);
+      if ((m.currency ?? "USD").toUpperCase() === "USD") {
+        agg.metaSpend += Number(m.amount_spent ?? 0);
+      }
       spendBy.set(key, agg);
     }
 

@@ -360,14 +360,14 @@ export default async function AdSpendPage({
           .from("store_ad_targets")
           .select("store_id, monthly_budget_usd, roas_target")
           .in("store_id", allStoreIds),
-        // Meta reach for the same stores/days. store_id comes from the
+        // Meta figures for the same stores/days. store_id comes from the
         // campaign (ad_spend_entries.store_id, written at entry time);
         // REJECTED rows are excluded exactly like meta-data.ts roll-ups.
-        // A DB that has not run the Meta migration simply errors here and
-        // the sheet shows reach 0 — the rest of the read is untouched.
+        // A DB that has NOT run the Meta migration simply errors here and
+        // the sheet shows Meta 0s — the rest of the read is untouched.
         supabase
           .from("ad_spend_entries")
-          .select("store_id, spend_date, reach")
+          .select("store_id, spend_date, impressions, clicks, link_clicks, reach, amount_spent, currency, meta_purchases")
           .in("company_id", employee.companyIds)
           .gte("spend_date", from)
           .lte("spend_date", to)

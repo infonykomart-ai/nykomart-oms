@@ -8,6 +8,7 @@ import {
   isoDaysBack,
   isoMonthDates,
   monthOptions,
+  type DailyAdMetaRow,
   type DailyAdOrderRow,
   type DailyAdSpendRow,
 } from "./daily-ad-report";
@@ -24,6 +25,21 @@ function order(over: Partial<DailyAdOrderRow>): DailyAdOrderRow {
     order_value_usd: 100,
     buyer_country: null,
     destination_country: null,
+    ...over,
+  };
+}
+
+function meta(over: Partial<DailyAdMetaRow>): DailyAdMetaRow {
+  return {
+    store_id: "s1",
+    spend_date: "2026-11-20",
+    impressions: null,
+    clicks: null,
+    link_clicks: null,
+    reach: null,
+    amount_spent: null,
+    currency: "USD",
+    meta_purchases: null,
     ...over,
   };
 }
@@ -248,12 +264,12 @@ test("Meta reach lands on the day as a count and sums into store + grand totals"
     ],
     orderRows: [],
     metaRows: [
-      { store_id: "s1", spend_date: "2026-11-19", reach: 40 },
-      { store_id: "s1", spend_date: "2026-11-20", reach: 60 },
+      meta({ spend_date: "2026-11-19", reach: 40 }),
+      meta({ spend_date: "2026-11-20", reach: 60 }),
       // Another store's campaign and a day outside the selected range must
       // not leak into this store's numbers.
-      { store_id: "sX", spend_date: "2026-11-19", reach: 999 },
-      { store_id: "s1", spend_date: "2026-11-18", reach: 500 },
+      meta({ store_id: "sX", spend_date: "2026-11-19", reach: 999 }),
+      meta({ spend_date: "2026-11-18", reach: 500 }),
     ],
     dates: ["2026-11-19", "2026-11-20"],
   });
@@ -276,10 +292,80 @@ test("a Meta-only day appears in the sheet even with no marketplace spend row", 
     stores: [{ id: "s1", name: "Etsy NYKO" }],
     spendRows: [],
     orderRows: [],
-    metaRows: [{ store_id: "s1", spend_date: "2026-11-20", reach: 25 }],
+    metaRows: [meta({ spend_date: "2026-11-20", reach: 25 })],
     dates: ["2026-11-20"],
   })[0];
   assert.equal(store.groups[0].rows.length, 1);
   assert.equal(store.groups[0].rows[0].reach, 25);
   assert.equal(store.groups[0].rows[0].hasData, true);
+});
+
+test("Meta views/clicks/spend/orders stay apart from normal ads and add into totals", () => {
+  const store = buildDailyAdReport({
+    stores: [{ id: "s1", name: "Etsy NYKO" }],
+    spendRows: [
+      {
+        store_id: "s1",
+        spend_date: "2026-11-20",
+        spend_usd: 40,
+        clicks: 8,
+        impressions: 800,
+        ad_orders: 2,
+      },
+    ],
+    orderRows: [order({})],
+    metaRows: [
+      meta({
+        spend_date: "2026-11-20",
+        impressions: 2000,
+        clicks: 200,
+        link_clicks: 50,
+        reach: 900,
+        amount_spent: 10,
+        meta_purchases: 3,
+      }),
+    ],
+    dates: ["2026-11-20"],
+  })[0];
+  const row = store.groups[0].rows[0];
+  // Normal ads block unchanged.
+  assert.equal(row.views, 800);
+  assert.equal(row.clicks, 8);
+  assert.equal(row.ctr, 1);
+  assert.equal(row.spendUsd, 40);
+  assert.equal(row.adOrders, 2);
+  // Meta block: impressions → views, link clicks → clicks, own CTR.
+  assert.equal(row.metaViews, 2000);
+  assert.equal(row.metaClicks, 50);
+  assert.equal(row.metaCtr, 2.5);
+  assert.equal(row.metaSpendUsd, 10);
+  assert.equal(row.metaOrders, 3);
+  assert.equal(row.reach, 900);
+  // Combined totals include both.
+  assert.equal(row.totalSpendUsd, 50);
+  assert.equal(row.totalOrders, 6, "1 organic + 2 normal ad + 3 Meta");
+  assert.equal(store.totals.metaViews, 2000);
+  assert.equal(store.totals.metaClicks, 50);
+  assert.equal(store.totals.metaSpendUsd, 10);
+});
+
+test("Meta spend in a non-USD currency never enters the USD sheet totals", () => {
+  const store = buildDailyAdReport({
+    stores: [{ id: "s1", name: "Etsy NYKO" }],
+    spendRows: [],
+    orderRows: [],
+    metaRows: [
+      meta({
+        spend_date: "2026-11-20",
+        impressions: 100,
+        amount_spent: 900,
+        currency: "INR",
+      }),
+    ],
+    dates: ["2026-11-20"],
+  })[0];
+  const row = store.groups[0].rows[0];
+  assert.equal(row.metaViews, 100, "people counts still show");
+  assert.equal(row.metaSpendUsd, 0, "INR money is not USD money");
+  assert.equal(row.totalSpendUsd, 0);
 });

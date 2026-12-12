@@ -81,7 +81,12 @@ function TotalCells({ t }: { t: DailyAdTotals }) {
       <td className={`${td} font-semibold text-slate-900`}>{money(t.spendUsd)}</td>
       <td className={`${td} font-semibold text-slate-900`}>{money(t.revenueUsd)}</td>
       <td className={`${td} font-semibold text-slate-900`}>{n(t.adOrders)}</td>
-      <td className={`${td} font-semibold text-slate-900`}>{n(t.reach)}</td>
+      <td className={`${td} border-l-2 border-l-indigo-200 font-semibold text-indigo-900`}>{n(t.metaViews)}</td>
+      <td className={`${td} font-semibold text-indigo-900`}>{n(t.metaClicks)}</td>
+      <td className={`${td} font-semibold text-indigo-900`}>{pct(t.metaCtr)}</td>
+      <td className={`${td} font-semibold text-indigo-900`}>{money(t.metaSpendUsd)}</td>
+      <td className={`${td} font-semibold text-indigo-900`}>{n(t.metaOrders)}</td>
+      <td className={`${td} font-semibold text-indigo-900`}>{n(t.reach)}</td>
     </>
   );
 }
@@ -98,7 +103,10 @@ function SheetHead() {
             ORGANIC REPORT
           </th>
           <th colSpan={8} className={`${th} border-l border-white bg-emerald-200 text-center text-emerald-900`}>
-            ADVERTISEMENT REPORT
+            NORMAL ADS REPORT
+          </th>
+          <th colSpan={6} className={`${th} border-l border-white bg-indigo-200 text-center text-indigo-900`}>
+            META ADS REPORT
           </th>
         </tr>
         <tr>
@@ -112,7 +120,12 @@ function SheetHead() {
           <th className={`${th} bg-emerald-100 text-emerald-900`}>SPEND ($)</th>
           <th className={`${th} bg-emerald-100 text-emerald-900`}>REVENUE</th>
           <th className={`${th} bg-emerald-100 text-emerald-900`}>AD ORDER</th>
-          <th className={`${th} bg-emerald-100 text-emerald-900`}>REACH (Meta)</th>
+          <th className={`${th} border-l-2 border-l-indigo-300 bg-indigo-100 text-indigo-900`}>VIEWS</th>
+          <th className={`${th} bg-indigo-100 text-indigo-900`}>CLICKS</th>
+          <th className={`${th} bg-indigo-100 text-indigo-900`}>CTR</th>
+          <th className={`${th} bg-indigo-100 text-indigo-900`}>SPEND ($)</th>
+          <th className={`${th} bg-indigo-100 text-indigo-900`}>ORDER</th>
+          <th className={`${th} bg-indigo-100 text-indigo-900`}>REACH</th>
         </tr>
       </thead>
     </>
@@ -216,7 +229,10 @@ function AllStoresTotals({ perStore, grand }: { perStore: DailyAdStoreTotal[]; g
               ORGANIC REPORT
             </th>
             <th colSpan={8} className={`${th} border-l border-white bg-emerald-200 text-center text-emerald-900`}>
-              ADVERTISEMENT REPORT
+              NORMAL ADS REPORT
+            </th>
+            <th colSpan={6} className={`${th} border-l border-white bg-indigo-200 text-center text-indigo-900`}>
+              META ADS REPORT
             </th>
           </tr>
           <tr>
@@ -230,14 +246,19 @@ function AllStoresTotals({ perStore, grand }: { perStore: DailyAdStoreTotal[]; g
             <th className={`${th} bg-emerald-100 text-emerald-900`}>SPEND ($)</th>
             <th className={`${th} bg-emerald-100 text-emerald-900`}>REVENUE</th>
             <th className={`${th} bg-emerald-100 text-emerald-900`}>AD ORDER</th>
-            <th className={`${th} bg-emerald-100 text-emerald-900`}>REACH (Meta)</th>
+            <th className={`${th} border-l-2 border-l-indigo-300 bg-indigo-100 text-indigo-900`}>VIEWS</th>
+            <th className={`${th} bg-indigo-100 text-indigo-900`}>CLICKS</th>
+            <th className={`${th} bg-indigo-100 text-indigo-900`}>CTR</th>
+            <th className={`${th} bg-indigo-100 text-indigo-900`}>SPEND ($)</th>
+            <th className={`${th} bg-indigo-100 text-indigo-900`}>ORDER</th>
+            <th className={`${th} bg-indigo-100 text-indigo-900`}>REACH</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
           {companies.map(([company, list]) => (
             <Fragment key={company}>
               <tr className="bg-slate-50">
-                <td colSpan={14} className="px-2 py-1 text-left text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                <td colSpan={20} className="px-2 py-1 text-left text-[10px] font-semibold uppercase tracking-wide text-slate-500">
                   {company}
                 </td>
               </tr>
@@ -281,6 +302,11 @@ function CornerTotal({ grand, title, note }: { grand: DailyAdTotals; title: stri
     { label: "AD SPEND", value: money(grand.spendUsd) },
     { label: "AD REVENUE", value: money(grand.revenueUsd) },
     { label: "AD ORDER", value: n(grand.adOrders) },
+    { label: "META SPEND", value: money(grand.metaSpendUsd) },
+    { label: "META VIEWS", value: n(grand.metaViews) },
+    { label: "META CLICKS", value: n(grand.metaClicks) },
+    { label: "META CTR", value: pct(grand.metaCtr) },
+    { label: "META ORDER", value: n(grand.metaOrders) },
     { label: "REACH (META)", value: n(grand.reach) },
     { label: "VIEWS", value: n(grand.views) },
     { label: "CLICKS", value: n(grand.clicks) },
@@ -513,6 +539,11 @@ export function DailyAdReport({
       "SPEND",
       "REVENUE",
       "AD ORDER",
+      "META VIEWS",
+      "META CLICKS",
+      "META CTR %",
+      "META SPEND",
+      "META ORDER",
       "REACH (META)",
       "ROAS",
       "ACOS %",
@@ -538,6 +569,11 @@ export function DailyAdReport({
             t.spendUsd.toFixed(2),
             t.revenueUsd.toFixed(2),
             t.adOrders,
+            t.metaViews,
+            t.metaClicks,
+            t.metaCtr.toFixed(2),
+            t.metaSpendUsd.toFixed(2),
+            t.metaOrders,
             t.reach,
             t.roas.toFixed(2),
             t.acos.toFixed(2),
@@ -561,6 +597,11 @@ export function DailyAdReport({
           g.spendUsd.toFixed(2),
           g.revenueUsd.toFixed(2),
           g.adOrders,
+          g.metaViews,
+          g.metaClicks,
+          g.metaCtr.toFixed(2),
+          g.metaSpendUsd.toFixed(2),
+          g.metaOrders,
           g.reach,
           g.roas.toFixed(2),
           g.acos.toFixed(2),
@@ -589,6 +630,11 @@ export function DailyAdReport({
           r.spendUsd.toFixed(2),
           r.revenueUsd.toFixed(2),
           r.adOrders,
+          r.metaViews,
+          r.metaClicks,
+          r.metaCtr.toFixed(2),
+          r.metaSpendUsd.toFixed(2),
+          r.metaOrders,
           r.reach,
           r.roas.toFixed(2),
           r.acos.toFixed(2),
@@ -609,6 +655,11 @@ export function DailyAdReport({
           t.spendUsd.toFixed(2),
           t.revenueUsd.toFixed(2),
           t.adOrders,
+          t.metaViews,
+          t.metaClicks,
+          t.metaCtr.toFixed(2),
+          t.metaSpendUsd.toFixed(2),
+          t.metaOrders,
           t.reach,
           t.roas.toFixed(2),
           t.acos.toFixed(2),
