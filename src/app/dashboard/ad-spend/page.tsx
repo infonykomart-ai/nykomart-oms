@@ -616,8 +616,6 @@ export default async function AdSpendPage({
             pendingTotals={metaData.pendingTotals}
             daily={metaData.daily}
             campaigns={metaData.campaignSummaries}
-            attributedOrders={metaData.attributedOrders}
-            attributedRevenueInr={metaData.attributedRevenueInr}
             storeRoas={metaData.storeRoas}
             revenueUsdToInr={metaData.revenueUsdToInr}
             from={metaFrom}

@@ -2,10 +2,12 @@
 //
 // 2026-12-12 — every card is a SUM of APPROVED entries only (draft,
 // submitted and rejected spend never enters the official totals); pending
-// spend gets its own small line under the cards. Two figures are honestly
-// blank: Attributed revenue / ROAS wait for the Order Attribution phase, and
-// "OMS orders" is shown only once an attribution row exists. The card says
-// "not connected" instead of printing a fake 0×.
+// spend gets its own small line under the cards.
+// 2026-12-12b — the old OMS-attributed ROAS/CPA cards are gone. They read
+// from ad_order_attributions (empty, no write path), so they only ever
+// showed blank. The store-wise table below is the one ROAS/CPA view: it
+// uses ALL orders of each store against approved spend — not
+// ad-attributed orders. One number set, one place.
 import { fmtCompact, fmtInr, fmtNum, type SpendTotals } from "@/lib/meta-ads/spend-rules";
 
 export type MetaDailyPoint = { date: string; totalInr: number; spendInr: number };
@@ -47,8 +49,6 @@ export function MetaDashboard({
   campaigns,
   from,
   to,
-  attributedRevenueInr,
-  attributedOrders,
   storeRoas,
   revenueUsdToInr,
 }: {
@@ -58,15 +58,22 @@ export function MetaDashboard({
   campaigns: MetaCampaignSummary[];
   from: string;
   to: string;
-  attributedRevenueInr: number | null;
-  attributedOrders: number | null;
   /** 2026-12-12 — per-store OMS orders vs approved Meta spend. */
   storeRoas?: MetaStoreRoasViewRow[];
   revenueUsdToInr?: number | null;
 }) {
   const peak = daily.reduce((m, d) => Math.max(m, d.totalInr), 0);
-  const roas = attributedRevenueInr != null && totals.totalInr > 0 ? attributedRevenueInr / totals.totalInr : null;
-  const cpa = attributedOrders != null && attributedOrders > 0 ? totals.totalInr / attributedOrders : null;
+  // Table total row — same rows, same period, so the overall ROAS/CPA can
+  // never disagree with the per-store lines above it.
+  const tableOrders = storeRoas?.reduce((s, r) => s + r.orders, 0) ?? 0;
+  const tableRevenueUsd = storeRoas?.reduce((s, r) => s + r.revenueUsd, 0) ?? 0;
+  const tableRevenueInr =
+    storeRoas && storeRoas.every((r) => r.revenueInr != null)
+      ? storeRoas.reduce((s, r) => s + (r.revenueInr ?? 0), 0)
+      : null;
+  const tableSpendInr = storeRoas?.reduce((s, r) => s + r.approvedSpendInr, 0) ?? 0;
+  const tableRoas = tableRevenueInr != null && tableSpendInr > 0 ? tableRevenueInr / tableSpendInr : null;
+  const tableCpa = tableSpendInr > 0 && tableOrders > 0 ? tableSpendInr / tableOrders : null;
 
   return (
     <div className="space-y-4">
@@ -96,19 +103,17 @@ export function MetaDashboard({
         <Card label="Reach" value={fmtCompact(totals.reach)} />
         <Card label="Clicks / link clicks" value={`${fmtNum(totals.clicks)} / ${fmtNum(totals.linkClicks)}`} />
         <Card label="CTR / CPC / CPM" value={`${totals.ctr != null ? `${totals.ctr}%` : "—"} / ${totals.cpc != null ? fmtInr(totals.cpc) : "—"} / ${totals.cpm != null ? fmtInr(totals.cpm) : "—"}`} />
-        <Card
-          label="OMS attributed revenue"
-          value={attributedRevenueInr != null ? fmtInr(attributedRevenueInr) : "—"}
-          hint={attributedRevenueInr != null ? `${fmtNum(attributedOrders ?? 0)} orders` : "Order attribution not connected yet"}
-        />
-        <Card label="ROAS (OMS)" value={roas != null ? `${roas.toFixed(2)}×` : "—"} hint="Revenue ÷ total ad cost" />
-        <Card label="CPA (OMS)" value={cpa != null ? fmtInr(cpa) : "—"} hint="Total ad cost ÷ attributed orders" />
         <Card label="Estimated CPA (Meta)" value={totals.cpa != null ? fmtInr(totals.cpa) : "—"} hint="Uses Meta purchases, not OMS orders" />
       </div>
 
       {storeRoas ? (
         <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <h3 className="text-sm font-semibold text-slate-800">Store-wise ROAS &amp; CPA — OMS orders vs approved Meta spend</h3>
+          <h3 className="text-sm font-semibold text-slate-800">Store-wise ROAS &amp; CPA — all store orders vs approved Meta spend</h3>
+          <p className="mt-1 text-[11px] font-medium text-amber-900">
+            This uses ALL orders of the store in this period — not ad-attributed orders. OMS has no click or
+            UTM marker on orders, so no order is marked as brought by an ad. Read it as store income against
+            ad spend, not as ad credit per order.
+          </p>
           <p className="mt-1 text-[11px] text-slate-500">
             Orders are joined to spend by store and effective date (PO date, fallback order date) for{" "}
             {from} → {to}. A multi-part PO (1/2, 2/2) counts as one order. Revenue = order value (USD)
@@ -124,7 +129,7 @@ export function MetaDashboard({
               <thead>
                 <tr className="text-left text-slate-500">
                   <th className="py-1">Store</th>
-                  <th className="py-1 text-right">Orders</th>
+                  <th className="py-1 text-right">All store orders</th>
                   <th className="py-1 text-right">Revenue (USD)</th>
                   <th className="py-1 text-right">Revenue (INR)</th>
                   <th className="py-1 text-right">Approved Meta cost</th>
@@ -145,6 +150,17 @@ export function MetaDashboard({
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-slate-200 font-semibold text-slate-800">
+                  <td className="py-1">Total</td>
+                  <td className="py-1 text-right">{fmtNum(tableOrders)}</td>
+                  <td className="py-1 text-right">{fmtInr(tableRevenueUsd).replace("₹", "$")}</td>
+                  <td className="py-1 text-right">{tableRevenueInr != null ? fmtInr(tableRevenueInr) : "—"}</td>
+                  <td className="py-1 text-right">{fmtInr(tableSpendInr)}</td>
+                  <td className="py-1 text-right">{tableRoas != null ? `${tableRoas.toFixed(2)}×` : "—"}</td>
+                  <td className="py-1 text-right">{tableCpa != null ? fmtInr(tableCpa) : "—"}</td>
+                </tr>
+              </tfoot>
             </table>
           )}
         </div>
