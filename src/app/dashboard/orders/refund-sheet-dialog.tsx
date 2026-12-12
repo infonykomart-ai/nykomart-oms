@@ -132,6 +132,10 @@ export function RefundSheetDialog({
 
   const orderRate = fx?.order?.rate ?? null;
   const refundRate = fx?.refund?.rate ?? null;
+  // 2026-12-12 — owner's rule: the FULL refund (order portion + shipping +
+  // duty) stays inside the order value. Shown while typing, not only as a
+  // refusal after Save.
+  const refundAmountNum = Number(refundAmount) || 0;
 
   // Already-refunded total in the order's own currency, and what is left.
   // Same comparison the server's cap uses, so the sheet shows the reason
@@ -140,6 +144,10 @@ export function RefundSheetDialog({
     .filter((r) => r.refund_currency === order.order_currency)
     .reduce((sum, r) => sum + Number(r.refund_amount || 0), 0);
   const remainingRefundable = Math.max(0, Number(order.order_value_original || 0) - alreadyRefunded);
+  const overCap =
+    Number(order.order_value_original || 0) > 0 &&
+    refundCurrency === order.order_currency &&
+    refundAmountNum > remainingRefundable + 0.01;
 
   return (
     <A4Dialog
@@ -270,6 +278,12 @@ export function RefundSheetDialog({
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             <div>
               <label className="mb-0.5 block text-[10px] font-medium text-slate-500">Refund Amount *</label>
+              {overCap && (
+                <p className="mb-1 rounded bg-red-50 px-1.5 py-1 text-[10px] font-medium text-red-700">
+                  More than the remaining {remainingRefundable.toFixed(2)} {order.order_currency}. Order value, shipping
+                  and duty together must stay inside the order value.
+                </p>
+              )}
               <input
                 name="refund_amount"
                 type="number"
