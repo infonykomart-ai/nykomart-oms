@@ -14,10 +14,16 @@
 // the rupee moves and that difference used to surface only as a confusing
 // "exceeds the order's value" error (see saveOrderRefundCore's FX note).
 
-import { useActionState, useEffect, useMemo, useState } from "react";
+import { useActionState, useEffect, useMemo, useState, useTransition } from "react";
 import { A4Dialog } from "@/components/a4-dialog";
 import { PrintArea } from "@/components/print-view";
-import { getRefundFxPreview, saveOrderRefund, type OrderRefundState, type RefundFxPreview } from "./actions";
+import {
+  getRefundFxPreview,
+  saveOrderRefund,
+  updateOrderRefund,
+  type OrderRefundState,
+  type RefundFxPreview,
+} from "./actions";
 import { RefundEntryActions, type RefundEditableData } from "@/app/dashboard/returns/refund-entry-actions";
 
 const inputClass =
@@ -59,6 +65,12 @@ export function RefundSheetDialog({
   onSaved?: (creditNoteNo: string | null) => void;
 }) {
   const [refundState, refundAction, refundPending] = useActionState(saveOrderRefund, initialRefundState);
+  // 2026-12-12 — PO-A974 case: a 35% refund (87.08 USD) was already saved, then
+  // 228.77 (full) was typed. Adding it would make 315.85 > 228.77, so the cap
+  // refused it. The real intent is to CHANGE that earlier refund, so the same
+  // typed amount can update the existing row in one click instead of failing.
+  const [replacePending, startReplace] = useTransition();
+  const [replaceError, setReplaceError] = useState<string | null>(null);
 
   // Refund calculator state — the amount field is the actual submitted
   // value; the % / Shipping / Duty inputs only ever write INTO it.
@@ -148,6 +160,28 @@ export function RefundSheetDialog({
     Number(order.order_value_original || 0) > 0 &&
     refundCurrency === order.order_currency &&
     refundAmountNum > remainingRefundable + 0.01;
+  // The refund row this typed amount would replace (newest of the same
+  // currency). Only offered when one exists, so a plain first refund keeps the
+  // simple Save button.
+  const replaceTarget =
+    existingRefunds.find((r) => r.refund_currency === refundCurrency) ?? existingRefunds[0] ?? null;
+
+  function replaceExisting() {
+    const form = document.getElementById("order-refund-form") as HTMLFormElement | null;
+    if (!form || !replaceTarget) return;
+    const fd = new FormData(form);
+    fd.set("refund_id", replaceTarget.id);
+    setReplaceError(null);
+    startReplace(async () => {
+      const result = await updateOrderRefund({ error: null, success: null }, fd);
+      if (result.error) {
+        setReplaceError(result.error);
+        return;
+      }
+      onSaved?.(null);
+      onClose();
+    });
+  }
 
   return (
     <A4Dialog
@@ -346,6 +380,27 @@ export function RefundSheetDialog({
                 Refund is capped in the order&apos;s own currency ({order.order_currency}); a different-currency refund is
                 compared converted at the refund-date rate, so rate movement between the two dates cannot block a valid refund. {fx.source}
               </p>
+            </div>
+          )}
+
+          {replaceTarget && refundAmountNum > 0 && (
+            <div className="rounded-md border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900">
+              <p>
+                This order already has a {Number(replaceTarget.refund_amount).toFixed(2)} {replaceTarget.refund_currency}{" "}
+                refund. Save ADDS a second entry; to change that one instead, use this button — it updates the existing
+                entry and its credit note, so the total never passes the order value.
+              </p>
+              <button
+                type="button"
+                onClick={replaceExisting}
+                disabled={replacePending || refundPending}
+                className="mt-1 rounded-lg bg-amber-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                {replacePending
+                  ? "Updating…"
+                  : `Change the ${Number(replaceTarget.refund_amount).toFixed(2)} ${replaceTarget.refund_currency} refund to ${refundAmountNum.toFixed(2)} ${refundCurrency}`}
+              </button>
+              {replaceError && <p className="mt-1 font-medium text-red-700">{replaceError}</p>}
             </div>
           )}
         </form>
