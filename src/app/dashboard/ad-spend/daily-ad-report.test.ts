@@ -235,3 +235,51 @@ test("Etsy monthly revenue is shown, never summed across daily entries", () => {
   assert.equal(store.groups[0].totals.revenueUsd, 500);
   assert.equal(store.groups[0].totals.visits, 100);
 });
+
+test("Meta reach lands on the day as a count and sums into store + grand totals", () => {
+  const report = buildDailyAdReport({
+    stores: [
+      { id: "s1", name: "Etsy NYKO" },
+      { id: "s2", name: "Amazon USA" },
+    ],
+    spendRows: [
+      { store_id: "s1", spend_date: "2026-11-19", spend_usd: 10, clicks: 2, impressions: 100 },
+      { store_id: "s1", spend_date: "2026-11-20", spend_usd: 10, clicks: 2, impressions: 100 },
+    ],
+    orderRows: [],
+    metaRows: [
+      { store_id: "s1", spend_date: "2026-11-19", reach: 40 },
+      { store_id: "s1", spend_date: "2026-11-20", reach: 60 },
+      // Another store's campaign and a day outside the selected range must
+      // not leak into this store's numbers.
+      { store_id: "sX", spend_date: "2026-11-19", reach: 999 },
+      { store_id: "s1", spend_date: "2026-11-18", reach: 500 },
+    ],
+    dates: ["2026-11-19", "2026-11-20"],
+  });
+  const s1 = report.find((s) => s.storeId === "s1")!;
+  const rows = s1.groups[0].rows;
+  assert.equal(rows.find((r) => r.date === "2026-11-19")!.reach, 40);
+  assert.equal(rows.find((r) => r.date === "2026-11-20")!.reach, 60);
+  assert.equal(s1.groups[0].totals.reach, 100);
+  assert.equal(s1.totals.reach, 100);
+  const { perStore, grand } = buildStoreTotals(report);
+  assert.equal(perStore.find((s) => s.storeId === "s1")!.totals.reach, 100);
+  assert.equal(grand.reach, 100);
+  // Existing maths is untouched: CTR still views-based, spend unchanged.
+  assert.equal(s1.totals.ctr, 2);
+  assert.equal(s1.totals.spendUsd, 20);
+});
+
+test("a Meta-only day appears in the sheet even with no marketplace spend row", () => {
+  const store = buildDailyAdReport({
+    stores: [{ id: "s1", name: "Etsy NYKO" }],
+    spendRows: [],
+    orderRows: [],
+    metaRows: [{ store_id: "s1", spend_date: "2026-11-20", reach: 25 }],
+    dates: ["2026-11-20"],
+  })[0];
+  assert.equal(store.groups[0].rows.length, 1);
+  assert.equal(store.groups[0].rows[0].reach, 25);
+  assert.equal(store.groups[0].rows[0].hasData, true);
+});

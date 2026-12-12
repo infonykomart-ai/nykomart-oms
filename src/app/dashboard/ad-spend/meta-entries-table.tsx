@@ -34,7 +34,7 @@ export function MetaEntriesTable({
             <th className="px-2 py-2 text-right">INR</th>
             <th className="px-2 py-2 text-right">Tax</th>
             <th className="px-2 py-2 text-right">Total</th>
-            <th className="px-2 py-2 text-right">Impr. / Clicks</th>
+            <th className="px-2 py-2 text-right">Reach / Impr. / Clicks</th>
             <th className="px-2 py-2">Note</th>
             <th className="px-2 py-2 text-right">Action</th>
           </tr>
@@ -57,7 +57,7 @@ export function MetaEntriesTable({
               <td className="px-2 py-2 text-right">{fmtInr(r.amountInr)}</td>
               <td className="px-2 py-2 text-right">{fmtInr(r.taxAmountInr)}</td>
               <td className="px-2 py-2 text-right font-semibold">{fmtInr(r.totalExpenseInr)}</td>
-              <td className="px-2 py-2 text-right">{fmtNum(r.impressions)} / {fmtNum(r.clicks)}</td>
+              <td className="px-2 py-2 text-right">{fmtNum(r.reach)} / {fmtNum(r.impressions)} / {fmtNum(r.clicks)}</td>
               <td className="max-w-40 px-2 py-2 text-slate-500">{r.note || "—"}</td>
               <td className="px-2 py-2">
                 <MetaEntryActions

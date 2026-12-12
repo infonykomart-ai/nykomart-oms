@@ -245,6 +245,7 @@ export async function loadMetaData(
       taxAmountInr: r.taxAmountInr,
       totalExpenseInr: r.totalExpenseInr,
       impressions: r.impressions,
+      reach: r.reach,
       clicks: r.clicks,
       linkClicks: r.linkClicks,
       metaPurchases: r.metaPurchases,

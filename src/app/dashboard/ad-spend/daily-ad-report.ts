@@ -50,6 +50,20 @@ export type DailyAdOrderRow = {
   destination_country: string | null;
 };
 
+/**
+ * One day's Meta (Facebook/Instagram) reach for one store, from
+ * ad_spend_entries. Reach is a count of people, not money — it is never
+ * currency-converted. REJECTED rows never reach the builder (same rule as
+ * meta-data.ts daily/campaign roll-ups). Store is resolved from the
+ * campaign's store_id at load time (page.tsx), so a Meta-only day still
+ * shows in this sheet for the right store.
+ */
+export type DailyAdMetaRow = {
+  store_id: string;
+  spend_date: string;
+  reach: number | null;
+};
+
 export type DailyAdReportRow = {
   date: string;
   /** Organic orders + ad-platform attributed orders. */
@@ -65,6 +79,9 @@ export type DailyAdReportRow = {
   spendUsd: number;
   revenueUsd: number;
   adOrders: number;
+  /** Meta (Facebook/Instagram) reach for the day. A count, never converted;
+   *  0 when no Meta entry exists for that store/day. */
+  reach: number;
   /** Revenue ÷ spend (0 when nothing was spent). */
   roas: number;
   /** Spend ÷ revenue × 100 (0 when there is no revenue). */
@@ -136,6 +153,7 @@ type SpendAgg = {
   spend: number;
   clicks: number;
   views: number;
+  reach: number;
   visits: number;
   etsyVisitsDaily: number;
   revenue: number;
@@ -150,6 +168,7 @@ const emptySpend = (): SpendAgg => ({
   spend: 0,
   clicks: 0,
   views: 0,
+  reach: 0,
   visits: 0,
   etsyVisitsDaily: 0,
   revenue: 0,
@@ -252,6 +271,7 @@ function makeRow(date: string, spend: SpendAgg, order: OrderAgg, channel: StoreC
     spendUsd,
     revenueUsd: revenue,
     adOrders: spend.adOrders,
+    reach: spend.reach,
     roas: roasOf(revenue, spendUsd),
     acos: acosOf(spendUsd, revenue),
     hasData:
@@ -263,6 +283,7 @@ function makeRow(date: string, spend: SpendAgg, order: OrderAgg, channel: StoreC
       spend.views !== 0 ||
       visitsOf(channel, spend) !== 0 ||
       spend.adOrders !== 0 ||
+      spend.reach !== 0 ||
       revenue !== 0,
   };
 }
@@ -299,6 +320,7 @@ function blankTotals(): DailyAdTotals {
     spendUsd: 0,
     revenueUsd: 0,
     adOrders: 0,
+    reach: 0,
     roas: 0,
     acos: 0,
     hasData: false,
@@ -322,6 +344,7 @@ function sumRows(rows: DailyAdReportRow[], channel: StoreChannel): DailyAdTotals
     totals.budgetUsd += r.budgetUsd;
     totals.spendUsd += r.spendUsd;
     totals.adOrders += r.adOrders;
+    totals.reach += r.reach;
     if (channel === "etsy") {
       if (r.revenueUsd !== 0) totals.revenueUsd = r.revenueUsd;
     } else {
@@ -352,6 +375,7 @@ export function combineTotals(list: DailyAdTotals[]): DailyAdTotals {
     out.budgetUsd += t.budgetUsd;
     out.spendUsd += t.spendUsd;
     out.adOrders += t.adOrders;
+    out.reach += t.reach;
     out.revenueUsd += t.revenueUsd;
   }
   out.ctr = ctrPct(out.clicks, out.views);
@@ -460,6 +484,7 @@ export function buildDailyAdReport({
   stores,
   spendRows,
   orderRows,
+  metaRows = [],
   dates,
   today,
   days = 30,
@@ -468,6 +493,9 @@ export function buildDailyAdReport({
   stores: { id: string; name: string; companyName?: string }[];
   spendRows: DailyAdSpendRow[];
   orderRows: DailyAdOrderRow[];
+  /** Meta reach per store/day (ad_spend_entries). Optional — older callers
+   *  pass nothing and get reach 0 everywhere, exactly as before. */
+  metaRows?: DailyAdMetaRow[];
   dates?: string[];
   today?: string;
   days?: number;
@@ -505,6 +533,20 @@ export function buildDailyAdReport({
         agg.adOrders += Number(r.ad_orders ?? 0);
         spendBy.set(key, agg);
       }
+    }
+
+    // Meta reach is summed by (date,country) exactly like the spend rows, so
+    // it lands in the same bucket and never double-counts. For an Amazon
+    // store the campaign has no marketplace country, so its reach goes to
+    // the combined "" bucket only (the store total still shows it); a
+    // country-specific group simply shows 0 reach for Meta. The existing
+    // spend/views/clicks/CTR maths above is untouched.
+    for (const m of metaRows) {
+      if (m.store_id !== store.id || !dateSet.has(m.spend_date)) continue;
+      const key = `${m.spend_date}|`;
+      const agg = spendBy.get(key) ?? emptySpend();
+      agg.reach += Number(m.reach ?? 0);
+      spendBy.set(key, agg);
     }
 
     const ordersBy = new Map<string, OrderAgg>();

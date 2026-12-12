@@ -396,7 +396,11 @@ function MetaSpendBox({
             className={inputClass}
           />
         </div>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-3 gap-2">
+          <div>
+            <label className={labelClass} htmlFor="ms_reach">Reach</label>
+            <input id="ms_reach" name="reach" inputMode="numeric" defaultValue={editEntry?.reach ?? ""} className={inputClass} />
+          </div>
           <div>
             <label className={labelClass} htmlFor="ms_clicks">Clicks</label>
             <input id="ms_clicks" name="clicks" inputMode="numeric" defaultValue={editEntry?.clicks ?? ""} className={inputClass} />

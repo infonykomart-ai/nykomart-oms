@@ -46,7 +46,7 @@ import { todayIST } from "@/lib/attendance/ist-date";
 import { storesForAdSpend } from "./store-scope";
 // 2026-11-21 — the Daily Entry's channel metrics (Amazon / eBay / Etsy) and
 // their 14-day chart read the same stored columns the save action writes.
-import type { DailyAdOrderRow, DailyAdSpendRow } from "./daily-ad-report";
+import type { DailyAdMetaRow, DailyAdOrderRow, DailyAdSpendRow } from "./daily-ad-report";
 // 2026-11-25 — one filtered+paged read for the entry list and its export.
 import { listAdSpendEntries, parseEntryFilters } from "@/lib/ad-spend/entries";
 
@@ -236,6 +236,10 @@ export default async function AdSpendPage({
   // login holds ad_spend_report_all (MD/Admin/Finance) and therefore sees all.
   let dailySpendRows: DailyAdSpendRow[] = [];
   let dailyOrderRows: DailyAdOrderRow[] = [];
+  // Meta (Facebook/Instagram) reach for the same stores/days — a people
+  // count, so no currency conversion touches it. Read even when the login
+  // lacks meta_ads_view: reach belongs to the sheet, not the Meta tab.
+  let dailyMetaRows: DailyAdMetaRow[] = [];
   // 2026-11-21 (round 2) — the month the daily tab is showing. Validated
   // here; a past month is whole, the current month stops at today.
   const dailyMonth =
@@ -334,7 +338,8 @@ export default async function AdSpendPage({
     if (allStoreIds.length > 0 && dailyDates.length > 0) {
       const from = dailyDates[0];
       const to = dailyDates[dailyDates.length - 1];
-      const [{ data: dailySpend }, { data: dailyOrders }, { data: targetRows }] = await Promise.all([
+      const [{ data: dailySpend }, { data: dailyOrders }, { data: targetRows }, { data: metaReach }] =
+        await Promise.all([
         supabase
           .from("store_ad_spend")
           .select("*")
@@ -355,6 +360,19 @@ export default async function AdSpendPage({
           .from("store_ad_targets")
           .select("store_id, monthly_budget_usd, roas_target")
           .in("store_id", allStoreIds),
+        // Meta reach for the same stores/days. store_id comes from the
+        // campaign (ad_spend_entries.store_id, written at entry time);
+        // REJECTED rows are excluded exactly like meta-data.ts roll-ups.
+        // A DB that has not run the Meta migration simply errors here and
+        // the sheet shows reach 0 — the rest of the read is untouched.
+        supabase
+          .from("ad_spend_entries")
+          .select("store_id, spend_date, reach")
+          .in("company_id", employee.companyIds)
+          .gte("spend_date", from)
+          .lte("spend_date", to)
+          .neq("status", "REJECTED")
+          .is("deleted_at", null),
       ]);
       // Soft-deleted days never reach the report (2026-11-25); filtered here
       // so the read also works on a database without the soft-delete columns.
@@ -362,6 +380,12 @@ export default async function AdSpendPage({
         (r) => !r.deleted_at
       );
       dailyOrderRows = (dailyOrders ?? []) as unknown as DailyAdOrderRow[];
+      // Meta reach rows outside this login's stores (a campaign may point
+      // at a store the login cannot see) are dropped by the builder filter
+      // and by this scope check alike.
+      dailyMetaRows = ((metaReach ?? []) as DailyAdMetaRow[]).filter(
+        (r) => r.store_id != null && allStoreIds.includes(r.store_id)
+      );
       for (const t of targetRows ?? []) {
         if (!allStoreIds.includes(t.store_id)) continue;
         dailyTargets[t.store_id] = {
@@ -675,6 +699,7 @@ export default async function AdSpendPage({
           }))}
           spendRows={dailySpendRows}
           orderRows={dailyOrderRows}
+          metaRows={dailyMetaRows}
           dates={dailyDates}
           month={dailyMonth}
           range={dailyRange}

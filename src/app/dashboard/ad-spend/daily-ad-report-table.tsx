@@ -28,6 +28,7 @@ import {
   buildDailyAdReport,
   buildStoreTotals,
   monthLabel,
+  type DailyAdMetaRow,
   type DailyAdOrderRow,
   type DailyAdReportStore,
   type DailyAdSpendRow,
@@ -80,6 +81,7 @@ function TotalCells({ t }: { t: DailyAdTotals }) {
       <td className={`${td} font-semibold text-slate-900`}>{money(t.spendUsd)}</td>
       <td className={`${td} font-semibold text-slate-900`}>{money(t.revenueUsd)}</td>
       <td className={`${td} font-semibold text-slate-900`}>{n(t.adOrders)}</td>
+      <td className={`${td} font-semibold text-slate-900`}>{n(t.reach)}</td>
     </>
   );
 }
@@ -95,7 +97,7 @@ function SheetHead() {
           <th colSpan={3} className={`${th} border-l border-white bg-sky-200 text-center text-sky-900`}>
             ORGANIC REPORT
           </th>
-          <th colSpan={7} className={`${th} border-l border-white bg-emerald-200 text-center text-emerald-900`}>
+          <th colSpan={8} className={`${th} border-l border-white bg-emerald-200 text-center text-emerald-900`}>
             ADVERTISEMENT REPORT
           </th>
         </tr>
@@ -110,6 +112,7 @@ function SheetHead() {
           <th className={`${th} bg-emerald-100 text-emerald-900`}>SPEND ($)</th>
           <th className={`${th} bg-emerald-100 text-emerald-900`}>REVENUE</th>
           <th className={`${th} bg-emerald-100 text-emerald-900`}>AD ORDER</th>
+          <th className={`${th} bg-emerald-100 text-emerald-900`}>REACH (Meta)</th>
         </tr>
       </thead>
     </>
@@ -212,7 +215,7 @@ function AllStoresTotals({ perStore, grand }: { perStore: DailyAdStoreTotal[]; g
             <th colSpan={3} className={`${th} border-l border-white bg-sky-200 text-center text-sky-900`}>
               ORGANIC REPORT
             </th>
-            <th colSpan={7} className={`${th} border-l border-white bg-emerald-200 text-center text-emerald-900`}>
+            <th colSpan={8} className={`${th} border-l border-white bg-emerald-200 text-center text-emerald-900`}>
               ADVERTISEMENT REPORT
             </th>
           </tr>
@@ -227,13 +230,14 @@ function AllStoresTotals({ perStore, grand }: { perStore: DailyAdStoreTotal[]; g
             <th className={`${th} bg-emerald-100 text-emerald-900`}>SPEND ($)</th>
             <th className={`${th} bg-emerald-100 text-emerald-900`}>REVENUE</th>
             <th className={`${th} bg-emerald-100 text-emerald-900`}>AD ORDER</th>
+            <th className={`${th} bg-emerald-100 text-emerald-900`}>REACH (Meta)</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
           {companies.map(([company, list]) => (
             <Fragment key={company}>
               <tr className="bg-slate-50">
-                <td colSpan={13} className="px-2 py-1 text-left text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                <td colSpan={14} className="px-2 py-1 text-left text-[10px] font-semibold uppercase tracking-wide text-slate-500">
                   {company}
                 </td>
               </tr>
@@ -277,6 +281,7 @@ function CornerTotal({ grand, title, note }: { grand: DailyAdTotals; title: stri
     { label: "AD SPEND", value: money(grand.spendUsd) },
     { label: "AD REVENUE", value: money(grand.revenueUsd) },
     { label: "AD ORDER", value: n(grand.adOrders) },
+    { label: "REACH (META)", value: n(grand.reach) },
     { label: "VIEWS", value: n(grand.views) },
     { label: "CLICKS", value: n(grand.clicks) },
     { label: "CTR", value: pct(grand.ctr) },
@@ -411,6 +416,7 @@ export function DailyAdReport({
   stores,
   spendRows,
   orderRows,
+  metaRows = [],
   dates,
   month,
   range = null,
@@ -425,6 +431,8 @@ export function DailyAdReport({
   stores: { id: string; name: string; company_id?: string; companyName?: string }[];
   spendRows: DailyAdSpendRow[];
   orderRows: DailyAdOrderRow[];
+  /** Meta reach per store/day — optional, defaults to none (reach 0). */
+  metaRows?: DailyAdMetaRow[];
   /** The selected range's dates (current month stops at today). */
   dates: string[];
   /** YYYY-MM — the month view's month (also the fallback when a range is on). */
@@ -449,8 +457,8 @@ export function DailyAdReport({
   const [, startNav] = useTransition();
 
   const report = useMemo(
-    () => buildDailyAdReport({ stores, spendRows, orderRows, dates, targets }),
-    [stores, spendRows, orderRows, dates, targets]
+    () => buildDailyAdReport({ stores, spendRows, orderRows, metaRows, dates, targets }),
+    [stores, spendRows, orderRows, metaRows, dates, targets]
   );
   const withData = report.filter((s) => s.groups.length > 0);
   const totals = useMemo(() => buildStoreTotals(report), [report]);
@@ -505,6 +513,7 @@ export function DailyAdReport({
       "SPEND",
       "REVENUE",
       "AD ORDER",
+      "REACH (META)",
       "ROAS",
       "ACOS %",
     ];
@@ -529,6 +538,7 @@ export function DailyAdReport({
             t.spendUsd.toFixed(2),
             t.revenueUsd.toFixed(2),
             t.adOrders,
+            t.reach,
             t.roas.toFixed(2),
             t.acos.toFixed(2),
           ].map(csvCell).join(",")
@@ -551,6 +561,7 @@ export function DailyAdReport({
           g.spendUsd.toFixed(2),
           g.revenueUsd.toFixed(2),
           g.adOrders,
+          g.reach,
           g.roas.toFixed(2),
           g.acos.toFixed(2),
         ].map(csvCell).join(",")
@@ -578,6 +589,7 @@ export function DailyAdReport({
           r.spendUsd.toFixed(2),
           r.revenueUsd.toFixed(2),
           r.adOrders,
+          r.reach,
           r.roas.toFixed(2),
           r.acos.toFixed(2),
         ].map(csvCell).join(",");
@@ -597,6 +609,7 @@ export function DailyAdReport({
           t.spendUsd.toFixed(2),
           t.revenueUsd.toFixed(2),
           t.adOrders,
+          t.reach,
           t.roas.toFixed(2),
           t.acos.toFixed(2),
         ].map(csvCell).join(",");

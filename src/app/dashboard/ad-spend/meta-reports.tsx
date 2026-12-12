@@ -21,6 +21,7 @@ export type MetaReportRow = {
   taxAmountInr: number;
   totalExpenseInr: number;
   impressions: number | null;
+  reach: number | null;
   clicks: number | null;
   linkClicks: number | null;
   metaPurchases: number | null;
@@ -59,7 +60,7 @@ export function MetaReports({ rows }: { rows: MetaReportRow[] }) {
       impressions: r.impressions,
       clicks: r.clicks,
       linkClicks: r.linkClicks,
-      reach: null,
+      reach: r.reach,
       metaPurchases: r.metaPurchases,
       metaPurchaseValue: null,
       status: r.status,
@@ -77,6 +78,7 @@ export function MetaReports({ rows }: { rows: MetaReportRow[] }) {
     { key: "tax", label: "Tax INR", value: (r) => r.taxAmountInr },
     { key: "total", label: "Total cost INR", value: (r) => r.totalExpenseInr },
     { key: "impressions", label: "Impressions", value: (r) => r.impressions ?? "" },
+    { key: "reach", label: "Reach", value: (r) => r.reach ?? "" },
     { key: "clicks", label: "Clicks", value: (r) => r.clicks ?? "" },
     { key: "link", label: "Link clicks", value: (r) => r.linkClicks ?? "" },
     { key: "purchases", label: "Meta purchases", value: (r) => r.metaPurchases ?? "" },
@@ -150,6 +152,7 @@ export function MetaReports({ rows }: { rows: MetaReportRow[] }) {
               <th className="px-2 py-2 text-right">Spend INR</th>
               <th className="px-2 py-2 text-right">Tax INR</th>
               <th className="px-2 py-2 text-right">Total INR</th>
+              <th className="px-2 py-2 text-right">Reach</th>
               <th className="px-2 py-2 text-right">Impr.</th>
               <th className="px-2 py-2 text-right">Clicks</th>
               <th className="px-2 py-2 text-right">Meta purch.</th>
@@ -159,7 +162,7 @@ export function MetaReports({ rows }: { rows: MetaReportRow[] }) {
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={12} className="px-3 py-8 text-center text-slate-500">No rows for this filter.</td>
+                <td colSpan={13} className="px-3 py-8 text-center text-slate-500">No rows for this filter.</td>
               </tr>
             ) : (
               filtered.map((r) => (
@@ -172,6 +175,7 @@ export function MetaReports({ rows }: { rows: MetaReportRow[] }) {
                   <td className="px-2 py-1.5 text-right">{fmtInr(r.amountInr)}</td>
                   <td className="px-2 py-1.5 text-right">{fmtInr(r.taxAmountInr)}</td>
                   <td className="px-2 py-1.5 text-right font-semibold">{fmtInr(r.totalExpenseInr)}</td>
+                  <td className="px-2 py-1.5 text-right">{fmtNum(r.reach)}</td>
                   <td className="px-2 py-1.5 text-right">{fmtNum(r.impressions)}</td>
                   <td className="px-2 py-1.5 text-right">{fmtNum(r.clicks)}</td>
                   <td className="px-2 py-1.5 text-right">{fmtNum(r.metaPurchases)}</td>
@@ -186,6 +190,7 @@ export function MetaReports({ rows }: { rows: MetaReportRow[] }) {
               <td className="px-2 py-2 text-right">{fmtInr(totals.spendInr)}</td>
               <td className="px-2 py-2 text-right">{fmtInr(totals.taxInr)}</td>
               <td className="px-2 py-2 text-right">{fmtInr(totals.totalInr)}</td>
+              <td className="px-2 py-2 text-right">{fmtNum(totals.reach)}</td>
               <td className="px-2 py-2 text-right">{fmtNum(totals.impressions)}</td>
               <td className="px-2 py-2 text-right">{fmtNum(totals.clicks)}</td>
               <td className="px-2 py-2 text-right">{fmtNum(totals.metaPurchases)}</td>
