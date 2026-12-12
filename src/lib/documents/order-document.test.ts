@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildInvoiceDocument,
+  buildOrderBatchDocument,
   buildOrderDocument,
   documentFileName,
   documentTotals,
@@ -54,6 +55,34 @@ function order(overrides: Partial<OrderSource> = {}): OrderSource {
     ...overrides,
   };
 }
+
+test("a PO batch is one document: base PO, one line per package, batch totals", () => {
+  const model = buildOrderBatchDocument({
+    kind: "order",
+    orders: [
+      order({ ref_no: "PO-A1264-1/2", ref_no_base: "PO-A1264", qty: 2, order_value_original: 10 }),
+      order({ ref_no: "PO-A1264-2/2", ref_no_base: "PO-A1264", qty: 3, order_value_original: 15 }),
+    ],
+  });
+  assert.equal(model.docNo, "PO-A1264");
+  assert.equal(model.packageLabel, "2 packages");
+  assert.deepEqual(
+    model.lines.map((entry) => entry.refNo),
+    ["1/2", "2/2"]
+  );
+  assert.equal(model.lines.length, 2);
+  assert.equal(model.totals.qty, 5);
+  assert.equal(documentFileName(model), "ORDER-SHEET-PO-A1264.pdf");
+});
+
+test("a one-package batch keeps its own suffix instead of saying 1 packages", () => {
+  const model = buildOrderBatchDocument({
+    kind: "order",
+    orders: [order({ ref_no: "PO-A1264-1/2", ref_no_base: "PO-A1264" })],
+  });
+  assert.equal(model.docNo, "PO-A1264");
+  assert.equal(model.packageLabel, "1/2");
+});
 
 test("only the four document kinds are accepted", () => {
   for (const kind of DOCUMENT_KINDS) assert.equal(isDocumentKind(kind), true);

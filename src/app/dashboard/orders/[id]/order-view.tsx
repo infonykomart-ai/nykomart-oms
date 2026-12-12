@@ -624,16 +624,27 @@ export function OrderView({
   // frame is only meant to hold THIS order, never a whole page with the
   // app shell around it.
   const inAppLink = embedded ? { target: "_blank", rel: "noreferrer" } : {};
+  // 2026-12-12 — the page header shows the shared base PO with the package as
+  // a small badge, so 1/2 and 2/2 read as one PO (see po-number.ts).
+  const po = splitPoNumber(order.ref_no, order.ref_no_base);
   return (
     <div>
       <div className="mb-4 flex items-center justify-between gap-2 print:hidden">
-        {embedded ? (
-          <span className="text-xs text-slate-400">Order {order.ref_no}</span>
-        ) : (
-          <Link href="/dashboard/orders" className="text-sm text-slate-500 hover:underline">
-            ← Back to Orders
-          </Link>
-        )}
+        <div className="flex items-center gap-3">
+          {embedded ? null : (
+            <Link href="/dashboard/orders" className="text-sm text-slate-500 hover:underline">
+              ← Back to Orders
+            </Link>
+          )}
+          <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+            {po.base}
+            {po.packageLabel && (
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+                {po.packageLabel}
+              </span>
+            )}
+          </span>
+        </div>
         <div className="flex items-center gap-2">
           <FlagErrorButton orderId={order.id} orderRefNo={order.ref_no} />
           {/* 2026-11-22d — the real server-rendered PDF (A4, repeated header,

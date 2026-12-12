@@ -6,13 +6,23 @@
 // document model (src/lib/documents/order-document.ts) is pure, so the PDF
 // cannot disagree with the screen.
 //
+// 2026-12-12 — "EK HI PDF POORE PO BATCH KA": for type=order, an order that
+// belongs to a buyer batch (same ref_no_base, same store) is rendered with
+// ALL of its packages in one document, not one file per package. A single
+// order still gets exactly the same one-page sheet as before.
+//
 // Access is the order detail page's: any signed-in employee whose companyIds
 // include the order's company. A foreign company gets 404, exactly like the
 // page, so the route leaks nothing about other companies' orders.
 import { NextResponse } from "next/server";
 import { getAuthedEmployee } from "@/lib/auth/require-capability";
 import { createClient } from "@/lib/supabase/server";
-import { buildOrderDocument, documentFileName, isDocumentKind } from "@/lib/documents/order-document";
+import {
+  buildOrderBatchDocument,
+  buildOrderDocument,
+  documentFileName,
+  isDocumentKind,
+} from "@/lib/documents/order-document";
 
 export const dynamic = "force-dynamic";
 
@@ -36,16 +46,36 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     return NextResponse.json({ error: "Order not found." }, { status: 404 });
   }
 
-  const [{ data: company }, { data: profile }, { data: store }, { data: category }, { data: invoice }] =
+  // The batch: every package of the same PO in the same store. Only the
+  // Order Sheet merges them — an invoice PDF stays the invoice's own document.
+  let batchOrders = [order];
+  if (kind === "order" && order.ref_no_base) {
+    let siblingsQuery = supabase
+      .from("orders")
+      .select("*")
+      .eq("company_id", order.company_id)
+      .eq("ref_no_base", order.ref_no_base);
+    siblingsQuery = order.store_id
+      ? siblingsQuery.eq("store_id", order.store_id)
+      : siblingsQuery.is("store_id", null);
+    const { data: siblings } = await siblingsQuery.order("ref_no", { ascending: true });
+    if (siblings && siblings.length > 1) batchOrders = siblings;
+  }
+
+  const categoryIds = Array.from(
+    new Set(batchOrders.map((row) => row.item_category_id).filter((value): value is string => !!value))
+  );
+
+  const [{ data: company }, { data: profile }, { data: store }, { data: categories }, { data: invoice }] =
     await Promise.all([
       supabase.from("companies").select("id, name, logo_url").eq("id", order.company_id).maybeSingle(),
       supabase.from("company_profiles").select("*").eq("company_id", order.company_id).maybeSingle(),
       order.store_id
         ? supabase.from("stores").select("id, name").eq("id", order.store_id).maybeSingle()
         : Promise.resolve({ data: null }),
-      order.item_category_id
-        ? supabase.from("item_categories").select("id, name, hsn_code").eq("id", order.item_category_id).maybeSingle()
-        : Promise.resolve({ data: null }),
+      categoryIds.length
+        ? supabase.from("item_categories").select("id, name, hsn_code").in("id", categoryIds)
+        : Promise.resolve({ data: [] as { id: string; name: string; hsn_code: string | null }[] }),
       order.invoice_id
         ? supabase
             .from("sales_invoices")
@@ -55,15 +85,28 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
         : Promise.resolve({ data: null }),
     ]);
 
-  const model = buildOrderDocument({
+  const hsnById = new Map((categories ?? []).map((category) => [category.id, category.hsn_code]));
+  const hsnByRef: Record<string, string | null> = {};
+  for (const row of batchOrders) {
+    hsnByRef[row.ref_no] = row.item_category_id ? hsnById.get(row.item_category_id) ?? null : null;
+  }
+
+  const shared = {
     kind,
-    order,
     company,
     profile,
-    invoice,
     storeName: store?.name ?? null,
-    hsnCode: category?.hsn_code ?? null,
-  });
+  };
+
+  const model =
+    batchOrders.length > 1
+      ? buildOrderBatchDocument({ ...shared, orders: batchOrders, hsnByRef })
+      : buildOrderDocument({
+          ...shared,
+          order,
+          invoice,
+          hsnCode: order.item_category_id ? hsnById.get(order.item_category_id) ?? null : null,
+        });
 
   const { renderOrderDocumentPdf } = await import("@/lib/documents/order-pdf");
   const buffer = await renderOrderDocumentPdf(model);

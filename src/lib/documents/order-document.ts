@@ -253,6 +253,62 @@ export function buildOrderDocument(input: {
 }
 
 /**
+ * 2026-12-12 — "EK HI PDF POORE PO BATCH KA": one buyer batch (1/2, 2/2 …)
+ * as ONE document. The PO number is the shared base, every package is a line
+ * whose Ref no. column carries its own suffix, and the totals are the batch's.
+ */
+export function buildOrderBatchDocument(input: {
+  kind: DocumentKind;
+  orders: OrderSource[];
+  company?: CompanySource | null;
+  profile?: CompanyProfileSource | null;
+  storeName?: string | null;
+  hsnByRef?: Record<string, string | null>;
+}): OrderDocumentModel {
+  const { kind, orders } = input;
+  const priced = showsPrices(kind);
+  const lines = orders.map((order) => {
+    const line = lineOf(order, input.hsnByRef?.[order.ref_no] ?? null);
+    // The PO number is already in the header, so the line's reference column
+    // says which package this is ("1/2"), not the whole ref_no again.
+    const pkg = splitPoNumber(order.ref_no, order.ref_no_base).packageLabel;
+    return pkg ? { ...line, refNo: pkg } : line;
+  });
+  const measured = documentTotals(lines);
+  const totals = priced ? measured : withoutMoney(measured);
+  const first = orders[0] ?? null;
+  const po = first ? splitPoNumber(first.ref_no, first.ref_no_base) : { base: "", packageLabel: null };
+  const currencies = new Set(
+    orders.map((order) => (order.order_currency ?? "").trim()).filter((currency) => !!currency)
+  );
+
+  return {
+    kind,
+    title: DOCUMENT_TITLES[kind],
+    docNo: po.base,
+    packageLabel: orders.length > 1 ? `${orders.length} packages` : po.packageLabel,
+    docDate: first?.order_date ?? "",
+    secondaryNo: first?.marketplace_order_no ?? null,
+    status: null,
+    storeName: input.storeName ?? null,
+    company: companyOf(input.company, input.profile),
+    party: {
+      heading: "Buyer",
+      name: first?.buyer_name_address ?? "",
+      address: first?.destination_country ? `Destination: ${first.destination_country}` : null,
+      contact: first?.contact_no ?? null,
+      destination: first?.destination_country ?? null,
+    },
+    lines,
+    totals,
+    currency: currencies.size === 1 ? Array.from(currencies)[0] : null,
+    photos: orders.flatMap((order) => photosOf(order)).filter((url, index, all) => all.indexOf(url) === index),
+    showPrices: priced,
+    showTaxColumns: showsTaxColumns(kind),
+  };
+}
+
+/**
  * One invoice with all of its orders as lines. The invoice's own buyer is the
  * first order's buyer; a multi-buyer invoice keeps them in the line's reference
  * column instead of inventing a combined name.
