@@ -719,14 +719,34 @@ export function buildDailyAdReport({
 
     // Which country groups to show: every Amazon country that has any spend
     // row or any order in the window (USA first — the shared sheets are
-    // per-country), else the single combined group.
+    // per-country), else the single combined group. When the store has
+    // Meta entries too, the combined "" group is ALWAYS offered as well
+    // (usually first): its Meta columns carry the store's Meta figures,
+    // which a per-country view must keep showing 0 for because a campaign
+    // has no marketplace country. Without it the Meta numbers would have
+    // no visible home at all — the country views would be Meta 0 and the
+    // store total (buildStoreTotals) would be the only place left. The
+    // per-country groups stay Meta-zero and nothing is double-counted:
+    // NORMAL ads/orders keep their country buckets, Meta lives only in
+    // the combined bucket, and `totals` below joins the two without
+    // double-counting (normal figures come from the country groups,
+    // Meta figures come from the combined group).
+    const hasMetaInRange = metaRows.some(
+      (m) => m.store_id === store.id && dateSet.has(m.spend_date)
+    );
     const countries = isAmazon
       ? AMAZON_COUNTRIES.filter((c) =>
           [...spendBy.keys()].some((k) => k.endsWith(`|${c.code}`)) ||
           [...ordersBy.keys()].some((k) => k.endsWith(`|${c.code}`))
         ).map((c) => c.code)
       : [];
-    const groupCodes = isAmazon ? (countries.length > 0 ? countries : [""]) : [""];
+    const groupCodes = isAmazon
+      ? countries.length > 0
+        ? hasMetaInRange
+          ? ["", ...countries]
+          : countries
+        : [""]
+      : [""];
 
     const groups = groupCodes.map((code) => {
       const rows = dateList
@@ -745,7 +765,43 @@ export function buildDailyAdReport({
       };
     });
 
-    const totals = combineTotals(groups.map((g) => g.totals));
+    // Store totals: per-country groups carry normal ads + orders (and every
+    // ""-bucket row for a non-country store). When Meta lives in the ""
+    // bucket (Amazon with Meta), that bucket ALSO carries the country
+    // totals repeated (normal rows add into both the country bucket and
+    // the "" bucket), so simply summing every group's totals would count
+    // normal spend/orders twice. Take normal ads + orders from the union
+    // of country groups (or the "" group when there are no countries) and
+    // Meta figures from the "" group, which is the only bucket they ever
+    // land in. `hasUnconvertedMetaInr` / `hasUnconvertedMetaOther` read
+    // these totals, so the INR/other-currency warnings stay correct too.
+    const countryGroups = groups.filter((g) => g.countryCode !== "");
+    const combinedGroup = groups.find((g) => g.countryCode === "") ?? null;
+    const totals: DailyAdTotals = (() => {
+      if (countryGroups.length === 0) return combineTotals(groups.map((g) => g.totals));
+      const normal = combineTotals(countryGroups.map((g) => g.totals));
+      const out = { ...normal };
+      if (combinedGroup) {
+        const m = combinedGroup.totals;
+        // Reach a reader sees only through the combined view's totals.
+        // Normal spend/orders in that bucket are already in `normal`
+        // (they repeat the country buckets) — never add them again.
+        out.metaViews = m.metaViews;
+        out.metaClicks = m.metaClicks;
+        out.metaCtr = m.metaCtr;
+        out.metaSpendUsd = m.metaSpendUsd;
+        out.metaOrders = m.metaOrders;
+        out.metaSpendInrUnconverted = m.metaSpendInrUnconverted;
+        out.metaSpendOtherUnconverted = m.metaSpendOtherUnconverted.map((x) => ({ ...x }));
+        out.reach = m.reach;
+        out.totalOrders = normal.totalOrders + m.metaOrders;
+        out.totalSpendUsd = normal.spendUsd + m.metaSpendUsd;
+        out.roas = roasOf(normal.revenueUsd, normal.spendUsd + m.metaSpendUsd);
+        out.acos = acosOf(normal.spendUsd + m.metaSpendUsd, normal.revenueUsd);
+        out.hasData = normal.hasData || m.hasData;
+      }
+      return out;
+    })();
     const target = targets[store.id] ?? EMPTY_AD_TARGET;
 
     // Days with an order but no ad entry at all: the report can never be

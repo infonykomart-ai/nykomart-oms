@@ -302,6 +302,84 @@ test("a Meta-only day appears in the sheet even with no marketplace spend row", 
   assert.equal(store.groups[0].rows[0].hasData, true);
 });
 
+test("Amazon Meta lives in the combined view and is not double-counted in store totals", () => {
+  const store = buildDailyAdReport({
+    stores: [{ id: "s1", name: "Amazon USA" }],
+    spendRows: [
+      { store_id: "s1", spend_date: "2026-11-20", country_code: "US", spend_usd: 12, clicks: 10, impressions: 1000, ad_revenue_usd: 200, ad_orders: 2 },
+      { store_id: "s1", spend_date: "2026-11-20", country_code: "CA", spend_usd: 3, clicks: 0, impressions: 250, ad_revenue_usd: 50, ad_orders: 1 },
+    ],
+    orderRows: [
+      order({ id: "us", store_id: "s1", buyer_country: "USA", order_value_usd: 50 }),
+      order({ id: "ca", store_id: "s1", ref_no: "PO-CA", buyer_country: "Canada", order_value_usd: 20 }),
+    ],
+    metaRows: [
+      meta({
+        store_id: "s1",
+        spend_date: "2026-11-20",
+        impressions: 2000,
+        clicks: 200,
+        link_clicks: 50,
+        reach: 900,
+        amount_spent: 900,
+        currency: "INR",
+        meta_purchases: 3,
+      }),
+    ],
+    metaUsdToInr: 90,
+    dates: ["2026-11-20"],
+  })[0];
+  assert.deepEqual(
+    store.groups.map((g) => g.countryCode),
+    ["", "US", "CA"],
+    "the combined group is offered first so the store's Meta figures have a visible home"
+  );
+  const all = store.groups.find((g) => g.countryCode === "")!;
+  const row = all.rows.find((r) => r.date === "2026-11-20")!;
+  // Normal ads/orders repeat into the combined bucket, Meta lives there only.
+  assert.equal(row.spendUsd, 15);
+  assert.equal(row.orders, 2);
+  assert.equal(row.adOrders, 3);
+  assert.equal(row.metaViews, 2000);
+  assert.equal(row.metaClicks, 50);
+  assert.equal(row.metaSpendUsd, 10, "INR 900 at 90 = USD 10");
+  assert.equal(row.reach, 900);
+  assert.equal(row.metaOrders, 3);
+  assert.equal(row.totalOrders, 8, "2 organic + 3 normal ad + 3 Meta");
+  assert.equal(row.totalSpendUsd, 25, "15 normal + 10 Meta USD");
+  // Per-country views stay Meta-zero by design.
+  for (const code of ["US", "CA"] as const) {
+    const g = store.groups.find((x) => x.countryCode === code)!;
+    assert.equal(g.totals.metaViews, 0);
+    assert.equal(g.totals.metaSpendUsd, 0);
+    assert.equal(g.totals.reach, 0);
+  }
+  // Store totals join normal (from countries) + Meta (from combined)
+  // exactly once — the combined bucket's repeated normal figures are not
+  // added a second time.
+  assert.equal(store.totals.spendUsd, 15);
+  assert.equal(store.totals.orders, 2);
+  assert.equal(store.totals.adOrders, 3);
+  assert.equal(store.totals.revenueUsd, 250);
+  assert.equal(store.totals.metaViews, 2000);
+  assert.equal(store.totals.metaSpendUsd, 10);
+  assert.equal(store.totals.reach, 900);
+  assert.equal(store.totals.totalOrders, 8);
+  assert.equal(store.totals.totalSpendUsd, 25);
+  assert.equal(store.totals.roas, 250 / 25);
+});
+
+test("Amazon without Meta entries gets no combined group", () => {
+  const store = buildDailyAdReport({
+    stores: [{ id: "s1", name: "Amazon USA" }],
+    spendRows: [{ store_id: "s1", spend_date: "2026-11-20", country_code: "US", spend_usd: 12 }],
+    orderRows: [],
+    dates: ["2026-11-20"],
+  })[0];
+  assert.deepEqual(store.groups.map((g) => g.countryCode), ["US"]);
+  assert.equal(store.totals.spendUsd, 12);
+});
+
 test("Meta views/clicks/spend/orders stay apart from normal ads and add into totals", () => {
   const store = buildDailyAdReport({
     stores: [{ id: "s1", name: "Etsy NYKO" }],

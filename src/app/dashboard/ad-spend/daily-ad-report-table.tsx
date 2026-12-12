@@ -146,7 +146,7 @@ function StoreSheet({ store }: { store: DailyAdReportStore }) {
         <p className="text-[11px] text-slate-400">{group.label}</p>
       </div>
 
-      {store.isAmazon && store.groups.length > 1 && (
+            {store.isAmazon && store.groups.length > 1 && (
         <div className="mb-2 flex flex-wrap gap-1.5 print:hidden">
           {store.groups.map((g) => {
             const on = g.countryCode === group.countryCode;
@@ -168,7 +168,16 @@ function StoreSheet({ store }: { store: DailyAdReportStore }) {
         </div>
       )}
 
-      <div className="max-h-[32rem] overflow-auto rounded-lg border border-slate-200 print:max-h-none print:overflow-visible">
+      {/* 2026-12-12 — a per-country Amazon view can never show Meta (a campaign
+          has no marketplace country), so when this store DOES carry Meta
+          figures, say where they live instead of showing a quiet Meta 0 that
+          reads like 'no Meta spend'. The combined view is one click away. */}
+      {store.isAmazon && group.countryCode !== "" && (store.totals.metaViews > 0 || store.totals.metaSpendUsd > 0 || store.totals.metaSpendInrUnconverted > 0 || store.totals.metaSpendOtherUnconverted.length > 0 || store.totals.reach > 0) && (
+        <p className="mt-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] text-indigo-900 print:hidden">
+          Meta figures are store-level (a campaign has no Amazon country), so they show under the "All Amazon countries" view — this country view stays Meta 0 by design, nothing is missing.{(store.totals.metaSpendInrUnconverted > 0 || store.totals.metaSpendOtherUnconverted.length > 0) && <> The unconverted Meta amount is named in the warning note at the top of the sheet.</>}
+        </p>
+      )}
+
         <table className="min-w-full border-collapse text-[11px]">
           <SheetHead />
           <tbody className="divide-y divide-slate-100">
