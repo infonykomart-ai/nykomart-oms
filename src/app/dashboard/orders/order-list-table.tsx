@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
-import { deleteOrder, retryOrderStatusMessageAction } from "./actions";
+import { deleteOrder, listPoPackageIds, retryOrderStatusMessageAction } from "./actions";
 import { OrderPhotoThumb } from "./order-photo-thumb";
 import { OrderEditForm, type EditableOrder } from "./order-edit-form";
 import { OrderHoldCancelActions } from "./order-hold-cancel-actions";
@@ -470,7 +470,7 @@ export function OrderListTable({
             {groupCount > 1 && (
               <button
                 type="button"
-                onClick={() => togglePackageGroup(groupKey)}
+                onClick={() => void togglePackageGroup(groupKey, o.company_id, o.store_id ?? null, o.ref_no_base || o.ref_no)}
                 title={
                   allTicked
                     ? `Untick all ${groupCount} packages of ${po.base}`
@@ -885,24 +885,46 @@ export function OrderListTable({
   // package of the same PO (company + store + base number) can be ticked or
   // unticked together from the PO No. cell, so Print Selected gets the whole
   // batch and prints it as ONE sheet.
+  // Built from EVERY loaded row, not the filtered ones: a filter that hides
+  // one package must not stop "all 2" from ticking it.
   const packagesByBase = new Map<string, string[]>();
-  for (const row of filteredOrders) {
+  for (const row of orders) {
     const key = `${row.company_id}|${row.store_id ?? ""}|${row.ref_no_base || row.ref_no}`;
     const ids = packagesByBase.get(key);
     if (ids) ids.push(row.id);
     else packagesByBase.set(key, [row.id]);
   }
-  function togglePackageGroup(key: string) {
-    const ids = packagesByBase.get(key) ?? [];
+  /** Ticks/untick the whole PO. Packages outside the loaded page are fetched. */
+  async function togglePackageGroup(key: string, companyId: string, storeId: string | null, base: string) {
+    const loaded = packagesByBase.get(key) ?? [];
+    const allTicked = loaded.length > 0 && loaded.every((id) => selectedIds.has(id));
+    if (allTicked) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        loaded.forEach((id) => next.delete(id));
+        return next;
+      });
+      return;
+    }
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      const allTicked = ids.length > 0 && ids.every((id) => next.has(id));
-      for (const id of ids) {
-        if (allTicked) next.delete(id);
-        else next.add(id);
-      }
+      loaded.forEach((id) => next.add(id));
       return next;
     });
+    // 2026-12-12 — the list loads a limited number of rows; ask the server for
+    // the rest of the batch so Print Selected never prints half a PO.
+    try {
+      const ids = await listPoPackageIds(companyId, storeId, base);
+      if (ids.length) {
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          ids.forEach((id) => next.add(id));
+          return next;
+        });
+      }
+    } catch {
+      // Keep the loaded selection; a failed lookup must not clear it.
+    }
   }
 
   const printSelectedHref = `/dashboard/orders/print?ids=${Array.from(selectedIds).join(",")}`;

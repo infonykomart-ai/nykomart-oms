@@ -5,7 +5,7 @@
 // this folder) is the new "panel"; createOrder/markOrderWhatsAppSent stay
 // in ../new/actions.ts (still imported from there — the file boundary is
 // just where each action was first written, not a hard module wall).
-import { requireCapability, type AuthedEmployee } from "@/lib/auth/require-capability";
+import { getAuthedEmployee, requireCapability, type AuthedEmployee } from "@/lib/auth/require-capability";
 import { createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { releaseOrderStock, reserveOrderStockOnConfirm } from "@/lib/inventory/order-stock";
 import { computeCurrencyConversion } from "@/lib/orders/currency";
@@ -1534,4 +1534,27 @@ export async function deleteOrderRefund(refundId: string): Promise<OrderRefundDe
   revalidatePath("/dashboard/documents");
   revalidatePath("/dashboard/inventory");
   return { error: null, success: true };
+}
+
+// 2026-12-12 — "ek PO ke saare packages ek click me select ho jayein": the
+// Orders list only holds a page of rows, so it asks the server for every
+// order id of one batch (same company + store + base PO). Read-only.
+export async function listPoPackageIds(
+  companyId: string,
+  storeId: string | null,
+  refNoBase: string
+): Promise<string[]> {
+  const base = refNoBase.trim();
+  if (!base) return [];
+  const employee = await getAuthedEmployee();
+  if (!employee.companyIds.includes(companyId)) return [];
+  const supabase = createServiceRoleClientUnchecked();
+  let query = supabase
+    .from("orders")
+    .select("id, ref_no_base")
+    .eq("company_id", companyId)
+    .eq("ref_no_base", base);
+  query = storeId ? query.eq("store_id", storeId) : query.is("store_id", null);
+  const { data } = await query;
+  return (data ?? []).map((row) => row.id);
 }

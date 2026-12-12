@@ -151,6 +151,7 @@ export function buildRangeReport({
   storeNamesById = new Map<string, string>(),
   leaveTypeNamesById = new Map<string, string>(),
   leaveRequestsByEmployee = new Map<string, RangeLeaveRequest[]>(),
+  approvedLeaveDatesByEmployee = new Map<string, Set<string>>(),
 }: {
   reportKey: RangeReportKey;
   startDate: string; // YYYY-MM-DD, inclusive
@@ -166,6 +167,10 @@ export function buildRangeReport({
   leaveTypeNamesById?: Map<string, string>;
   /** leave report: employee → leave_requests already overlapping [startDate..endDate]. */
   leaveRequestsByEmployee?: Map<string, RangeLeaveRequest[]>;
+  /** 2026-12-12 — "LEAVE PAR HONE PAR VO BHI MARK SHOW HOYE": approved leave
+   * days per employee. A leave day with no attendance row is Leave, not Absent,
+   * in every report that classifies days. */
+  approvedLeaveDatesByEmployee?: Map<string, Set<string>>;
 }): { columns: ReportColumnDef[]; rows: ReportRow[] } {
   const byEmployeeDate = new Map<string, Map<string, AttendanceRow>>();
   for (const row of attendanceRows) {
@@ -205,6 +210,10 @@ export function buildRangeReport({
       for (let i = rowStart; i < rows.length; i++) rows[i].department = emp.department;
     };
     const attByDate = byEmployeeDate.get(emp.id) ?? new Map<string, AttendanceRow>();
+    // 2026-12-12 — approved leave fills in days that never got an attendance
+    // row, so the day engine says Leave instead of Absent. A real attendance
+    // row (a punch, or a manual status) still wins.
+    const leaveDates = approvedLeaveDatesByEmployee.get(emp.id) ?? new Set<string>();
 
     // Every in-range day for this employee, classified by the shared engine.
     const days: { date: string; category: DayCategory }[] = [];
@@ -214,7 +223,11 @@ export function buildRangeReport({
         month,
         weeklyOffDays: weeklyOffDaysByCompany.get(emp.company_id) ?? [],
         holidayDates: holidayDatesByCompany.get(emp.company_id) ?? new Set(),
-        attendanceByDate: new Map(Array.from(attByDate.entries()).map(([d, r]) => [d, { status: r.status }])),
+        attendanceByDate: (() => {
+          const byDate = new Map(Array.from(attByDate.entries()).map(([d, r]) => [d, { status: r.status }]));
+          for (const d of leaveDates) if (!byDate.has(d)) byDate.set(d, { status: "Leave" });
+          return byDate;
+        })(),
         todayStr,
         joinDate: emp.date_of_joining,
         leaveDate: emp.date_of_leaving ?? null,

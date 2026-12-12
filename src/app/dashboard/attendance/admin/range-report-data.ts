@@ -11,7 +11,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import type { EmployeeRow } from "@/lib/db/employee-row";
-import { todayIST } from "@/lib/attendance/ist-date";
+import { addDaysToDateStr, todayIST } from "@/lib/attendance/ist-date";
 import { buildRangeReport, type RangeReportKey, type RangeLeaveRequest } from "@/lib/attendance/range-report";
 import type { AttendanceRow, ReportColumnDef, ReportEmployee, ReportRow } from "@/lib/attendance/monthly-report";
 import type { requireCapability } from "@/lib/auth/require-capability";
@@ -176,7 +176,7 @@ export async function loadRangeReport({
   };
 
   const employeeIdsForQuery = reportEmployees.map((e) => e.id);
-  const [attResult, { data: companyHolidaysRaw }, { data: globalHolidaysRaw }, { data: storesRaw }, { data: leaveTypesRaw }, { data: leaveRequestsRaw }] = await Promise.all([
+  const [attResult, { data: companyHolidaysRaw }, { data: globalHolidaysRaw }, { data: storesRaw }, { data: leaveTypesRaw }, { data: leaveRequestsRaw }, { data: approvedLeavesRaw }] = await Promise.all([
     employeeIdsForQuery.length
       ? fetchAttendancePaged(employeeIdsForQuery, startDate, endDate)
       : Promise.resolve({ rows: [] as AttendanceRow[], error: null }),
@@ -202,6 +202,18 @@ export async function loadRangeReport({
           .lte("from_date", endDate)
           .gte("to_date", startDate)
       : Promise.resolve({ data: [] as RangeLeaveRequest[] }),
+    // 2026-12-12 — "LEAVE PAR HONE PAR VO BHI MARK SHOW HOYE": approved leave
+    // days for EVERY report, not just the Leave report. Without them the day
+    // engine sees no attendance row and calls the day Absent.
+    effectiveCompanyIds.length
+      ? supabase
+          .from("leave_requests")
+          .select("employee_id, from_date, to_date")
+          .in("company_id", effectiveCompanyIds)
+          .eq("status", "Approved")
+          .lte("from_date", endDate)
+          .gte("to_date", startDate)
+      : Promise.resolve({ data: [] as { employee_id: string; from_date: string; to_date: string }[] }),
   ]);
 
   const base = {
@@ -220,6 +232,19 @@ export async function loadRangeReport({
     holidayDatesByCompany.get(h.company_id)?.add(h.holiday_date);
   }
 
+  // Expand each approved leave into the dates it covers (only the in-range
+  // ones), keyed by employee — the shape buildRangeReport wants.
+  const approvedLeaveDatesByEmployee = new Map<string, Set<string>>();
+  for (const leave of (approvedLeavesRaw ?? []) as { employee_id: string; from_date: string; to_date: string }[]) {
+    const dates = approvedLeaveDatesByEmployee.get(leave.employee_id) ?? new Set<string>();
+    let day = leave.from_date;
+    // Bounded so a bad row (to_date far away) cannot loop forever.
+    for (let guard = 0; day <= leave.to_date && guard < 400; guard++, day = addDaysToDateStr(day, 1)) {
+      if (day >= startDate && day <= endDate) dates.add(day);
+    }
+    approvedLeaveDatesByEmployee.set(leave.employee_id, dates);
+  }
+
   const { columns, rows } = buildRangeReport({
     reportKey,
     startDate,
@@ -234,6 +259,7 @@ export async function loadRangeReport({
     storeNamesById: new Map((storesRaw ?? []).map((s) => [s.id, s.name])),
     leaveTypeNamesById: new Map((leaveTypesRaw ?? []).map((t) => [t.id, t.name])),
     leaveRequestsByEmployee: groupLeaveRequests(leaveRequestsRaw ?? []),
+    approvedLeaveDatesByEmployee,
   });
 
   return { error: null, columns, rows, ...base };

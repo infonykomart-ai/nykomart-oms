@@ -11,7 +11,7 @@
 // (so the two halves of the page always describe the same day and scope).
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
-import { addDaysToDateStr, todayIST } from "@/lib/attendance/ist-date";
+import { addDaysToDateStr, istDayOfWeek, todayIST } from "@/lib/attendance/ist-date";
 import { buildOmsDailyReport, type EmployeeOmsDay, type OmsDayMetrics } from "@/lib/reports/oms-daily";
 
 const DATE_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
@@ -243,11 +243,37 @@ export async function OmsDaySection({ searchParams }: { searchParams: Promise<SP
       : authed.companyIds;
   const employeeIds = list(sp.employeeIds);
 
-  const report = await buildOmsDailyReport(createServiceRoleClientUnchecked(), {
+  const db = createServiceRoleClientUnchecked();
+  const report = await buildOmsDailyReport(db, {
     companyIds,
     date,
     employeeIds: employeeIds.length > 0 ? employeeIds : null,
   });
+
+  // 2026-12-12 — a Sunday (or a declared holiday) has no OMS work to show. The
+  // empty state must say that plainly instead of the amber "nothing was
+  // recorded" warning, which read like a missing report.
+  const [{ data: companyRows }, { data: holidayRows }] = await Promise.all([
+    companyIds.length ? db.from("companies").select("id, weekly_off_days").in("id", companyIds) : Promise.resolve({ data: [] }),
+    companyIds.length
+      ? db
+          .from("holidays")
+          .select("company_id")
+          .or(`company_id.is.null,company_id.in.(${companyIds.join(",")})`)
+          .eq("holiday_date", date)
+      : Promise.resolve({ data: [] }),
+  ]);
+  const dow = istDayOfWeek(date);
+  const companiesWithOff = (companyRows ?? []).filter((c) =>
+    (((c as { weekly_off_days: number[] | null }).weekly_off_days ?? []) as number[]).map(Number).includes(dow)
+  );
+  const allCompaniesOff = (companyRows ?? []).length > 0 && companiesWithOff.length === (companyRows ?? []).length;
+  const isHoliday = (holidayRows ?? []).length > 0;
+  const weekdayName = new Date(`${date}T12:00:00+05:30`).toLocaleDateString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    weekday: "long",
+  });
+  const offLabel = isHoliday ? "Holiday" : allCompaniesOff ? "Weekly off" : null;
 
   const totals = report.employees.reduce(
     (acc, row) => ({
@@ -293,10 +319,19 @@ export async function OmsDaySection({ searchParams }: { searchParams: Promise<SP
       </div>
 
       {report.employees.length === 0 ? (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-          No employee OMS activity was recorded for {date}. Pick another date above, or make sure the activity
-          capture migration is applied. New actions appear here automatically — nothing is typed in.
-        </div>
+        offLabel ? (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
+            <strong>
+              {weekdayName}, {date} — {offLabel}.
+            </strong>{" "}
+            No OMS work is expected on this day, so no daily report is missing.
+          </div>
+        ) : (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+            No employee OMS activity was recorded for {date}. Pick another date above, or make sure the activity
+            capture migration is applied. New actions appear here automatically — nothing is typed in.
+          </div>
+        )
       ) : (
         <div className="space-y-4">
           {report.employees.map((row) => (

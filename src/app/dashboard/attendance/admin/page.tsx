@@ -117,7 +117,7 @@ export default async function AttendanceAdminPage({
         ? departmentEmployeeIds
         : ["00000000-0000-0000-0000-000000000000"];
 
-  const [{ data: teamEmployees }, { data: attendanceRows }, { data: holidays }, { data: dailyLogs }, { data: pendingWorkRows }, { data: completionRows }, { data: roles }, { data: roleTemplates }] = await Promise.all([
+  const [{ data: teamEmployees }, { data: attendanceRows }, { data: holidays }, { data: dailyLogs }, { data: pendingWorkRows }, { data: completionRows }, { data: roles }, { data: roleTemplates }, { data: approvedLeaves }] = await Promise.all([
     // date_of_leaving arrives with db/2026-12-09a — retry without it on a
     // database where that file has not been run yet.
     tolerateMissingColumnRead((withLeaving) =>
@@ -215,6 +215,17 @@ export default async function AttendanceAdminPage({
       .eq("scope", "role")
       .order("role_name")
       .order("sort_order"),
+    // 2026-12-12 — "LEAVE PAR HONE PAR VO BHI MARK SHOW HOYE": approved leave
+    // is a Leave day even when no attendance row was written for it, so the
+    // team table must not count it as Absent (and Sunday stays Week Off).
+    supabase
+      .from("leave_requests")
+      .select("employee_id, from_date, to_date")
+      .eq("company_id", selectedCompanyId)
+      .eq("status", "Approved")
+      .lte("from_date", monthEnd)
+      .gte("to_date", monthStart)
+      .returns<{ employee_id: string; from_date: string; to_date: string }[]>(),
   ]);
 
   const employeeName = new Map((teamEmployees ?? []).map((e) => [e.id, e.name]));
@@ -261,6 +272,16 @@ export default async function AttendanceAdminPage({
   for (const r of attendanceRows ?? []) {
     if (!rowsByEmployee.has(r.employee_id)) rowsByEmployee.set(r.employee_id, new Map());
     rowsByEmployee.get(r.employee_id)!.set(r.attendance_date, { status: r.status });
+  }
+  // Approved leave fills the days that have no attendance row (a real row, a
+  // punch or a manual status, still wins).
+  for (const leave of (approvedLeaves ?? []) as { employee_id: string; from_date: string; to_date: string }[]) {
+    const map = rowsByEmployee.get(leave.employee_id) ?? new Map<string, { status: string | null }>();
+    let day = leave.from_date;
+    for (let guard = 0; day <= leave.to_date && guard < 400; guard++, day = addDaysToDateStr(day, 1)) {
+      if (day >= monthStart && day <= monthEnd && !map.has(day)) map.set(day, { status: "Leave" });
+    }
+    rowsByEmployee.set(leave.employee_id, map);
   }
 
   const teamSummary = (teamEmployees ?? []).map((e) => {
