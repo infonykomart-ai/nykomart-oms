@@ -8,6 +8,8 @@
 // called — are all unit-tested without a database
 // (order-document.test.ts).
 
+import { splitPoNumber } from "@/lib/orders/po-number";
+
 export const DOCUMENT_KINDS = ["order", "invoice", "tax-invoice", "packing-list"] as const;
 export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
 
@@ -108,6 +110,9 @@ export type OrderDocumentModel = {
   kind: DocumentKind;
   title: string;
   docNo: string;
+  /** 2026-12-12 — "1/2" when this order is one package of a buyer batch; the
+   *  PO number (docNo) is the shared base, never the suffixed ref_no. */
+  packageLabel: string | null;
   docDate: string;
   /** Master invoice no. / marketplace order no., when one exists. */
   secondaryNo: string | null;
@@ -137,6 +142,8 @@ export type CompanyProfileSource = {
 
 export type OrderSource = {
   ref_no: string;
+  /** Shared PO number of a buyer batch (optional — see po-number.ts). */
+  ref_no_base?: string | null;
   order_date: string;
   buyer_name_address?: string | null;
   contact_no?: string | null;
@@ -219,7 +226,11 @@ export function buildOrderDocument(input: {
   return {
     kind,
     title: DOCUMENT_TITLES[kind],
-    docNo: kind === "order" ? order.ref_no : input.invoice?.invoice_no ?? order.ref_no,
+    docNo:
+      kind === "order"
+        ? splitPoNumber(order.ref_no, order.ref_no_base).base
+        : input.invoice?.invoice_no ?? splitPoNumber(order.ref_no, order.ref_no_base).base,
+    packageLabel: kind === "order" ? splitPoNumber(order.ref_no, order.ref_no_base).packageLabel : null,
     docDate: kind === "order" ? order.order_date : input.invoice?.invoice_date ?? order.order_date,
     secondaryNo: input.invoice?.master_invoice_no ?? order.marketplace_order_no ?? null,
     status: order.status ?? null,
@@ -272,6 +283,7 @@ export function buildInvoiceDocument(input: {
     kind,
     title: DOCUMENT_TITLES[kind],
     docNo: invoice.invoice_no,
+    packageLabel: null,
     docDate: invoice.invoice_date,
     secondaryNo: invoice.master_invoice_no ?? null,
     status: null,

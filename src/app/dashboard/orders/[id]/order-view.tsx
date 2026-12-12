@@ -6,6 +6,7 @@ import { VendorAssignmentSection } from "./vendor-assignment-section";
 import { RefundEntryActions } from "@/app/dashboard/returns/refund-entry-actions";
 import { composeBuyerNameAndAddress } from "@/lib/compose-buyer-address";
 import { formatIST } from "@/lib/format-ist";
+import { splitPoNumber } from "@/lib/orders/po-number";
 import { FlagErrorButton } from "./flag-error-button";
 import { ShippingDetailsForm } from "./shipping-details-form";
 import { OrderHoldCancelActions } from "../order-hold-cancel-actions";
@@ -43,6 +44,10 @@ const statusLabels: Record<string, string> = {
 export type Order = {
   id: string;
   ref_no: string;
+  /** 2026-12-12 — shared PO number of a buyer batch (optional: older rows
+   *  and the detail loader's "*" read both provide it, but nothing here
+   *  depends on it being present). */
+  ref_no_base?: string | null;
   order_date: string;
   po_date: string | null;
   delivery_date: string | null;
@@ -202,6 +207,9 @@ export function OrderPrintSheet({
    * printed sheet and its PDF carry the same shipping facts as the page. */
   shipment?: OrderDispatchSummary | null;
 }) {
+  // 2026-12-12 — one PO per buyer batch: the base number is printed, the
+  // package suffix is a small badge. The stored ref_no itself is untouched.
+  const po = splitPoNumber(order.ref_no, order.ref_no_base);
   const rate = Number(order.order_value_original || 0) / (order.qty || 1);
   // 2026-11-02 — Stair Rug: qty stays the total piece count, but the sheet
   // also says how those pieces were ordered and how much area that is.
@@ -237,14 +245,28 @@ export function OrderPrintSheet({
             </div>
             <div className="text-right">
               <div className="text-sm font-bold tracking-wide">ORDER DETAIL</div>
-              <div className="mt-1 text-[11px] text-slate-600">{order.ref_no}</div>
+              <div className="mt-1 text-[11px] text-slate-600">
+                {po.base}
+                {po.packageLabel && (
+                  <span className="ml-1 rounded bg-slate-100 px-1 py-0.5 text-[9px] font-semibold text-slate-500">
+                    {po.packageLabel}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
           <div className="mb-3 grid grid-cols-2 gap-4 border-b border-slate-300 pb-3">
             <div>
               <div className="font-semibold">PO/RF/RG No.</div>
-              <div>{order.ref_no}</div>
+              <div>
+                {po.base}
+                {po.packageLabel && (
+                  <span className="ml-1 rounded bg-slate-100 px-1 py-0.5 text-[9px] font-semibold text-slate-500">
+                    {po.packageLabel}
+                  </span>
+                )}
+              </div>
               {order.marketplace_order_no && (
                 <div className="mt-1 text-[10px] text-slate-500">Marketplace Order No.: {order.marketplace_order_no}</div>
               )}

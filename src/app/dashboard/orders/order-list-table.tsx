@@ -15,6 +15,7 @@ import { A4Dialog } from "@/components/a4-dialog";
 import type { OrderStatusSummary } from "@/lib/orders/order-status-summary";
 import { BulkVendorAssignBar } from "./bulk-vendor-assign-bar";
 import { formatISTShort } from "@/lib/format-ist";
+import { splitPoNumber } from "@/lib/orders/po-number";
 // 2026-12-12 — "agar koi entry galat ho jati hai to usko delete karne ka
 // option bhi ho edit ka option bhi ho": the same Edit / Delete row actions the
 // order page already shows, now on the Orders hub's refund lines too.
@@ -52,6 +53,8 @@ export type OrderListRefund = {
 type OrderRow = EditableOrder & {
   company_id: string;
   store_id: string;
+  /** 2026-12-12 — the shared PO number of a buyer batch (see po-number.ts). */
+  ref_no_base: string | null;
   whatsapp_sent_at: string | null;
   invoice_id: string | null;
   entry_timestamp: string;
@@ -427,8 +430,22 @@ export function OrderListTable({
       label: "PO No.",
       filter: "text",
       tdClass: "whitespace-nowrap font-semibold text-slate-900",
+      // The filter still matches the FULL stored ref_no (and therefore the
+      // base too, since it is a prefix) — only the display is split.
       filterValue: (o) => o.ref_no ?? "",
-      cell: (o) => o.ref_no,
+      cell: (o) => {
+        const po = splitPoNumber(o.ref_no, o.ref_no_base);
+        return (
+          <span className="inline-flex items-center gap-1">
+            <span>{po.base}</span>
+            {po.packageLabel && (
+              <span className="rounded bg-slate-100 px-1 py-0.5 text-[10px] font-medium text-slate-500">
+                {po.packageLabel}
+              </span>
+            )}
+          </span>
+        );
+      },
     },
     {
       key: "poDate",

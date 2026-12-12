@@ -18,6 +18,9 @@ import { toPdfImageSources } from "./photo-data";
 
 function headerFor(model: OrderDocumentModel): A4Header {
   const meta = [
+    // 2026-12-12 — the PO number is the shared base; the package suffix is
+    // shown beside it, never merged into the number.
+    model.packageLabel ? { label: "Package", value: model.packageLabel } : null,
     model.company.gstin ? { label: "GSTIN", value: model.company.gstin } : null,
     model.secondaryNo ? { label: "Master / Ref", value: model.secondaryNo } : null,
     model.status ? { label: "Order status", value: model.status } : null,
