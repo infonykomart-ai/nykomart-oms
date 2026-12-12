@@ -34,8 +34,6 @@ export type MetaData = {
   pendingTotals: SpendTotals;
   daily: MetaDailyPoint[];
   campaignSummaries: MetaCampaignSummary[];
-  attributedRevenueInr: number | null;
-  attributedOrders: number | null;
   /** 2026-12-12 — per-store OMS orders vs APPROVED Meta spend (ROAS/CPA).
    *  Store + effective-date join: orders carry no click/UTM marker.
    *  Company-wide spend keeps its own row (storeId null). */
@@ -77,8 +75,6 @@ export async function loadMetaData(
     pendingTotals: EMPTY_TOTALS,
     daily: [],
     campaignSummaries: [],
-    attributedRevenueInr: null,
-    attributedOrders: null,
     storeRoas: [],
     revenueUsdToInr: null,
   };
@@ -135,7 +131,6 @@ export async function loadMetaData(
   const visibleCampaigns = (campaignsRes.data ?? []).filter(
     (c) => !storeScope || canAccessMetaStore(c.store_id, storeScope),
   );
-  const visibleCampaignIds = new Set(visibleCampaigns.map((c) => c.id));
 
   const allEntries = entriesRes.data ?? [];
   type EntryDbRow = (typeof allEntries)[number];
@@ -256,35 +251,6 @@ export async function loadMetaData(
     endDate: c.end_date,
   }));
 
-  // Attribution is optional at this stage — the table exists but is empty.
-  // A failure here must not blank the spend screens.
-  let attributedRevenueInr: number | null = null;
-  let attributedOrders: number | null = null;
-  try {
-    const { data: attributions, error } = await supabase
-      .from("ad_order_attributions")
-      .select("revenue_inr, status, campaign_id")
-      .in("company_id", companyIds)
-      .eq("status", "ACTIVE");
-    if (!error && attributions) {
-      // 2026-12-12 — attribution money follows the same Store Access scope,
-      // through the campaign it belongs to (the attribution row itself has
-      // no store column).
-      const scopedAttributions = storeScope
-        ? attributions.filter((a) => visibleCampaignIds.has(a.campaign_id))
-        : attributions;
-      attributedOrders = scopedAttributions.length;
-      attributedRevenueInr = scopedAttributions.reduce((s, a) => s + Number(a.revenue_inr ?? 0), 0);
-      // An empty attribution list means "not connected yet", not "zero revenue".
-      if (attributedOrders === 0) {
-        attributedRevenueInr = null;
-        attributedOrders = null;
-      }
-    }
-  } catch {
-    // leave null — the dashboard says "not connected"
-  }
-
   // 2026-12-12 — per-store ROAS/CPA: OMS orders joined to spend by store +
   // effective date (po_date ?? order_date). Orders are read for the SAME
   // visible stores as the spend scope above — a restricted login never
@@ -373,8 +339,6 @@ export async function loadMetaData(
     pendingTotals,
     daily: Array.from(dailyMap.values()).sort((a, b) => (a.date < b.date ? -1 : 1)),
     campaignSummaries: Array.from(campaignMap.values()).sort((a, b) => b.totalInr - a.totalInr),
-    attributedRevenueInr,
-    attributedOrders,
     storeRoas,
     revenueUsdToInr: usdToInr,
   };

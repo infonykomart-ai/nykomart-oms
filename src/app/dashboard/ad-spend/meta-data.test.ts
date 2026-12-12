@@ -163,12 +163,6 @@ const ENTRIES = [
   }), // company-wide — must never reach a restricted total
 ];
 
-const ATTRIBUTIONS = [
-  { campaign_id: "campaign-mine", revenue_inr: 2000, status: "ACTIVE" },
-  { campaign_id: "campaign-theirs", revenue_inr: 9000, status: "ACTIVE" },
-  { campaign_id: "campaign-wide", revenue_inr: 5000, status: "ACTIVE" },
-];
-
 // 2026-12-12 — OMS orders for the per-store ROAS roll-up. Rate is passed
 // as 100 (₹ per $1), so revenue numbers are easy to verify by hand:
 //   mine   PO-M1 $100 + PO-M2-1/2 $50 + PO-M2-2/2 $50 → 2 orders, ₹20,000
@@ -187,7 +181,6 @@ const TABLES: Record<string, Record<string, unknown>[]> = {
   stores: STORES,
   ad_spend_entries: ENTRIES,
   employees: [{ id: CREATOR, name: "Casey" }],
-  ad_order_attributions: ATTRIBUTIONS,
   orders: ORDERS,
 };
 
@@ -282,10 +275,6 @@ test("restricted employee: no other-store or company-wide row anywhere", async (
   assert.deepEqual(data.campaigns.map((c) => c.id), ["campaign-mine"]);
   assert.deepEqual(data.campaignRows.map((c) => c.id), ["campaign-mine"]);
 
-  // Attributed revenue/orders follow the campaign scope: 2000, not 16000.
-  assert.equal(data.attributedRevenueInr, 2000);
-  assert.equal(data.attributedOrders, 1);
-
   // The ad account itself stays listed (company-level setup, not a number).
   assert.deepEqual(data.accounts.map((a) => a.id), [ACCOUNT]);
 });
@@ -301,8 +290,6 @@ test("report-all login: every store and the company-wide campaign count", async 
     data.campaigns.map((c) => c.id).sort(),
     ["campaign-mine", "campaign-theirs", "campaign-wide"],
   );
-  assert.equal(data.attributedRevenueInr, 16000);
-  assert.equal(data.attributedOrders, 3);
 });
 
 test("legacy entry rows take their campaign's store for scoping", async () => {
