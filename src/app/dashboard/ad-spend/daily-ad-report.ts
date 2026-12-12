@@ -52,13 +52,15 @@ export type DailyAdOrderRow = {
 
 /**
  * One day's Meta (Facebook/Instagram) figures for one store, from
- * ad_spend_entries. Money is in the entry's own currency (usually USD) —
- * the sheet is USD, so the builder only counts USD entries here (INR
- * entries belong to the Meta dashboard ₹ totals). Reach is a count of
- * people, never converted. REJECTED rows never reach the builder (same
- * rule as meta-data.ts daily/campaign roll-ups). Store is resolved from
- * the campaign's store_id at load time (page.tsx), so a Meta-only day
- * still shows in this sheet for the right store.
+ * ad_spend_entries. Money is in the entry's own currency (usually USD).
+ * The sheet is USD, so the builder converts INR entries at the live rate
+ * the page passes in (`metaUsdToInr`); when no rate is available the INR
+ * amount is kept apart (metaSpendInrUnconverted) and flagged, never
+ * silently dropped and never added as if it were rupees= dollars.
+ * Reach is a count of people, never converted. REJECTED rows never reach
+ * the builder (same rule as meta-data.ts daily/campaign roll-ups). Store
+ * is resolved from the campaign's store_id at load time (page.tsx), so a
+ * Meta-only day still shows in this sheet for the right store.
  */
 export type DailyAdMetaRow = {
   store_id: string;
@@ -98,6 +100,11 @@ export type DailyAdReportRow = {
   metaCtr: number;
   metaSpendUsd: number;
   metaOrders: number;
+  /** INR Meta spend that could NOT be converted to USD (no live rate was
+   *  passed in). Kept out of every USD figure — including ROAS spend —
+   *  and shown separately with a warning, so the USD totals are never
+   *  quietly inflated. 0 whenever the conversion happened. */
+  metaSpendInrUnconverted: number;
   /** Meta reach for the day. A count, never converted;
    *  0 when no Meta entry exists for that store/day. */
   reach: number;
@@ -162,6 +169,10 @@ export type DailyAdReportStore = {
   missingEntryDates: string[];
   /** Only when the store has a monthly budget target. */
   pacing: DailyAdPacing | null;
+  /** True when this store has INR Meta spend that could not be converted
+   *  (no live rate reached the builder). The sheet then carries a visible
+   *  note with the unconverted ₹ amount instead of a quiet $0. */
+  hasUnconvertedMetaInr: boolean;
   target: DailyAdTarget;
   /** At most 5 per store / group. */
   anomalies: DailyAdAnomaly[];
@@ -177,6 +188,7 @@ type SpendAgg = {
   metaClicks: number;
   metaSpend: number;
   metaOrders: number;
+  metaSpendInrUnconverted: number;
   visits: number;
   etsyVisitsDaily: number;
   revenue: number;
@@ -196,6 +208,7 @@ const emptySpend = (): SpendAgg => ({
   metaClicks: 0,
   metaSpend: 0,
   metaOrders: 0,
+  metaSpendInrUnconverted: 0,
   visits: 0,
   etsyVisitsDaily: 0,
   revenue: 0,
@@ -303,6 +316,7 @@ function makeRow(date: string, spend: SpendAgg, order: OrderAgg, channel: StoreC
     metaCtr: ctrPct(spend.metaClicks, spend.metaViews),
     metaSpendUsd: spend.metaSpend,
     metaOrders: spend.metaOrders,
+    metaSpendInrUnconverted: spend.metaSpendInrUnconverted,
     reach: spend.reach,
     roas: roasOf(revenue, spendUsd + spend.metaSpend),
     acos: acosOf(spendUsd + spend.metaSpend, revenue),
@@ -311,6 +325,7 @@ function makeRow(date: string, spend: SpendAgg, order: OrderAgg, channel: StoreC
       order.amount !== 0 ||
       spend.spend !== 0 ||
       spend.metaSpend !== 0 ||
+      spend.metaSpendInrUnconverted !== 0 ||
       spend.budget !== 0 ||
       spend.clicks !== 0 ||
       spend.views !== 0 ||
@@ -361,6 +376,7 @@ function blankTotals(): DailyAdTotals {
     metaCtr: 0,
     metaSpendUsd: 0,
     metaOrders: 0,
+    metaSpendInrUnconverted: 0,
     reach: 0,
     roas: 0,
     acos: 0,
@@ -389,6 +405,7 @@ function sumRows(rows: DailyAdReportRow[], channel: StoreChannel): DailyAdTotals
     totals.metaClicks += r.metaClicks;
     totals.metaSpendUsd += r.metaSpendUsd;
     totals.metaOrders += r.metaOrders;
+    totals.metaSpendInrUnconverted += r.metaSpendInrUnconverted;
     totals.reach += r.reach;
     if (channel === "etsy") {
       if (r.revenueUsd !== 0) totals.revenueUsd = r.revenueUsd;
@@ -425,6 +442,7 @@ export function combineTotals(list: DailyAdTotals[]): DailyAdTotals {
     out.metaClicks += t.metaClicks;
     out.metaSpendUsd += t.metaSpendUsd;
     out.metaOrders += t.metaOrders;
+    out.metaSpendInrUnconverted += t.metaSpendInrUnconverted;
     out.reach += t.reach;
     out.revenueUsd += t.revenueUsd;
   }
@@ -536,6 +554,7 @@ export function buildDailyAdReport({
   spendRows,
   orderRows,
   metaRows = [],
+  metaUsdToInr = null,
   dates,
   today,
   days = 30,
@@ -547,6 +566,7 @@ export function buildDailyAdReport({
   /** Meta reach per store/day (ad_spend_entries). Optional — older callers
    *  pass nothing and get reach 0 everywhere, exactly as before. */
   metaRows?: DailyAdMetaRow[];
+  metaUsdToInr?: number | null;
   dates?: string[];
   today?: string;
   days?: number;
@@ -591,10 +611,16 @@ export function buildDailyAdReport({
     // store the campaign has no marketplace country, so its numbers go to
     // the combined "" bucket only (the store total still shows them); a
     // country-specific group simply shows 0 for Meta. The existing
-    // spend/views/clicks/CTR maths above is untouched. Only USD entries
-    // count here: Meta money in other currencies stays on the Meta
-    // dashboard ₹ totals, never mixed into this USD sheet. Views come from
+    // spend/views/clicks/CTR maths above is untouched. Views come from
     // impressions, clicks from link clicks (fallback: all clicks).
+    // Money: USD entries add as-is. INR entries are converted at the live
+    // rate the page passes in, so they count in META SPEND, TOTAL SPEND and
+    // the ROAS spend. When no rate is available the INR amount goes to
+    // metaSpendInrUnconverted and the row is flagged (hasUnconvertedMetaInr)
+    // — it is shown separately and never added to a USD figure, so ROAS
+    // cannot look inflated only because the rate was missing.
+    const usableRate =
+      metaUsdToInr !== null && Number.isFinite(metaUsdToInr) && metaUsdToInr > 0 ? metaUsdToInr : null;
     for (const m of metaRows) {
       if (m.store_id !== store.id || !dateSet.has(m.spend_date)) continue;
       const key = `${m.spend_date}|`;
@@ -603,8 +629,16 @@ export function buildDailyAdReport({
       agg.metaViews += Number(m.impressions ?? 0);
       agg.metaClicks += Number(m.link_clicks ?? m.clicks ?? 0);
       agg.metaOrders += Number(m.meta_purchases ?? 0);
-      if ((m.currency ?? "USD").toUpperCase() === "USD") {
-        agg.metaSpend += Number(m.amount_spent ?? 0);
+      const amount = Number(m.amount_spent ?? 0);
+      const currency = (m.currency ?? "USD").toUpperCase();
+      if (currency === "USD") {
+        agg.metaSpend += amount;
+      } else if (currency === "INR") {
+        if (usableRate !== null) {
+          agg.metaSpend += amount / usableRate;
+        } else {
+          agg.metaSpendInrUnconverted += amount;
+        }
       }
       spendBy.set(key, agg);
     }
@@ -669,6 +703,7 @@ export function buildDailyAdReport({
       totals,
       missingEntryDates,
       pacing: buildPacing({ budgetUsd: target.monthlyBudgetUsd, spendUsd: totals.spendUsd, dates: dateList }),
+      hasUnconvertedMetaInr: totals.metaSpendInrUnconverted > 0,
       target,
       anomalies: groups.flatMap((g) => findAnomalies(g.rows)).slice(0, 5),
     };

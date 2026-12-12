@@ -443,6 +443,7 @@ export function DailyAdReport({
   spendRows,
   orderRows,
   metaRows = [],
+  metaUsdToInr = null,
   dates,
   month,
   range = null,
@@ -457,7 +458,9 @@ export function DailyAdReport({
   stores: { id: string; name: string; company_id?: string; companyName?: string }[];
   spendRows: DailyAdSpendRow[];
   orderRows: DailyAdOrderRow[];
-  /** Meta reach per store/day — optional, defaults to none (reach 0). */
+  /** Live 1-USD-in-INR (page.tsx). Converts INR Meta entries into the USD
+   *  sheet; null keeps them separate with a warning note. */
+  metaUsdToInr?: number | null;
   metaRows?: DailyAdMetaRow[];
   /** The selected range's dates (current month stops at today). */
   dates: string[];
@@ -483,8 +486,8 @@ export function DailyAdReport({
   const [, startNav] = useTransition();
 
   const report = useMemo(
-    () => buildDailyAdReport({ stores, spendRows, orderRows, metaRows, dates, targets }),
-    [stores, spendRows, orderRows, metaRows, dates, targets]
+    () => buildDailyAdReport({ stores, spendRows, orderRows, metaRows, metaUsdToInr, dates, targets }),
+    [stores, spendRows, orderRows, metaRows, metaUsdToInr, dates, targets]
   );
   const withData = report.filter((s) => s.groups.length > 0);
   const totals = useMemo(() => buildStoreTotals(report), [report]);
@@ -523,6 +526,11 @@ export function DailyAdReport({
   );
   const missing = (showTotal ? withData : active ? [active] : []).filter((s) => s.missingEntryDates.length > 0);
   const missingDays = missing.reduce((sum, s) => sum + s.missingEntryDates.length, 0);
+  // 2026-12-12 — INR Meta spend that could not be converted (no live rate).
+  // The sheet names the ₹ amount and says it is out of the USD totals, so
+  // nobody trusts a $0 or a ROAS that was computed without that spend.
+  const unconvertedStores = (showTotal ? withData : active ? [active] : []).filter((s) => s.hasUnconvertedMetaInr);
+  const unconvertedInr = unconvertedStores.reduce((sum, s) => sum + s.totals.metaSpendInrUnconverted, 0);
 
   function downloadCsv() {
     const head = [
@@ -756,6 +764,15 @@ export function DailyAdReport({
         {/* The summary follows the selection; an Amazon store's totals already
             combine every one of its marketplace countries. */}
         <CornerTotal grand={panelTotals} title={panelTitle} note={panelNote} />
+
+        {unconvertedInr > 0 && (
+          <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
+            ⚠ Meta spend of ₹{unconvertedInr.toLocaleString("en-IN", { maximumFractionDigits: 0 })} could not be
+            converted to USD (no live rate right now), so it is NOT in META SPEND, TOTAL SPEND or ROAS above.
+            {unconvertedStores.length > 0 && <> Store(s): {unconvertedStores.map((s) => s.storeName).join(", ")}.</>}{" "}
+            Reload the page to retry the rate.
+          </p>
+        )}
 
         <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
           {/* Pacing is month-budget based, so a rolling window never shows it. */}

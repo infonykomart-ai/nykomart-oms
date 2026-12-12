@@ -240,6 +240,10 @@ export default async function AdSpendPage({
   // count, so no currency conversion touches it. Read even when the login
   // lacks meta_ads_view: reach belongs to the sheet, not the Meta tab.
   let dailyMetaRows: DailyAdMetaRow[] = [];
+  // 2026-12-12 — live 1-USD-in-INR for the daily sheet's INR Meta entries.
+  // The builder converts them into the USD sheet (and ROAS spend); without
+  // a rate it keeps the ₹ amount separate and flags the row instead.
+  let dailyMetaUsdToInr: number | null = null;
   // 2026-11-21 (round 2) — the month the daily tab is showing. Validated
   // here; a past month is whole, the current month stops at today.
   const dailyMonth =
@@ -380,6 +384,14 @@ export default async function AdSpendPage({
         (r) => !r.deleted_at
       );
       dailyOrderRows = (dailyOrders ?? []) as unknown as DailyAdOrderRow[];
+      // Live rate for INR Meta conversion. A failed load leaves the rate
+      // null: the sheet then shows the ₹ amount separately with a warning
+      // instead of a quiet $0 (the page itself never breaks).
+      try {
+        dailyMetaUsdToInr = (await loadFxSnapshot(supabase, ["USD"])).usdToInr;
+      } catch {
+        dailyMetaUsdToInr = null;
+      }
       // Meta reach rows outside this login's stores (a campaign may point
       // at a store the login cannot see) are dropped by the builder filter
       // and by this scope check alike.
@@ -716,6 +728,7 @@ export default async function AdSpendPage({
           spendRows={dailySpendRows}
           orderRows={dailyOrderRows}
           metaRows={dailyMetaRows}
+          metaUsdToInr={dailyMetaUsdToInr}
           dates={dailyDates}
           month={dailyMonth}
           range={dailyRange}

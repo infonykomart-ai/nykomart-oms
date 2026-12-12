@@ -349,7 +349,42 @@ test("Meta views/clicks/spend/orders stay apart from normal ads and add into tot
   assert.equal(store.totals.metaSpendUsd, 10);
 });
 
-test("Meta spend in a non-USD currency never enters the USD sheet totals", () => {
+test("INR Meta spend converts to USD in META SPEND, TOTAL SPEND and ROAS when a rate is passed", () => {
+  const spend: DailyAdSpendRow[] = [
+    { store_id: "s1", spend_date: "2026-11-20", spend_usd: 40, ad_revenue_usd: 200, clicks: 8, impressions: 800 },
+  ];
+  const store = buildDailyAdReport({
+    stores: [{ id: "s1", name: "Amazon USA" }],
+    spendRows: spend,
+    orderRows: [],
+    metaRows: [
+      meta({
+        spend_date: "2026-11-20",
+        impressions: 2000,
+        link_clicks: 50,
+        reach: 900,
+        amount_spent: 900,
+        currency: "INR",
+        meta_purchases: 3,
+      }),
+    ],
+    metaUsdToInr: 90,
+    dates: ["2026-11-20"],
+  })[0];
+  const row = store.groups[0].rows[0];
+  // ₹900 at ₹90/$1 = $10 — counted in the USD sheet, never as $900.
+  assert.equal(row.metaSpendUsd, 10);
+  assert.equal(row.metaSpendInrUnconverted, 0);
+  assert.equal(store.hasUnconvertedMetaInr, false);
+  assert.equal(row.metaViews, 2000);
+  assert.equal(row.totalSpendUsd, 50);
+  // ROAS spend includes the converted Meta spend: 200 / (40 + 10) = 4.
+  assert.equal(row.roas, 4);
+  assert.equal(row.acos, 25);
+  assert.equal(store.totals.metaSpendUsd, 10);
+});
+
+test("INR Meta spend without a rate stays out of USD totals and is flagged, not dropped", () => {
   const store = buildDailyAdReport({
     stores: [{ id: "s1", name: "Etsy NYKO" }],
     spendRows: [],
@@ -367,5 +402,8 @@ test("Meta spend in a non-USD currency never enters the USD sheet totals", () =>
   const row = store.groups[0].rows[0];
   assert.equal(row.metaViews, 100, "people counts still show");
   assert.equal(row.metaSpendUsd, 0, "INR money is not USD money");
+  assert.equal(row.metaSpendInrUnconverted, 900, "₹ amount is kept apart, visible");
   assert.equal(row.totalSpendUsd, 0);
+  assert.equal(store.hasUnconvertedMetaInr, true);
+  assert.equal(store.totals.metaSpendInrUnconverted, 900);
 });
