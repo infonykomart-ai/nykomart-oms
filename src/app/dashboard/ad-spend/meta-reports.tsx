@@ -7,7 +7,7 @@
 import { useMemo, useState } from "react";
 import { ExportBar } from "@/components/export-bar";
 import type { ExportColumn } from "@/lib/export/export-table";
-import { fmtInr, fmtNum, summarize, type SpendStatus, STATUS_LABEL } from "@/lib/meta-ads/spend-rules";
+import { fmtInr, fmtNum, summarizeApproved, summarizePending, type SpendStatus, STATUS_LABEL } from "@/lib/meta-ads/spend-rules";
 
 export type MetaReportRow = {
   id: string;
@@ -52,8 +52,7 @@ export function MetaReports({ rows }: { rows: MetaReportRow[] }) {
     [rows, campaign, status, from, to],
   );
 
-  const totals = summarize(
-    filtered.map((r) => ({
+  const totalsInput = filtered.map((r) => ({
       totalExpenseInr: r.totalExpenseInr,
       amountInr: r.amountInr,
       taxAmountInr: r.taxAmountInr,
@@ -64,8 +63,13 @@ export function MetaReports({ rows }: { rows: MetaReportRow[] }) {
       metaPurchases: r.metaPurchases,
       metaPurchaseValue: null,
       status: r.status,
-    })),
-  );
+    }));
+  // 2026-12-12 — the footer and the cards are the OFFICIAL (approved only)
+  // total; pending rows keep their own line so draft/submitted spend is
+  // visible but never counted as official, and REJECTED rows count nowhere.
+  // Rows themselves still list every status — filtering is unchanged.
+  const totals = summarizeApproved(totalsInput);
+  const pendingTotals = summarizePending(totalsInput);
 
   const columns: ExportColumn<MetaReportRow>[] = [
     { key: "date", label: "Date", value: (r) => r.spendDate },
@@ -127,10 +131,10 @@ export function MetaReports({ rows }: { rows: MetaReportRow[] }) {
 
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
         {[
-          { label: "Rows", value: fmtNum(filtered.length) },
-          { label: "Spend", value: fmtInr(totals.spendInr) },
+          { label: "Approved rows", value: fmtNum(totalsInput.filter((r) => r.status === "APPROVED").length) },
+          { label: "Approved spend", value: fmtInr(totals.spendInr) },
           { label: "Tax", value: fmtInr(totals.taxInr) },
-          { label: "Total cost", value: fmtInr(totals.totalInr) },
+          { label: "Approved total cost", value: fmtInr(totals.totalInr) },
           { label: "CTR / CPC", value: `${totals.ctr != null ? `${totals.ctr}%` : "—"} / ${totals.cpc != null ? fmtInr(totals.cpc) : "—"}` },
         ].map((c) => (
           <div key={c.label} className="rounded-xl border border-slate-200 bg-white p-3">
@@ -139,6 +143,13 @@ export function MetaReports({ rows }: { rows: MetaReportRow[] }) {
           </div>
         ))}
       </div>
+
+      {pendingTotals.totalInr > 0 && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          Pending approval — not counted in the approved totals above: <b>{fmtInr(pendingTotals.totalInr)}</b> total
+          cost (spend {fmtInr(pendingTotals.spendInr)} + tax {fmtInr(pendingTotals.taxInr)}).
+        </p>
+      )}
 
       <div id="meta-ads-report-print" className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="w-full text-xs">
@@ -186,7 +197,7 @@ export function MetaReports({ rows }: { rows: MetaReportRow[] }) {
           </tbody>
           <tfoot className="bg-slate-50 font-semibold text-slate-800">
             <tr>
-              <td className="px-2 py-2" colSpan={5}>Total</td>
+              <td className="px-2 py-2" colSpan={5}>Approved total</td>
               <td className="px-2 py-2 text-right">{fmtInr(totals.spendInr)}</td>
               <td className="px-2 py-2 text-right">{fmtInr(totals.taxInr)}</td>
               <td className="px-2 py-2 text-right">{fmtInr(totals.totalInr)}</td>

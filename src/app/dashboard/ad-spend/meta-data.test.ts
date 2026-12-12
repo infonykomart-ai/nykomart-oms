@@ -1,4 +1,5 @@
-// 2026-12-12 — loader-level proof that Meta totals follow Store Access.
+// 2026-12-12 — loader-level proof that Meta totals follow Store Access
+// AND that official totals count APPROVED entries only.
 //
 // unit tests (store-scope-meta.test.ts) pin the scope *rule*; this file runs
 // the real `loadMetaData` against a fake database client and asserts the
@@ -8,15 +9,16 @@
 //
 //   your store   entry e1  spend 1000 INR   reach  100   APPROVED
 //   your store   entry e2  spend  500 INR   reach   50   SUBMITTED
+//   your store   entry e2b spend  250 INR   reach   25   REJECTED
 //   other store  entry e3  spend 3000 INR   reach  300   APPROVED
 //   company-wide entry e4  spend 7000 INR   reach  700   APPROVED
 //
 // A restricted employee (Store Access = store-mine only) must total
-// 1500 INR / reach 150 — e3 and e4 are out of scope and must not appear in
-// totals, daily series, campaign summaries, entries, approvals, reports,
-// campaign lists, or attributed revenue/orders. A report-all login totals
-// 11500 / 1150. Omitting the scope keeps the old company-wide read (11500),
-// which is the pre-2026-12-12 behaviour the page no longer uses.
+// 1000 INR official / reach 100, with 500 INR pending shown separately —
+// e3 and e4 are out of scope and must not appear anywhere, and the rejected
+// e2b (250) must reach NO total at all. A report-all login totals
+// 11000 / 1100 official, 500 pending. Omitting the scope keeps the old
+// company-wide read (11000 official), which the page no longer uses.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadMetaData } from "./meta-data";
@@ -125,6 +127,19 @@ const ENTRIES = [
     status: "SUBMITTED",
   }), // 500 / reach 50 — sits in the approval queue
   entry({
+    id: "e2b",
+    campaign_id: "campaign-mine",
+    store_id: MINE,
+    spend_date: "2026-12-12",
+    amount_inr: 250,
+    total_expense_inr: 250,
+    impressions: 250,
+    reach: 25,
+    clicks: 2,
+    link_clicks: 2,
+    status: "REJECTED",
+  }), // rejected — must reach no total at all
+  entry({
     id: "e3",
     campaign_id: "campaign-theirs",
     store_id: THEIRS,
@@ -209,38 +224,44 @@ const REPORT_ALL: AdSpendStoreScope = {
   canSeeAllStores: true,
 };
 
-test("restricted employee: totals count only their own store's spend", async () => {
+test("restricted employee: official totals count only approved own-store spend", async () => {
   const data = await load(RESTRICTED);
   assert.equal(data.ok, true);
-  // 1000 (e1) + 500 (e2). e3's 3000 and e4's 7000 must stay out.
-  assert.equal(data.totals.totalInr, 1500);
-  assert.equal(data.totals.spendInr, 1500);
-  assert.equal(data.totals.reach, 150);
-  assert.equal(data.totals.impressions, 1500);
+  // Official: 1000 (APPROVED e1) only. e2 (500, SUBMITTED) is pending, the
+  // rejected e2b (250) is nowhere, and e3/e4 are out of scope.
+  assert.equal(data.totals.totalInr, 1000);
+  assert.equal(data.totals.spendInr, 1000);
+  assert.equal(data.totals.reach, 100);
+  assert.equal(data.totals.impressions, 1000);
+  // Pending is shown separately: SUBMITTED e2 only.
+  assert.equal(data.pendingTotals.totalInr, 500);
+  assert.equal(data.pendingTotals.spendInr, 500);
+  assert.equal(data.pendingTotals.reach, 50);
+  assert.equal(data.pendingTotals.impressions, 500);
 });
 
 test("restricted employee: no other-store or company-wide row anywhere", async () => {
   const data = await load(RESTRICTED);
 
-  // Dashboard daily series and campaign roll-ups.
+  // Dashboard daily series and campaign roll-ups: APPROVED only.
   assert.deepEqual(data.daily, [
     { date: "2026-12-10", totalInr: 1000, spendInr: 1000 },
-    { date: "2026-12-11", totalInr: 500, spendInr: 500 },
   ]);
   assert.deepEqual(
     data.campaignSummaries.map((c) => [c.name, c.totalInr]),
-    [["My Store Campaign", 1500]],
+    [["My Store Campaign", 1000]],
   );
 
-  // Entry list (APPROVED e1 is filtered out by the loader; SUBMITTED e2 remains)
+  // Entry list (APPROVED e1 is filtered out by the loader; SUBMITTED e2 and
+  // REJECTED e2b remain — rows are listed, they just never reach a total)
   // and the approval queue.
-  assert.deepEqual(data.entries.map((e) => e.id), ["e2"]);
+  assert.deepEqual(data.entries.map((e) => e.id).sort(), ["e2", "e2b"]);
   assert.deepEqual(data.approvals.map((a) => a.id), ["e2"]);
 
-  // Report rows: only the two own-store entries.
+  // Report rows: only the own-store entries (every status still listed).
   assert.deepEqual(
     data.reportRows.map((r) => r.id).sort(),
-    ["e1", "e2"],
+    ["e1", "e2", "e2b"],
   );
 
   // Campaign options/lists for the entry form: own store only.
@@ -258,8 +279,10 @@ test("restricted employee: no other-store or company-wide row anywhere", async (
 test("report-all login: every store and the company-wide campaign count", async () => {
   const data = await load(REPORT_ALL);
   assert.equal(data.ok, true);
-  assert.equal(data.totals.totalInr, 11500);
-  assert.equal(data.totals.reach, 1150);
+  // Official: e1 (1000) + e3 (3000) + e4 (7000). Pending: e2 (500).
+  assert.equal(data.totals.totalInr, 11000);
+  assert.equal(data.totals.reach, 1100);
+  assert.equal(data.pendingTotals.totalInr, 500);
   assert.deepEqual(
     data.campaigns.map((c) => c.id).sort(),
     ["campaign-mine", "campaign-theirs", "campaign-wide"],
@@ -278,9 +301,9 @@ test("legacy entry rows take their campaign's store for scoping", async () => {
   );
   try {
     const restricted = await load(RESTRICTED);
-    assert.equal(restricted.totals.totalInr, 1500);
+    assert.equal(restricted.totals.totalInr, 1000);
     const reportAll = await load(REPORT_ALL);
-    assert.equal(reportAll.totals.totalInr, 11500);
+    assert.equal(reportAll.totals.totalInr, 11000);
   } finally {
     TABLES.ad_spend_entries = [...saved];
   }
@@ -288,5 +311,6 @@ test("legacy entry rows take their campaign's store for scoping", async () => {
 
 test("no scope passed keeps the old company-wide read", async () => {
   const data = await load(undefined);
-  assert.equal(data.totals.totalInr, 11500);
+  assert.equal(data.totals.totalInr, 11000);
+  assert.equal(data.pendingTotals.totalInr, 500);
 });

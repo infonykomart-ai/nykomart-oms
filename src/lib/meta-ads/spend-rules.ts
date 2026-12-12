@@ -80,6 +80,16 @@ export function isLocked(status: SpendStatus): boolean {
   return status === "APPROVED";
 }
 
+/**
+ * 2026-12-12 — official Meta totals count APPROVED entries only. Every
+ * other live status (draft, submitted, under review, verified, correction
+ * required) is pending spend: shown separately, never in the official
+ * total. REJECTED spend is neither — it is out of every total.
+ */
+export function isPendingStatus(status: SpendStatus): boolean {
+  return status !== "APPROVED" && status !== "REJECTED";
+}
+
 export function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
@@ -169,6 +179,16 @@ export function summarize(rows: TotalsInput[]): SpendTotals {
   t.roas = null;
   t.cpa = t.metaPurchases > 0 ? round2(t.spendInr / t.metaPurchases) : null;
   return t;
+}
+
+/** Official total: APPROVED entries only (see isPendingStatus). */
+export function summarizeApproved(rows: TotalsInput[]): SpendTotals {
+  return summarize(rows.filter((r) => r.status === "APPROVED"));
+}
+
+/** Pending total: live but not yet approved rows, shown apart from the official total. */
+export function summarizePending(rows: TotalsInput[]): SpendTotals {
+  return summarize(rows.filter((r) => isPendingStatus(r.status)));
 }
 
 export function fmtInr(n: number | null | undefined): string {

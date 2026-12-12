@@ -601,6 +601,7 @@ export default async function AdSpendPage({
         ) : tab === "meta" ? (
           <MetaDashboard
             totals={metaData.totals}
+            pendingTotals={metaData.pendingTotals}
             daily={metaData.daily}
             campaigns={metaData.campaignSummaries}
             attributedOrders={metaData.attributedOrders}

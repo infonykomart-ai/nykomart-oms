@@ -1,10 +1,11 @@
 // 2026-12-11 — Meta Ads dashboard tab (server component).
 //
-// Every figure here is a SUM of saved ad_spend_entries — there is no estimate
-// and no placeholder number. Two figures are honestly blank: Attributed
-// revenue / ROAS wait for the Order Attribution phase, and "OMS orders" is
-// shown only once an attribution row exists. The card says "not connected"
-// instead of printing a fake 0×.
+// 2026-12-12 — every card is a SUM of APPROVED entries only (draft,
+// submitted and rejected spend never enters the official totals); pending
+// spend gets its own small line under the cards. Two figures are honestly
+// blank: Attributed revenue / ROAS wait for the Order Attribution phase, and
+// "OMS orders" is shown only once an attribution row exists. The card says
+// "not connected" instead of printing a fake 0×.
 import { fmtCompact, fmtInr, fmtNum, type SpendTotals } from "@/lib/meta-ads/spend-rules";
 
 export type MetaDailyPoint = { date: string; totalInr: number; spendInr: number };
@@ -30,6 +31,7 @@ function Card({ label, value, hint }: { label: string; value: string; hint?: str
 
 export function MetaDashboard({
   totals,
+  pendingTotals,
   daily,
   campaigns,
   from,
@@ -38,6 +40,7 @@ export function MetaDashboard({
   attributedOrders,
 }: {
   totals: SpendTotals;
+  pendingTotals?: SpendTotals;
   daily: MetaDailyPoint[];
   campaigns: MetaCampaignSummary[];
   from: string;
@@ -56,9 +59,17 @@ export function MetaDashboard({
           Meta Ads dashboard · {from} → {to}
         </h2>
         <span className="text-[11px] text-slate-500">
-          Source: saved daily entries (approved + pending). No Meta API connected yet.
+          Source: approved saved entries only. No Meta API connected yet.
         </span>
       </div>
+
+      {pendingTotals && pendingTotals.totalInr > 0 && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          Pending approval — not counted in the totals above:{" "}
+          <b>{fmtInr(pendingTotals.totalInr)}</b> total cost (spend {fmtInr(pendingTotals.spendInr)} +
+          tax {fmtInr(pendingTotals.taxInr)}).
+        </p>
+      )}
 
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <Card label="Ad spend (base)" value={fmtInr(totals.spendInr)} hint="Before tax" />

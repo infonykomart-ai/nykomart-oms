@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computeAmounts, nextStatus, summarize } from "./spend-rules";
+import { computeAmounts, isPendingStatus, nextStatus, summarize, summarizeApproved, summarizePending } from "./spend-rules";
 
 // 2026-12-11 — the money and approval rules the Meta Ads tabs depend on.
 // These are the numbers a report sums, so a silent change here must fail.
@@ -86,4 +86,41 @@ test("summarize computes CTR / CPC / CPM from totals", () => {
   assert.equal(t.cpc, 50);
   assert.equal(t.cpm, 500);
   assert.equal(t.cpa, 250);
+});
+
+// 2026-12-12 — official totals are APPROVED entries only; pending rows get
+// their own total and REJECTED spend counts nowhere.
+function row(status: Parameters<typeof summarize>[0][number]["status"], total: number) {
+  return {
+    totalExpenseInr: total,
+    amountInr: total,
+    taxAmountInr: 0,
+    impressions: 100,
+    clicks: 1,
+    linkClicks: 1,
+    reach: 10,
+    metaPurchases: 0,
+    metaPurchaseValue: 0,
+    status,
+  };
+}
+
+test("isPendingStatus: live-not-approved is pending, approved and rejected are not", () => {
+  for (const s of ["DRAFT", "SUBMITTED", "UNDER_REVIEW", "VERIFIED", "CORRECTION_REQUIRED"] as const) {
+    assert.equal(isPendingStatus(s), true, s);
+  }
+  assert.equal(isPendingStatus("APPROVED"), false);
+  assert.equal(isPendingStatus("REJECTED"), false);
+});
+
+test("summarizeApproved counts only approved rows; rejected excluded everywhere", () => {
+  const rows = [
+    row("APPROVED", 1000),
+    row("SUBMITTED", 500),
+    row("DRAFT", 200),
+    row("REJECTED", 9000),
+  ];
+  assert.equal(summarizeApproved(rows).totalInr, 1000);
+  assert.equal(summarizePending(rows).totalInr, 700);
+  assert.equal(summarize(rows).totalInr, 10700); // plain summarize itself is unchanged
 });

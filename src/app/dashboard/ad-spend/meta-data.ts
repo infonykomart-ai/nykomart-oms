@@ -9,7 +9,7 @@
 // client in. Keeping it type-only lets the loader be unit-tested with a
 // fake client, with no Supabase or Next runtime pulled in.
 import type { createServiceRoleClient } from "@/lib/supabase/server";
-import { summarize, type SpendStatus, type SpendTotals } from "@/lib/meta-ads/spend-rules";
+import { summarize, summarizeApproved, summarizePending, type SpendStatus, type SpendTotals } from "@/lib/meta-ads/spend-rules";
 import type { MetaAccountOption, MetaApprovalRow, MetaCampaignOption, MetaEntryRow } from "./meta-types";
 import type { MetaReportRow } from "./meta-reports";
 import type { MetaCampaignSummary, MetaDailyPoint } from "./meta-dashboard";
@@ -28,6 +28,9 @@ export type MetaData = {
   reportRows: MetaReportRow[];
   approvals: MetaApprovalRow[];
   totals: SpendTotals;
+  /** 2026-12-12 — pending (not-yet-approved, not rejected) rows, kept
+   *  separate so draft/submitted spend never inflates the official total. */
+  pendingTotals: SpendTotals;
   daily: MetaDailyPoint[];
   campaignSummaries: MetaCampaignSummary[];
   attributedRevenueInr: number | null;
@@ -61,6 +64,7 @@ export async function loadMetaData(
     reportRows: [],
     approvals: [],
     totals: EMPTY_TOTALS,
+    pendingTotals: EMPTY_TOTALS,
     daily: [],
     campaignSummaries: [],
     attributedRevenueInr: null,
@@ -171,26 +175,30 @@ export async function loadMetaData(
 
   const rows = entries.map(buildRow);
 
-  const totals = summarize(
-    rows.map((r) => ({
-      totalExpenseInr: r.totalExpenseInr,
-      amountInr: r.amountInr,
-      taxAmountInr: r.taxAmountInr,
-      impressions: r.impressions,
-      reach: r.reach,
-      clicks: r.clicks,
-      linkClicks: r.linkClicks,
-      metaPurchases: r.metaPurchases,
-      metaPurchaseValue: r.metaPurchaseValue,
-      status: r.status,
-    })),
-  );
+  const totalsInput = rows.map((r) => ({
+    totalExpenseInr: r.totalExpenseInr,
+    amountInr: r.amountInr,
+    taxAmountInr: r.taxAmountInr,
+    impressions: r.impressions,
+    reach: r.reach,
+    clicks: r.clicks,
+    linkClicks: r.linkClicks,
+    metaPurchases: r.metaPurchases,
+    metaPurchaseValue: r.metaPurchaseValue,
+    status: r.status,
+  }));
+  // 2026-12-12 — official totals are APPROVED entries only; pending rows
+  // get their own total and REJECTED rows count nowhere.
+  const totals = summarizeApproved(totalsInput);
+  const pendingTotals = summarizePending(totalsInput);
 
   // Daily and campaign roll-ups, from the same rows (no second query).
+  // 2026-12-12 — APPROVED rows only, like the official totals: a draft or
+  // rejected row must not move the official daily chart or campaign table.
   const dailyMap = new Map<string, MetaDailyPoint>();
   const campaignMap = new Map<string, MetaCampaignSummary>();
   for (const r of rows) {
-    if (r.status === "REJECTED") continue;
+    if (r.status !== "APPROVED") continue;
     const day = dailyMap.get(r.spendDate) ?? { date: r.spendDate, totalInr: 0, spendInr: 0 };
     day.totalInr += r.totalExpenseInr;
     day.spendInr += r.amountInr;
@@ -307,6 +315,7 @@ export async function loadMetaData(
         createdAt: r.createdAt,
       })),
     totals,
+    pendingTotals,
     daily: Array.from(dailyMap.values()).sort((a, b) => (a.date < b.date ? -1 : 1)),
     campaignSummaries: Array.from(campaignMap.values()).sort((a, b) => b.totalInr - a.totalInr),
     attributedRevenueInr,
