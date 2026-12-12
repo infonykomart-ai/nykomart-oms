@@ -1,18 +1,19 @@
 "use client";
 
-// 2026-12-12 — "DUSRA STORE AD SPEND PAGE ME DAILY ENTRY VALE SECTION ME HI
-// ADD KARNA PADE EK BAAR SETUP KAR KE META DESBOARD SAHI HAI".
+// 2026-12-12 — Meta setup + daily spend live in the Daily Entry tab.
 //
-// Same shape as the store entry form next to it:
-//   1. Setup (once)   — ONE Meta account (Facebook + Instagram) for the company,
-//                       and one campaign per store (ETSY-1, AMAZON-1, …).
-//   2. Daily entry    — pick the store, type the day's spend; the campaign is
-//                       the store's own campaign, so nobody chooses it twice.
-//   3. Entries        — recent rows with submit / verify / approve buttons,
-//                       and the approval queue, all on this one screen.
-// The Meta Dashboard tab stays as its own tab and reads the same rows.
+// Owner's shape (2026-12-12): "STORE NAME ALLREADY SYSTEM ME HAI TO VAHA SE
+// SELECT HO JAYE ... FACEBOOK INSTAGRAM KA ACCOUNT ADD KARNE KA OPTION HO ...
+// ACCORDING TO COMPANY."
+//   • Company select first — the Meta account and the store list follow it.
+//   • One Facebook / Instagram account per company, added here by name (no API
+//     integration).
+//   • A store campaign is added by PICKING the store from the existing store
+//     master; the campaign name is the only thing typed (ETSY — 1, AMAZON — 1).
+//   • Daily entry then picks the same store, so the campaign is never chosen
+//     twice, and approvals sit on the same screen.
 import { useActionState, useState } from "react";
-import { saveMetaSetup, saveSpendEntry, type MetaActionState } from "./meta-actions";
+import { saveMetaAccount, saveStoreCampaign, saveSpendEntry, type MetaActionState } from "./meta-actions";
 import { MetaApprovalQueue, MetaEntriesTable } from "./meta-entries-table";
 import { computeAmounts, fmtInr } from "@/lib/meta-ads/spend-rules";
 import type { MetaAccountOption, MetaApprovalRow, MetaCampaignOption, MetaEntryRow } from "./meta-types";
@@ -23,10 +24,13 @@ const inputClass =
   "w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500";
 const labelClass = "mb-1 block text-xs font-medium text-slate-500";
 
+type StoreRow = { id: string; name: string; company_id: string };
+
 export function MetaEntryPanel({
   accounts,
   campaigns,
   stores,
+  companies,
   entries,
   approvals,
   today,
@@ -38,7 +42,8 @@ export function MetaEntryPanel({
 }: {
   accounts: MetaAccountOption[];
   campaigns: MetaCampaignOption[];
-  stores: { id: string; name: string }[];
+  stores: StoreRow[];
+  companies: { id: string; name: string }[];
   entries: MetaEntryRow[];
   approvals: MetaApprovalRow[];
   today: string;
@@ -48,108 +53,184 @@ export function MetaEntryPanel({
   canApprove: boolean;
   editEntry: MetaEntryRow | null;
 }) {
-  const account = accounts[0] ?? null;
-  const [setupState, setupAction, setupPending] = useActionState(saveMetaSetup, EMPTY);
-  const [setupOpen, setSetupOpen] = useState(false);
-
-  // Store → its campaign (one campaign per store, as the owner described:
-  // "CAMPAIGN EACH STORE DIFFERENT ... ACCOUNT LIKE ETSY-1 CAMPAIGN").
+  // The company this panel is working on. Starts with the company of the row
+  // being edited, else the first company that actually has a store.
+  const companyOfStore = (id: string) => stores.find((s) => s.id === id)?.company_id ?? "";
+  const [companyId, setCompanyId] = useState(
+    (editEntry && companyOfStore(campaigns.find((c) => c.id === editEntry.campaignId)?.storeId ?? "")) ||
+      companies[0]?.id ||
+      "",
+  );
+  const companyStores = stores.filter((s) => s.company_id === companyId);
+  const companyAccount = accounts.find((a) => a.companyId === companyId) ?? null;
+  const companyCampaigns = campaigns.filter((c) => c.storeId && companyStores.some((s) => s.id === c.storeId));
   const campaignByStore = new Map<string, MetaCampaignOption>();
-  for (const c of campaigns) if (c.storeId && !campaignByStore.has(c.storeId)) campaignByStore.set(c.storeId, c);
-  const entryStores = stores.filter((s) => campaignByStore.has(s.id));
+  for (const c of companyCampaigns) if (c.storeId && !campaignByStore.has(c.storeId)) campaignByStore.set(c.storeId, c);
+
+  const [accountState, accountAction, accountPending] = useActionState(saveMetaAccount, EMPTY);
+  const [campaignState, campaignAction, campaignPending] = useActionState(saveStoreCampaign, EMPTY);
+  const [accountOpen, setAccountOpen] = useState(false);
+
+  const companySelect = (
+    <div className="max-w-xs">
+      <label className={labelClass} htmlFor="meta_company">Company</label>
+      <select
+        id="meta_company"
+        value={companyId}
+        onChange={(e) => {
+          setCompanyId(e.target.value);
+          setAccountOpen(false);
+        }}
+        className={inputClass}
+      >
+        {companies.map((c) => (
+          <option key={c.id} value={c.id}>{c.name}</option>
+        ))}
+      </select>
+    </div>
+  );
 
   return (
     <div className="space-y-6">
-      {/* ── 1. Setup once ─────────────────────────────────────────────── */}
+      {/* ── 1. Account + store campaigns (set up once) ─────────────────── */}
       <div className="rounded-xl border border-slate-200 bg-white p-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-700">📣 Meta setup (one time)</h2>
-            <p className="mt-0.5 text-xs text-slate-500">
-              One Meta account runs Facebook and Instagram ads for every store. Each store has its own campaign
-              inside that account (Etsy — 1, Amazon — 1). Set it once here; the Meta Dashboard then reads it.
+        <h2 className="text-sm font-semibold text-slate-700">📣 Meta setup (one time)</h2>
+        <p className="mt-0.5 text-xs text-slate-500">
+          One Facebook / Instagram ad account runs the ads for every store. Each store has its own campaign inside
+          that account (Etsy — 1, Amazon — 1). Set it once; the Meta Dashboard and the entry below read it.
+        </p>
+        <div className="mt-3">{companySelect}</div>
+
+        {/* Account */}
+        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+          {companyAccount ? (
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <p className="text-xs text-slate-700">
+                Facebook / Instagram account: <b>{companyAccount.name}</b> · currency{" "}
+                <b>{companyAccount.currency}</b>
+              </p>
+              {canSetup && (
+                <button
+                  type="button"
+                  onClick={() => setAccountOpen((v) => !v)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  {accountOpen ? "Close" : "Change account"}
+                </button>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-600">
+              {canSetup
+                ? "No Facebook / Instagram account added for this company yet — add it below."
+                : "No Facebook / Instagram account added for this company yet. Ask an admin (Meta approve right) to add it."}
             </p>
-          </div>
-          {account && canSetup && (
-            <button
-              type="button"
-              onClick={() => setSetupOpen((v) => !v)}
-              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
-            >
-              {setupOpen ? "Close setup" : "Change setup"}
-            </button>
+          )}
+
+          {canSetup && (!companyAccount || accountOpen) && (
+            <form action={accountAction} className="mt-2 space-y-2">
+              <input type="hidden" name="company_id" value={companyId} />
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div>
+                  <label className={labelClass} htmlFor="ma_name">Account name *</label>
+                  <input
+                    id="ma_name"
+                    name="account_name"
+                    required
+                    defaultValue={companyAccount?.name ?? "Meta — Facebook & Instagram"}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="ma_ext">Meta account id (optional)</label>
+                  <input id="ma_ext" name="external_account_id" placeholder="act_123…" className={inputClass} />
+                </div>
+                <div>
+                  <label className={labelClass} htmlFor="ma_cur">Account currency *</label>
+                  <select id="ma_cur" name="currency" defaultValue={companyAccount?.currency ?? "INR"} className={inputClass}>
+                    {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button disabled={accountPending} className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-900 disabled:opacity-50">
+                  {accountPending ? "Saving…" : companyAccount ? "Update account" : "Add account"}
+                </button>
+                {accountState.error && <span className="text-xs text-red-600">{accountState.error}</span>}
+                {accountState.success && <span className="text-xs text-emerald-700">{accountState.message}</span>}
+              </div>
+            </form>
           )}
         </div>
 
-        {account && (
-          <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
-            Account: <b>{account.name}</b> · currency <b>{account.currency}</b> ·{" "}
-            {campaigns.length} campaign{campaigns.length === 1 ? "" : "s"} mapped
+        {/* Store → campaign */}
+        <div className="mt-3 rounded-lg border border-slate-200 p-3">
+          <p className="text-xs font-medium text-slate-600">Store campaign</p>
+          <p className="mt-0.5 text-[11px] text-slate-500">
+            Pick the store from the store list, then type that store&apos;s campaign name. Saving the same store
+            again renames its campaign — it never makes a second one.
           </p>
-        )}
-
-        {canSetup && (!account || setupOpen) && (
-          <form action={setupAction} className="mt-3 space-y-3">
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div>
-                <label className={labelClass} htmlFor="ms_name">Meta account name *</label>
-                <input id="ms_name" name="account_name" required defaultValue={account?.name ?? "Meta — Facebook & Instagram"} className={inputClass} />
-              </div>
-              <div>
-                <label className={labelClass} htmlFor="ms_currency">Account currency *</label>
-                <select id="ms_currency" name="currency" defaultValue={account?.currency ?? "INR"} className={inputClass}>
-                  {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          {canSetup ? (
+            <form action={campaignAction} className="mt-2 flex flex-wrap items-end gap-2">
+              <input type="hidden" name="company_id" value={companyId} />
+              <div className="min-w-48 flex-1">
+                <label className={labelClass} htmlFor="mc_store">Store *</label>
+                <select id="mc_store" name="store_id" required className={inputClass} defaultValue="">
+                  <option value="" disabled>Select store</option>
+                  {companyStores.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}{campaignByStore.has(s.id) ? ` — ${campaignByStore.get(s.id)?.name}` : ""}
+                    </option>
+                  ))}
                 </select>
               </div>
-              <div>
-                <label className={labelClass} htmlFor="ms_ext">Meta account id (optional)</label>
-                <input id="ms_ext" name="external_account_id" placeholder="act_123…" className={inputClass} />
+              <div className="min-w-40 flex-1">
+                <label className={labelClass} htmlFor="mc_name">Campaign name *</label>
+                <input id="mc_name" name="campaign_name" required placeholder="e.g. ETSY — 1" className={inputClass} />
               </div>
-            </div>
-
-            <div>
-              <p className="mb-1 text-xs font-medium text-slate-500">
-                Campaign for each store — leave a box blank to skip that store
-              </p>
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {stores.map((s) => (
-                  <label key={s.id} className="flex items-center gap-2 text-xs text-slate-600">
-                    <span className="min-w-32 flex-1 truncate" title={s.name}>{s.name}</span>
-                    <input
-                      name={`campaign_${s.id}`}
-                      defaultValue={campaignByStore.get(s.id)?.name ?? ""}
-                      placeholder="e.g. ETSY — 1"
-                      className="w-36 rounded-lg border border-slate-300 px-2 py-1 text-sm"
-                    />
-                  </label>
-                ))}
-              </div>
-              {stores.length === 0 && <p className="text-xs text-amber-700">No store is assigned to this login.</p>}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button disabled={setupPending} className="rounded-lg bg-slate-800 px-3 py-2 text-sm font-semibold text-white hover:bg-slate-900 disabled:opacity-50">
-                {setupPending ? "Saving…" : "Save Meta setup"}
+              <button
+                disabled={campaignPending || !companyAccount}
+                className="rounded-lg bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-900 disabled:opacity-50"
+              >
+                {campaignPending ? "Saving…" : "Save campaign"}
               </button>
-              {setupState.error && <span className="text-xs text-red-600">{setupState.error}</span>}
-              {setupState.success && <span className="text-xs text-emerald-700">{setupState.message}</span>}
-            </div>
-          </form>
-        )}
+              {!companyAccount && <span className="text-[11px] text-amber-700">Add the account first.</span>}
+              {campaignState.error && <span className="w-full text-xs text-red-600">{campaignState.error}</span>}
+              {campaignState.success && <span className="w-full text-xs text-emerald-700">{campaignState.message}</span>}
+            </form>
+          ) : (
+            <p className="mt-1 text-[11px] text-slate-500">Only a Meta approver can change this.</p>
+          )}
 
-        {!canSetup && !account && (
-          <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-            No Meta account yet. Ask an admin (Meta approve right) to set it up here.
-          </p>
-        )}
+          {companyStores.length === 0 ? (
+            <p className="mt-2 text-xs text-amber-700">No store of this company is assigned to your login.</p>
+          ) : (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {companyStores.map((s) => {
+                const c = campaignByStore.get(s.id);
+                return (
+                  <span
+                    key={s.id}
+                    className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                      c ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-slate-200 bg-slate-50 text-slate-500"
+                    }`}
+                  >
+                    {s.name}: {c ? c.name : "no campaign"}
+                  </span>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* ── 2. Daily entry ────────────────────────────────────────────── */}
-      {account && canEnter && (
+      {companyAccount && canEnter && (
         <MetaSpendBox
-          account={account}
-          entryStores={entryStores}
-          campaigns={campaigns}
+          companyId={companyId}
+          entryStores={companyStores.filter((s) => campaignByStore.has(s.id))}
+          campaigns={companyCampaigns}
+          account={companyAccount}
           today={today}
           editEntry={editEntry}
         />
@@ -178,14 +259,16 @@ export function MetaEntryPanel({
 }
 
 function MetaSpendBox({
+  companyId,
   account,
   entryStores,
   campaigns,
   today,
   editEntry,
 }: {
+  companyId: string;
   account: MetaAccountOption;
-  entryStores: { id: string; name: string }[];
+  entryStores: StoreRow[];
   campaigns: MetaCampaignOption[];
   today: string;
   editEntry: MetaEntryRow | null;
@@ -195,7 +278,9 @@ function MetaSpendBox({
   const [storeId, setStoreId] = useState(initialStoreId);
   const [currency, setCurrency] = useState(editEntry?.currency ?? account.currency);
   const [amount, setAmount] = useState(editEntry ? String(editEntry.amountSpent) : "");
-  const [rate, setRate] = useState(editEntry ? String(editEntry.exchangeRate) : account.currency === "INR" ? "1" : "");
+  const [rate, setRate] = useState(
+    editEntry ? String(editEntry.exchangeRate) : account.currency === "INR" ? "1" : "",
+  );
   const [taxRate, setTaxRate] = useState(editEntry?.taxRate != null ? String(editEntry.taxRate) : "");
   const [spendDate, setSpendDate] = useState(editEntry?.spendDate ?? today);
 
@@ -205,13 +290,16 @@ function MetaSpendBox({
   if (entryStores.length === 0) {
     return (
       <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-        Map a campaign to a store in the setup box above first — every spend row belongs to one store campaign.
+        No store campaign yet for this company. Save one in the setup box above, then type the daily spend here.
       </p>
     );
   }
 
   return (
-    <form action={action} className={`rounded-xl border bg-white p-4 ${editEntry ? "border-amber-400 ring-1 ring-amber-200" : "border-slate-200"}`}>
+    <form
+      action={action}
+      className={`rounded-xl border bg-white p-4 ${editEntry ? "border-amber-400 ring-1 ring-amber-200" : "border-slate-200"}`}
+    >
       {editEntry && <input type="hidden" name="entry_id" value={editEntry.id} />}
       <h2 className="text-sm font-semibold text-slate-700">
         {editEntry ? `Edit Meta spend — ${editEntry.campaignName}, ${editEntry.spendDate}` : "Meta daily spend"}
@@ -232,34 +320,81 @@ function MetaSpendBox({
             className={inputClass}
           >
             <option value="" disabled>Select store</option>
-            {entryStores.map((s) => (
-              <option key={s.id} value={campaigns.find((c) => c.storeId === s.id)?.id ?? ""}>
-                {s.name} — {campaigns.find((c) => c.storeId === s.id)?.name}
-              </option>
-            ))}
+            {entryStores.map((s) => {
+              const c = campaigns.find((x) => x.storeId === s.id);
+              return (
+                <option key={s.id} value={c?.id ?? ""}>
+                  {s.name} — {c?.name}
+                </option>
+              );
+            })}
           </select>
         </div>
         <div>
           <label className={labelClass} htmlFor="ms_date">Date *</label>
-          <input id="ms_date" name="spend_date" type="date" required max={today} value={spendDate} onChange={(e) => setSpendDate(e.target.value)} className={inputClass} />
+          <input
+            id="ms_date"
+            name="spend_date"
+            type="date"
+            required
+            max={today}
+            value={spendDate}
+            onChange={(e) => setSpendDate(e.target.value)}
+            className={inputClass}
+          />
         </div>
         <div>
           <label className={labelClass} htmlFor="ms_currency">Currency</label>
-          <select id="ms_currency" name="currency" value={currency} onChange={(e) => { setCurrency(e.target.value); setRate(e.target.value === "INR" ? "1" : ""); }} className={inputClass}>
+          <select
+            id="ms_currency"
+            name="currency"
+            value={currency}
+            onChange={(e) => {
+              setCurrency(e.target.value);
+              setRate(e.target.value === "INR" ? "1" : "");
+            }}
+            className={inputClass}
+          >
             {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         </div>
         <div>
           <label className={labelClass} htmlFor="ms_amount">Amount spent ({currency}) *</label>
-          <input id="ms_amount" name="amount_spent" inputMode="decimal" required value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" className={inputClass} />
+          <input
+            id="ms_amount"
+            name="amount_spent"
+            inputMode="decimal"
+            required
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+            placeholder="0.00"
+            className={inputClass}
+          />
         </div>
         <div>
           <label className={labelClass} htmlFor="ms_rate">1 {currency} = ? INR *</label>
-          <input id="ms_rate" name="exchange_rate" inputMode="decimal" required value={rate} onChange={(e) => setRate(e.target.value)} placeholder="rate" className={inputClass} />
+          <input
+            id="ms_rate"
+            name="exchange_rate"
+            inputMode="decimal"
+            required
+            value={rate}
+            onChange={(e) => setRate(e.target.value)}
+            placeholder="rate"
+            className={inputClass}
+          />
         </div>
         <div>
           <label className={labelClass} htmlFor="ms_tax">Tax % (optional)</label>
-          <input id="ms_tax" name="tax_rate" inputMode="decimal" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} placeholder="0" className={inputClass} />
+          <input
+            id="ms_tax"
+            name="tax_rate"
+            inputMode="decimal"
+            value={taxRate}
+            onChange={(e) => setTaxRate(e.target.value)}
+            placeholder="0"
+            className={inputClass}
+          />
         </div>
         <div className="grid grid-cols-2 gap-2">
           <div>
@@ -278,15 +413,33 @@ function MetaSpendBox({
         </div>
         <div className="sm:col-span-2 lg:col-span-4">
           <label className={labelClass} htmlFor="ms_notes">Remarks</label>
-          <input id="ms_notes" name="notes" defaultValue={editEntry?.note ?? ""} placeholder="Anything the approver should know" className={inputClass} />
+          <input
+            id="ms_notes"
+            name="notes"
+            defaultValue={editEntry?.note ?? ""}
+            placeholder="Anything the approver should know"
+            className={inputClass}
+          />
         </div>
       </div>
 
+      <input type="hidden" name="meta_company_id" value={companyId} />
+
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button name="submit_now" value="0" disabled={pending} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+        <button
+          name="submit_now"
+          value="0"
+          disabled={pending}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
           {editEntry ? "Update draft" : "Save draft"}
         </button>
-        <button name="submit_now" value="1" disabled={pending} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
+        <button
+          name="submit_now"
+          value="1"
+          disabled={pending}
+          className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+        >
           {pending ? "Saving…" : "Submit for approval"}
         </button>
         {state.error && <span className="text-xs font-medium text-red-600">{state.error}</span>}

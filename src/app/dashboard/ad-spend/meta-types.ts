@@ -2,7 +2,7 @@
 // the server page and its client components can import them.
 import type { SpendStatus } from "@/lib/meta-ads/spend-rules";
 
-export type MetaAccountOption = { id: string; name: string; currency: string };
+export type MetaAccountOption = { id: string; companyId: string; name: string; currency: string };
 
 export type MetaCampaignOption = {
   id: string;

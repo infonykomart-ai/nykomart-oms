@@ -644,7 +644,8 @@ export default async function AdSpendPage({
               <MetaEntryPanel
                 accounts={metaData.accounts}
                 campaigns={metaData.campaigns}
-                stores={(stores ?? []).map((s) => ({ id: s.id, name: s.name }))}
+                stores={(stores ?? []).map((s) => ({ id: s.id, name: s.name, company_id: s.company_id }))}
+                companies={visibleCompanies.map((c) => ({ id: c.id, name: c.name }))}
                 entries={metaData.entries}
                 approvals={metaData.approvals}
                 today={todayIST()}

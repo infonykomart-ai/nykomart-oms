@@ -58,7 +58,7 @@ export async function loadMetaData(
   const [accountsRes, campaignsRes] = await Promise.all([
     supabase
       .from("ad_accounts")
-      .select("id, name, currency")
+      .select("id, company_id, name, currency")
       .in("company_id", companyIds)
       .is("deleted_at", null)
       .order("name"),
@@ -95,6 +95,7 @@ export async function loadMetaData(
 
   const stores = storesRes.data ?? [];
   const accountName = new Map((accountsRes.data ?? []).map((a) => [a.id, a.name]));
+
   const storeName = new Map(stores.map((s) => [s.id, s.name]));
   const campaignById = new Map((campaignsRes.data ?? []).map((c) => [c.id, c]));
 
@@ -228,7 +229,7 @@ export async function loadMetaData(
 
   return {
     ...base,
-    accounts: (accountsRes.data ?? []).map((a) => ({ id: a.id, name: a.name, currency: a.currency })),
+    accounts: (accountsRes.data ?? []).map((a) => ({ id: a.id, companyId: a.company_id, name: a.name, currency: a.currency })),
     campaigns: campaignOptions,
     campaignRows,
     entries: rows.filter((r) => r.status !== "APPROVED").slice(0, 100),

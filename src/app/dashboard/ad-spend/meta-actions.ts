@@ -130,20 +130,20 @@ export async function createCampaign(_prev: MetaActionState, fd: FormData): Prom
 }
 
 /**
- * 2026-12-12 — the one-time setup, done from the Daily Entry section:
- * ONE Meta account for the company (Facebook + Instagram share it) and one
- * campaign per store (ETSY — 1, AMAZON — 1, …). Re-saving renames; it never
- * creates a second account, so the dashboard cannot split into two accounts.
- * Fields arrive as `campaign_<storeId>`; a blank box leaves that store alone.
+ * 2026-12-12 — "FACEBOOK INSTAGRAM KA ACCOUNT ADD KARNE KA OPTION HO ...
+ * ACCORDING TO COMPANY": one account per company, added by name (no API
+ * integration). Saving again renames it; a second account is never created.
  */
-export async function saveMetaSetup(_prev: MetaActionState, fd: FormData): Promise<MetaActionState> {
+export async function saveMetaAccount(_prev: MetaActionState, fd: FormData): Promise<MetaActionState> {
   const employee = await requireCapability("meta_ads_approve");
   const supabase = createServiceRoleClient();
-  const companyId = employee.currentCompanyId;
+  const companyId = str(fd, "company_id") || employee.currentCompanyId;
+  if (!employee.companyIds.includes(companyId)) return FAIL("That company is not yours.");
 
-  const accountName = str(fd, "account_name") || "Meta — Facebook & Instagram";
+  const name = str(fd, "account_name");
   const currency = (str(fd, "currency") || "INR").toUpperCase();
   const externalId = str(fd, "external_account_id") || null;
+  if (!name) return FAIL("Account name is required.");
 
   const { data: existing } = await supabase
     .from("ad_accounts")
@@ -159,86 +159,108 @@ export async function saveMetaSetup(_prev: MetaActionState, fd: FormData): Promi
   if (accountId) {
     const { error } = await supabase
       .from("ad_accounts")
-      .update({ name: accountName, currency, external_account_id: externalId, updated_at: new Date().toISOString() })
+      .update({ name, currency, external_account_id: externalId, updated_at: new Date().toISOString() })
       .eq("id", accountId);
     if (error) return FAIL(error.message);
   } else {
     const { data, error } = await supabase
       .from("ad_accounts")
-      .insert({ company_id: companyId, platform_code: "meta", name: accountName, currency, external_account_id: externalId })
+      .insert({ company_id: companyId, platform_code: "meta", name, currency, external_account_id: externalId })
       .select("id")
       .single();
     if (error) return FAIL(error.message);
     accountId = data.id;
   }
 
-  // Only stores of this login's companies may be mapped.
-  const { data: companyStores } = await supabase
-    .from("stores")
-    .select("id, name, company_id")
-    .in("company_id", employee.companyIds);
-  const allowedStores = new Map((companyStores ?? []).map((s) => [s.id, s]));
-
-  let saved = 0;
-  const skipped: string[] = [];
-  for (const [key, value] of fd.entries()) {
-    if (!key.startsWith("campaign_")) continue;
-    const storeId = key.slice("campaign_".length);
-    const name = String(value ?? "").trim();
-    if (!name) continue;
-    if (!allowedStores.has(storeId)) {
-      skipped.push(storeId);
-      continue;
-    }
-
-    const { data: existingCampaign } = await supabase
-      .from("ad_campaigns")
-      .select("id")
-      .eq("company_id", companyId)
-      .eq("store_id", storeId)
-      .is("deleted_at", null)
-      .order("created_at")
-      .limit(1)
-      .maybeSingle();
-
-    if (existingCampaign) {
-      const { error } = await supabase
-        .from("ad_campaigns")
-        .update({ name, ad_account_id: accountId, currency, updated_at: new Date().toISOString() })
-        .eq("id", existingCampaign.id);
-      if (error) return FAIL(error.message);
-    } else {
-      const { error } = await supabase.from("ad_campaigns").insert({
-        company_id: companyId,
-        ad_account_id: accountId,
-        store_id: storeId,
-        name,
-        currency,
-        status: "ACTIVE",
-        budget_type: "DAILY",
-        created_by_employee_id: employee.id,
-      });
-      if (error) return FAIL(error.message);
-    }
-    saved += 1;
-  }
-
   await logAudit(supabase, {
     companyId,
     employeeId: employee.id,
     employeeName: employee.name,
-    action: "meta_setup.saved",
+    action: "meta_ad_account.saved",
     entityType: "ad_account",
     entityId: accountId,
-    entityLabel: accountName,
-    changes: { currency, store_campaigns: saved },
+    entityLabel: name,
+    changes: { currency },
   });
-
   revalidatePath(PATH);
-  return OK(
-    `Meta setup saved — ${saved} store campaign${saved === 1 ? "" : "s"}${currency ? `, account currency ${currency}` : ""}.` +
-      (skipped.length > 0 ? ` ${skipped.length} store was outside your companies and was skipped.` : ""),
-  );
+  return OK(`Facebook / Instagram account "${name}" saved.`);
+}
+
+/**
+ * 2026-12-12 — "STORE NAME ALLREADY SYSTEM ME HAI TO VAHA SE SELECT HO JAYE":
+ * the store comes from the existing store master (validated against the
+ * login's companies), only the campaign name is typed. Saving the same store
+ * again renames that store's campaign instead of adding a second one.
+ */
+export async function saveStoreCampaign(_prev: MetaActionState, fd: FormData): Promise<MetaActionState> {
+  const employee = await requireCapability("meta_ads_approve");
+  const supabase = createServiceRoleClient();
+
+  const storeId = str(fd, "store_id");
+  const name = str(fd, "campaign_name");
+  if (!storeId) return FAIL("Choose a store.");
+  if (!name) return FAIL("Campaign name is required.");
+
+  const { data: store } = await supabase
+    .from("stores")
+    .select("id, name, company_id")
+    .eq("id", storeId)
+    .in("company_id", employee.companyIds)
+    .maybeSingle();
+  if (!store) return FAIL("That store is not in your company.");
+
+  const { data: account } = await supabase
+    .from("ad_accounts")
+    .select("id, currency")
+    .eq("company_id", store.company_id)
+    .eq("platform_code", "meta")
+    .is("deleted_at", null)
+    .order("created_at")
+    .limit(1)
+    .maybeSingle();
+  if (!account) return FAIL("Add the Facebook / Instagram account for this company first.");
+
+  const { data: existing } = await supabase
+    .from("ad_campaigns")
+    .select("id")
+    .eq("company_id", store.company_id)
+    .eq("store_id", storeId)
+    .is("deleted_at", null)
+    .order("created_at")
+    .limit(1)
+    .maybeSingle();
+
+  if (existing) {
+    const { error } = await supabase
+      .from("ad_campaigns")
+      .update({ name, ad_account_id: account.id, currency: account.currency, updated_at: new Date().toISOString() })
+      .eq("id", existing.id);
+    if (error) return FAIL(error.message);
+  } else {
+    const { error } = await supabase.from("ad_campaigns").insert({
+      company_id: store.company_id,
+      ad_account_id: account.id,
+      store_id: storeId,
+      name,
+      currency: account.currency,
+      status: "ACTIVE",
+      budget_type: "DAILY",
+      created_by_employee_id: employee.id,
+    });
+    if (error) return FAIL(error.message);
+  }
+
+  await logAudit(supabase, {
+    companyId: store.company_id,
+    employeeId: employee.id,
+    employeeName: employee.name,
+    action: existing ? "meta_campaign.renamed" : "meta_campaign.created",
+    entityType: "ad_campaign",
+    entityId: existing?.id ?? null,
+    entityLabel: `${store.name} — ${name}`,
+  });
+  revalidatePath(PATH);
+  return OK(`Campaign "${name}" saved for ${store.name}.`);
 }
 
 /**
