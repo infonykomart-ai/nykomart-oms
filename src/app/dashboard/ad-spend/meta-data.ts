@@ -11,6 +11,7 @@ import type { MetaAccountOption, MetaApprovalRow, MetaCampaignOption, MetaEntryR
 import type { MetaReportRow } from "./meta-reports";
 import type { MetaCampaignSummary, MetaDailyPoint } from "./meta-dashboard";
 import type { CampaignListRow } from "./meta-campaigns";
+import { canAccessMetaStore, visibleMetaStoreId, type AdSpendStoreScope } from "./store-scope";
 
 type ServiceClient = ReturnType<typeof createServiceRoleClient>;
 
@@ -32,11 +33,20 @@ export type MetaData = {
 
 const EMPTY_TOTALS = summarize([]);
 
+// 2026-12-12 — Meta calculations follow Store Access, the same rule as the
+// other Ad Spend tabs (store-scope.ts): a login with ad_spend_report_all sees
+// every store; everyone else sees ONLY the stores ticked under Employees →
+// Store Access (employee.storeIds, incl. leave coverage). `storeScope` is
+// optional only so any other future caller can keep the old company-only read;
+// the ad-spend page always passes it, and every total / entry / approval /
+// report row below is derived from the already-scoped rows, so the dashboard
+// cards, daily series, campaign summaries and reports all agree.
 export async function loadMetaData(
   supabase: ServiceClient,
   companyIds: string[],
   from: string,
   to: string,
+  storeScope?: AdSpendStoreScope,
 ): Promise<MetaData> {
   const base: MetaData = {
     ok: true,
@@ -79,7 +89,7 @@ export async function loadMetaData(
     supabase
       .from("ad_spend_entries")
       .select(
-        "id, spend_date, campaign_id, ad_account_id, currency, amount_spent, exchange_rate, tax_rate, payment_method, billing_reference, amount_inr, tax_amount_inr, total_expense_inr, impressions, reach, clicks, link_clicks, meta_purchases, meta_purchase_value, status, status_note, created_by_employee_id, created_at",
+        "id, spend_date, campaign_id, store_id, ad_account_id, currency, amount_spent, exchange_rate, tax_rate, payment_method, billing_reference, amount_inr, tax_amount_inr, total_expense_inr, impressions, reach, clicks, link_clicks, meta_purchases, meta_purchase_value, status, status_note, created_by_employee_id, created_at",
       )
       .in("company_id", companyIds)
       .gte("spend_date", from)
@@ -99,8 +109,27 @@ export async function loadMetaData(
   const storeName = new Map(stores.map((s) => [s.id, s.name]));
   const campaignById = new Map((campaignsRes.data ?? []).map((c) => [c.id, c]));
 
-  const entries = entriesRes.data ?? [];
-  type EntryDbRow = (typeof entries)[number];
+  // 2026-12-12 — Store Access scope: only campaigns of the login's stores
+  // (company-wide campaigns, store_id null, are seen only by
+  // ad_spend_report_all logins). Accounts stay company-level: the entry form
+  // needs them even for one store, and an account alone is not a calculation.
+  const visibleCampaigns = (campaignsRes.data ?? []).filter(
+    (c) => !storeScope || canAccessMetaStore(c.store_id, storeScope),
+  );
+  const visibleCampaignIds = new Set(visibleCampaigns.map((c) => c.id));
+
+  const allEntries = entriesRes.data ?? [];
+  type EntryDbRow = (typeof allEntries)[number];
+  // An entry's store is the one copied at save time; a legacy null falls
+  // back to its campaign's store, so it cannot slip past the scope.
+  const entries = storeScope
+    ? allEntries.filter((e) =>
+        canAccessMetaStore(
+          visibleMetaStoreId(e.store_id, campaignById.get(e.campaign_id)?.store_id),
+          storeScope,
+        ),
+      )
+    : allEntries;
   const creatorIds = Array.from(new Set(entries.map((e) => e.created_by_employee_id)));
   const { data: creators } = creatorIds.length
     ? await supabase.from("employees").select("id, name").in("id", creatorIds)
@@ -180,7 +209,7 @@ export async function loadMetaData(
     campaignMap.set(key, c);
   }
 
-  const campaignOptions: MetaCampaignOption[] = (campaignsRes.data ?? []).map((c) => ({
+  const campaignOptions: MetaCampaignOption[] = visibleCampaigns.map((c) => ({
     id: c.id,
     name: c.name,
     currency: c.currency,
@@ -190,7 +219,7 @@ export async function loadMetaData(
     status: c.status,
   }));
 
-  const campaignRows: CampaignListRow[] = (campaignsRes.data ?? []).map((c) => ({
+  const campaignRows: CampaignListRow[] = visibleCampaigns.map((c) => ({
     id: c.id,
     name: c.name,
     accountName: accountName.get(c.ad_account_id) ?? "—",
@@ -211,12 +240,18 @@ export async function loadMetaData(
   try {
     const { data: attributions, error } = await supabase
       .from("ad_order_attributions")
-      .select("revenue_inr, status")
+      .select("revenue_inr, status, campaign_id")
       .in("company_id", companyIds)
       .eq("status", "ACTIVE");
     if (!error && attributions) {
-      attributedOrders = attributions.length;
-      attributedRevenueInr = attributions.reduce((s, a) => s + Number(a.revenue_inr ?? 0), 0);
+      // 2026-12-12 — attribution money follows the same Store Access scope,
+      // through the campaign it belongs to (the attribution row itself has
+      // no store column).
+      const scopedAttributions = storeScope
+        ? attributions.filter((a) => visibleCampaignIds.has(a.campaign_id))
+        : attributions;
+      attributedOrders = scopedAttributions.length;
+      attributedRevenueInr = scopedAttributions.reduce((s, a) => s + Number(a.revenue_inr ?? 0), 0);
       // An empty attribution list means "not connected yet", not "zero revenue".
       if (attributedOrders === 0) {
         attributedRevenueInr = null;

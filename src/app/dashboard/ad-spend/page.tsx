@@ -513,7 +513,10 @@ export default async function AdSpendPage({
     if (/^\d{4}-\d{2}-\d{2}$/.test(fromParam)) metaFrom = fromParam;
     if (/^\d{4}-\d{2}-\d{2}$/.test(toParam)) metaTo = toParam;
     if (sp.range === "7" || sp.range === "30") metaFrom = isoDaysBack(metaTo, Number(sp.range))[0] ?? metaFrom;
-    metaData = await loadMetaData(supabase, employee.companyIds, metaFrom, metaTo);
+    // 2026-12-12 — Meta totals follow the same Store Access as the other tabs:
+    // `stores` is already storesForAdSpend-scoped above, so its ids are exactly
+    // what this login may work on (all stores only with ad_spend_report_all).
+    metaData = await loadMetaData(supabase, employee.companyIds, metaFrom, metaTo, storeScope);
   }
   const editEntryId = typeof sp.entry === "string" ? sp.entry : typeof sp.meta_entry === "string" ? sp.meta_entry : "";
   const editEntry = editEntryId ? metaData?.entries.find((e) => e.id === editEntryId) ?? null : null;

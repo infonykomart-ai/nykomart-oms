@@ -15,6 +15,7 @@ import { createServiceRoleClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
 import { logAudit } from "@/lib/audit/log-audit";
 import { computeAmounts, nextStatus, type EntryAction, type SpendStatus } from "@/lib/meta-ads/spend-rules";
+import { canAccessMetaStore, visibleMetaStoreId, type AdSpendStoreScope } from "./store-scope";
 
 export type MetaActionState = { error: string | null; success: boolean; message: string };
 const OK = (message: string): MetaActionState => ({ error: null, success: true, message });
@@ -35,6 +36,18 @@ function intOrNull(fd: FormData, key: string): number | null {
 }
 
 const PATH = "/dashboard/ad-spend";
+
+/** 2026-12-12 — Meta writes follow the same Store Access as the reads: the
+ *  acting login's scope (ad_spend_report_all = every store incl. company-wide
+ *  campaigns; otherwise only its assigned stores). employee.storeIds already
+ *  unions Store Access + leave coverage. */
+function storeScopeOf(employee: { companyIds: string[]; storeIds: string[]; capabilities: string[] }): AdSpendStoreScope {
+  return {
+    companyIds: employee.companyIds,
+    assignedStoreIds: employee.storeIds,
+    canSeeAllStores: employee.capabilities.includes("ad_spend_report_all"),
+  };
+}
 
 /** New ad account (name + currency). Kept here so a campaign can be created
  *  without leaving the module. */
@@ -90,6 +103,16 @@ export async function createCampaign(_prev: MetaActionState, fd: FormData): Prom
   if (!account) return FAIL("That ad account does not belong to this company.");
 
   const storeId = str(fd, "store_id") || null;
+  // 2026-12-12 — a store-tied campaign may only be created for a store this
+  // login has access to; a company-wide campaign (no store) stays with
+  // ad_spend_report_all logins, who also see it in their calculations.
+  if (!canAccessMetaStore(storeId, storeScopeOf(employee))) {
+    return FAIL(
+      storeId
+        ? "That store is not in your Store Access. Ask an admin to assign it, or choose a store you can work on."
+        : "Company-wide campaigns can only be created by a login with the complete-report access (ad_spend_report_all). Choose one of your stores instead.",
+    );
+  }
   const dailyBudget = num(fd, "daily_budget");
   const lifetimeBudget = num(fd, "lifetime_budget");
   const budgetType = str(fd, "budget_type") === "LIFETIME" ? "LIFETIME" : "DAILY";
@@ -208,6 +231,9 @@ export async function saveStoreCampaign(_prev: MetaActionState, fd: FormData): P
     .in("company_id", employee.companyIds)
     .maybeSingle();
   if (!store) return FAIL("That store is not in your company.");
+  if (!canAccessMetaStore(store.id, storeScopeOf(employee))) {
+    return FAIL("That store is not in your Store Access. Ask an admin to assign it before setting up its Meta campaign.");
+  }
 
   const { data: account } = await supabase
     .from("ad_accounts")
@@ -294,6 +320,12 @@ export async function saveSpendEntry(_prev: MetaActionState, fd: FormData): Prom
     .is("deleted_at", null)
     .maybeSingle();
   if (!campaign) return FAIL("That campaign does not belong to this company.");
+  // 2026-12-12 — the money entry follows Store Access too: only a campaign of
+  // one of the login's stores (or a company-wide campaign, for
+  // ad_spend_report_all) can be entered on, exactly what the form lists.
+  if (!canAccessMetaStore(campaign.store_id, storeScopeOf(employee))) {
+    return FAIL("That campaign is not for a store you have access to. Choose a campaign of one of your stores.");
+  }
 
   const amounts = computeAmounts(amount, rate, taxRate);
   const adSetId = str(fd, "ad_set_id") || null;
@@ -329,12 +361,18 @@ export async function saveSpendEntry(_prev: MetaActionState, fd: FormData): Prom
   if (entryId) {
     const { data: existing } = await supabase
       .from("ad_spend_entries")
-      .select("id, status, created_by_employee_id, amount_spent, amount_inr, total_expense_inr, spend_date")
+      .select("id, status, store_id, campaign_id, created_by_employee_id, amount_spent, amount_inr, total_expense_inr, spend_date")
       .eq("id", entryId)
       .eq("company_id", employee.currentCompanyId)
       .is("deleted_at", null)
       .maybeSingle();
     if (!existing) return FAIL("That entry was not found.");
+    // Editing may not move an entry onto a campaign outside the login's scope
+    // (checked above) and must not touch an entry whose own store is outside
+    // it either — the same rule the read list applies.
+    if (!canAccessMetaStore(visibleMetaStoreId(existing.store_id, campaign.store_id), storeScopeOf(employee))) {
+      return FAIL("That entry is not for a store you have access to.");
+    }
     if (existing.status === "APPROVED") return FAIL("An approved entry cannot be changed.");
     // A submitted / verified entry is in someone's queue. Changing the money
     // under them would be a silent edit, so the reviewer sends it back first
@@ -451,14 +489,34 @@ export async function setEntryStatus(_prev: MetaActionState, fd: FormData): Prom
           : await getAuthedEmployee();
 
   const supabase = createServiceRoleClient();
+
+  // Status moves only need the entry's store; its campaign's store is the
+  // fallback for legacy rows whose entry store was never copied.
+  async function campaignOf(campaignId: string) {
+    const { data } = await supabase
+      .from("ad_campaigns")
+      .select("store_id")
+      .eq("id", campaignId)
+      .maybeSingle();
+    return data;
+  }
+
   const { data: entry } = await supabase
     .from("ad_spend_entries")
-    .select("id, status, created_by_employee_id, spend_date, campaign_id, total_expense_inr")
+    .select("id, status, store_id, created_by_employee_id, spend_date, campaign_id, total_expense_inr")
     .eq("id", entryId)
     .eq("company_id", employee.currentCompanyId)
     .is("deleted_at", null)
     .maybeSingle();
   if (!entry) return FAIL("Entry not found.");
+
+  // 2026-12-12 — a status move follows the same Store Access scope: an entry
+  // of a store outside this login's access cannot be submitted, reviewed or
+  // approved here, and never appears in this login's approval queue.
+  const entryCampaign = campaignOf(entry.campaign_id);
+  if (!canAccessMetaStore(entry.store_id ?? entryCampaign?.store_id ?? null, storeScopeOf(employee))) {
+    return FAIL("That entry is not for a store you have access to.");
+  }
 
   const from = entry.status as SpendStatus;
   const to = nextStatus(from, action);

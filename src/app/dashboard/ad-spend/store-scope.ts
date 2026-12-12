@@ -43,3 +43,29 @@ export function canWorkOnAdSpendStore(store: AdSpendStore, scope: AdSpendStoreSc
   if (scope.canSeeAllStores) return true;
   return scope.assignedStoreIds.includes(store.id);
 }
+
+// 2026-12-12 — same rule for Meta Ads, applied to one store id (a Meta
+// campaign/entry may also be company-wide, i.e. store_id null):
+//   • ad_spend_report_all → every store, company-wide campaigns included.
+//   • otherwise           → ONLY the assigned stores; a company-wide
+//     (null-store) campaign or entry is hidden, because its spend cannot be
+//     attributed to a store this login may see. That keeps every Meta total
+//     (dashboard, entries, approvals, reports) to the login's own stores.
+export function canAccessMetaStore(storeId: string | null | undefined, scope: AdSpendStoreScope): boolean {
+  if (scope.canSeeAllStores) return true;
+  if (!storeId) return false;
+  return scope.assignedStoreIds.includes(storeId);
+}
+
+/**
+ * The store a Meta spend entry belongs to. The entry row copies the campaign's
+ * store at save time, but a legacy row may have null there while its campaign
+ * has since been tied to a store — fall back to the campaign's store so such a
+ * row follows the same scope instead of leaking into every calculation.
+ */
+export function visibleMetaStoreId(
+  entryStoreId: string | null | undefined,
+  campaignStoreId: string | null | undefined,
+): string | null {
+  return entryStoreId ?? campaignStoreId ?? null;
+}
