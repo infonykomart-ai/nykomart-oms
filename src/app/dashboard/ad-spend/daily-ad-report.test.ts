@@ -5,6 +5,7 @@ import {
   buildPacing,
   buildStoreTotals,
   findAnomalies,
+  formatUnconvertedOther,
   isoDaysBack,
   isoMonthDates,
   metaInrCsvCells,
@@ -415,4 +416,48 @@ test("CSV cells carry the unconverted INR amount and a warning; clean rows stay 
     "900.00",
     "INR 900.00 NOT in USD totals - no live rate",
   ]);
+});
+
+test("Meta spend in a currency other than USD/INR is kept apart with a warning, never in USD totals", () => {
+  const store = buildDailyAdReport({
+    stores: [{ id: "s1", name: "Amazon USA" }],
+    spendRows: [{ store_id: "s1", spend_date: "2026-11-20", spend_usd: 40, ad_revenue_usd: 200 }],
+    orderRows: [],
+    metaRows: [
+      meta({
+        spend_date: "2026-11-20",
+        impressions: 500,
+        amount_spent: 25,
+        currency: "EUR",
+      }),
+      meta({
+        spend_date: "2026-11-21",
+        impressions: 300,
+        amount_spent: 10,
+        currency: "EUR",
+      }),
+      // USD, INR and blank-currency entries keep their old behaviour.
+      meta({ spend_date: "2026-11-20", amount_spent: 10, currency: "USD" }),
+      meta({ spend_date: "2026-11-20", amount_spent: 900, currency: "INR" }),
+      meta({ spend_date: "2026-11-20", amount_spent: 5, currency: null }),
+    ],
+    metaUsdToInr: 90,
+    dates: ["2026-11-20", "2026-11-21"],
+  })[0];
+  const day20 = store.groups[0].rows.find((r) => r.date === "2026-11-20")!;
+  // EUR 25 stays out of every USD figure: META SPEND is only USD 10 +
+  // blank-currency 5 + converted INR 10; ROAS keeps the old maths.
+  assert.equal(day20.metaSpendUsd, 25);
+  assert.equal(day20.metaSpendInrUnconverted, 0);
+  assert.deepEqual(day20.metaSpendOtherUnconverted, [{ currency: "EUR", amount: 25 }]);
+  assert.equal(day20.totalSpendUsd, 65);
+  assert.equal(day20.roas, 200 / 65);
+  assert.equal(day20.hasData, true);
+  // EUR 10 on the next day folds into one EUR line in the store total.
+  assert.deepEqual(store.totals.metaSpendOtherUnconverted, [{ currency: "EUR", amount: 35 }]);
+  assert.equal(store.totals.metaSpendUsd, 25);
+  assert.equal(store.hasUnconvertedMetaOther, true);
+  assert.equal(store.hasUnconvertedMetaInr, false);
+  assert.equal(formatUnconvertedOther(store.totals.metaSpendOtherUnconverted), "EUR 35.00");
+  assert.equal(formatUnconvertedOther([]), "");
 });

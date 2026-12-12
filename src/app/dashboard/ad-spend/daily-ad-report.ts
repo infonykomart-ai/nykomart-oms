@@ -75,6 +75,13 @@ export type DailyAdMetaRow = {
   meta_purchases: number | null;
 };
 
+/** Meta spend kept apart because its currency is neither USD nor INR.
+ *  The sheet never converts it and never mixes it into a USD figure. */
+export type UnconvertedMetaSpend = {
+  currency: string;
+  amount: number;
+};
+
 export type DailyAdReportRow = {
   date: string;
   /** Organic orders + ad-platform attributed orders (normal ads + Meta). */
@@ -105,6 +112,10 @@ export type DailyAdReportRow = {
    *  and shown separately with a warning, so the USD totals are never
    *  quietly inflated. 0 whenever the conversion happened. */
   metaSpendInrUnconverted: number;
+  /** Meta spend in currencies other than USD and INR (for example EUR).
+   *  Shown apart with a warning; never in any USD figure. Empty when
+   *  there is none. */
+  metaSpendOtherUnconverted: UnconvertedMetaSpend[];
   /** Meta reach for the day. A count, never converted;
    *  0 when no Meta entry exists for that store/day. */
   reach: number;
@@ -173,6 +184,9 @@ export type DailyAdReportStore = {
    *  (no live rate reached the builder). The sheet then carries a visible
    *  note with the unconverted ₹ amount instead of a quiet $0. */
   hasUnconvertedMetaInr: boolean;
+  /** True when this store has Meta spend in a currency other than USD
+   *  and INR. Same visible-warning rule as the INR flag above. */
+  hasUnconvertedMetaOther: boolean;
   target: DailyAdTarget;
   /** At most 5 per store / group. */
   anomalies: DailyAdAnomaly[];
@@ -189,6 +203,7 @@ type SpendAgg = {
   metaSpend: number;
   metaOrders: number;
   metaSpendInrUnconverted: number;
+  metaSpendOtherUnconverted: UnconvertedMetaSpend[];
   visits: number;
   etsyVisitsDaily: number;
   revenue: number;
@@ -209,6 +224,7 @@ const emptySpend = (): SpendAgg => ({
   metaSpend: 0,
   metaOrders: 0,
   metaSpendInrUnconverted: 0,
+  metaSpendOtherUnconverted: [],
   visits: 0,
   etsyVisitsDaily: 0,
   revenue: 0,
@@ -317,6 +333,7 @@ function makeRow(date: string, spend: SpendAgg, order: OrderAgg, channel: StoreC
     metaSpendUsd: spend.metaSpend,
     metaOrders: spend.metaOrders,
     metaSpendInrUnconverted: spend.metaSpendInrUnconverted,
+    metaSpendOtherUnconverted: spend.metaSpendOtherUnconverted.map((x) => ({ ...x })),
     reach: spend.reach,
     roas: roasOf(revenue, spendUsd + spend.metaSpend),
     acos: acosOf(spendUsd + spend.metaSpend, revenue),
@@ -326,6 +343,7 @@ function makeRow(date: string, spend: SpendAgg, order: OrderAgg, channel: StoreC
       spend.spend !== 0 ||
       spend.metaSpend !== 0 ||
       spend.metaSpendInrUnconverted !== 0 ||
+      spend.metaSpendOtherUnconverted.length > 0 ||
       spend.budget !== 0 ||
       spend.clicks !== 0 ||
       spend.views !== 0 ||
@@ -365,6 +383,30 @@ export function metaInrCsvCells(r: { metaSpendInrUnconverted: number }): [string
   return [inr.toFixed(2), `INR ${inr.toFixed(2)} NOT in USD totals - no live rate`];
 }
 
+/** The same warning rule for currencies other than USD and INR: one
+ *  "CUR amount" line per currency. Never converted, never mixed into
+ *  a USD figure. */
+export function formatUnconvertedOther(list: UnconvertedMetaSpend[]): string {
+  return list.map((x) => `${x.currency} ${x.amount.toFixed(2)}`).join("; ");
+}
+
+/** Add one kept-apart amount to a list, merging the same currency so a
+ *  row or total shows one line per currency, never two. */
+function addUnconverted(list: UnconvertedMetaSpend[], currency: string, amount: number): void {
+  const found = list.find((x) => x.currency === currency);
+  if (found) found.amount += amount;
+  else list.push({ currency, amount });
+}
+
+/** Fold one kept-apart list into another, currency by currency. */
+function mergeUnconverted(list: UnconvertedMetaSpend[], source: UnconvertedMetaSpend[]): void {
+  for (const x of source) {
+    const found = list.find((y) => y.currency === x.currency);
+    if (found) found.amount += x.amount;
+    else list.push({ currency: x.currency, amount: x.amount });
+  }
+}
+
 export type DailyAdTotals = Omit<DailyAdReportRow, "date">;
 
 function blankTotals(): DailyAdTotals {
@@ -387,6 +429,7 @@ function blankTotals(): DailyAdTotals {
     metaSpendUsd: 0,
     metaOrders: 0,
     metaSpendInrUnconverted: 0,
+    metaSpendOtherUnconverted: [],
     reach: 0,
     roas: 0,
     acos: 0,
@@ -416,6 +459,7 @@ function sumRows(rows: DailyAdReportRow[], channel: StoreChannel): DailyAdTotals
     totals.metaSpendUsd += r.metaSpendUsd;
     totals.metaOrders += r.metaOrders;
     totals.metaSpendInrUnconverted += r.metaSpendInrUnconverted;
+    mergeUnconverted(totals.metaSpendOtherUnconverted, r.metaSpendOtherUnconverted);
     totals.reach += r.reach;
     if (channel === "etsy") {
       if (r.revenueUsd !== 0) totals.revenueUsd = r.revenueUsd;
@@ -453,6 +497,7 @@ export function combineTotals(list: DailyAdTotals[]): DailyAdTotals {
     out.metaSpendUsd += t.metaSpendUsd;
     out.metaOrders += t.metaOrders;
     out.metaSpendInrUnconverted += t.metaSpendInrUnconverted;
+    mergeUnconverted(out.metaSpendOtherUnconverted, t.metaSpendOtherUnconverted);
     out.reach += t.reach;
     out.revenueUsd += t.revenueUsd;
   }
@@ -646,9 +691,15 @@ export function buildDailyAdReport({
       } else if (currency === "INR") {
         if (usableRate !== null) {
           agg.metaSpend += amount / usableRate;
-        } else {
+                } else {
           agg.metaSpendInrUnconverted += amount;
         }
+      } else if (amount !== 0) {
+        // Any currency other than USD and INR: no live rate is ever
+        // assumed for it, so the amount is kept apart under its own
+        // currency code and flagged — never dropped, never mixed into
+        // USD (the old code had no branch here, so it vanished quietly).
+        addUnconverted(agg.metaSpendOtherUnconverted, currency, amount);
       }
       spendBy.set(key, agg);
     }
@@ -714,6 +765,7 @@ export function buildDailyAdReport({
       missingEntryDates,
       pacing: buildPacing({ budgetUsd: target.monthlyBudgetUsd, spendUsd: totals.spendUsd, dates: dateList }),
       hasUnconvertedMetaInr: totals.metaSpendInrUnconverted > 0,
+      hasUnconvertedMetaOther: totals.metaSpendOtherUnconverted.length > 0,
       target,
       anomalies: groups.flatMap((g) => findAnomalies(g.rows)).slice(0, 5),
     };

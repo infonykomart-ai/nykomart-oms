@@ -27,6 +27,7 @@ import { amazonCountryLabel } from "./amazon-countries";
 import {
   buildDailyAdReport,
   buildStoreTotals,
+  formatUnconvertedOther,
   metaInrCsvCells,
   monthLabel,
   type DailyAdMetaRow,
@@ -532,6 +533,13 @@ export function DailyAdReport({
   // nobody trusts a $0 or a ROAS that was computed without that spend.
   const unconvertedStores = (showTotal ? withData : active ? [active] : []).filter((s) => s.hasUnconvertedMetaInr);
   const unconvertedInr = unconvertedStores.reduce((sum, s) => sum + s.totals.metaSpendInrUnconverted, 0);
+  // Same warning rule for currencies other than USD and INR: the amount
+  // stays out of every USD figure, so the sheet must name it instead of
+  // showing a quiet $0.
+  const otherStores = (showTotal ? withData : active ? [active] : []).filter((s) => s.hasUnconvertedMetaOther);
+  const otherText = formatUnconvertedOther(
+    otherStores.flatMap((s) => s.totals.metaSpendOtherUnconverted)
+  );
 
   function downloadCsv() {
     const head = [
@@ -553,6 +561,7 @@ export function DailyAdReport({
       "META CTR %",
       "META SPEND",
       "META SPEND INR UNCONVERTED (INR)",
+      "META SPEND OTHER CURRENCY (not in USD)",
       "WARNING",
       "META ORDER",
       "REACH (META)",
@@ -585,6 +594,7 @@ export function DailyAdReport({
             t.metaCtr.toFixed(2),
             t.metaSpendUsd.toFixed(2),
             ...metaInrCsvCells(t),
+            formatUnconvertedOther(t.metaSpendOtherUnconverted),
             t.metaOrders,
             t.reach,
             t.roas.toFixed(2),
@@ -614,6 +624,7 @@ export function DailyAdReport({
           g.metaCtr.toFixed(2),
           g.metaSpendUsd.toFixed(2),
           ...metaInrCsvCells(g),
+          formatUnconvertedOther(g.metaSpendOtherUnconverted),
           g.metaOrders,
           g.reach,
           g.roas.toFixed(2),
@@ -648,6 +659,7 @@ export function DailyAdReport({
           r.metaCtr.toFixed(2),
           r.metaSpendUsd.toFixed(2),
           ...metaInrCsvCells(r),
+          formatUnconvertedOther(r.metaSpendOtherUnconverted),
           r.metaOrders,
           r.reach,
           r.roas.toFixed(2),
@@ -674,6 +686,7 @@ export function DailyAdReport({
           t.metaCtr.toFixed(2),
           t.metaSpendUsd.toFixed(2),
           ...metaInrCsvCells(t),
+          formatUnconvertedOther(t.metaSpendOtherUnconverted),
           t.metaOrders,
           t.reach,
           t.roas.toFixed(2),
@@ -778,6 +791,15 @@ export function DailyAdReport({
             converted to USD (no live rate right now), so it is NOT in META SPEND, TOTAL SPEND or ROAS above.
             {unconvertedStores.length > 0 && <> Store(s): {unconvertedStores.map((s) => s.storeName).join(", ")}.</>}{" "}
             Reload the page to retry the rate.
+          </p>
+        )}
+
+        {otherText && (
+          <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
+            ⚠ Meta spend in another currency ({otherText}) is NOT in META SPEND, TOTAL SPEND or ROAS above —
+            this sheet converts only USD and INR. {otherStores.length > 0 && (
+              <>Store(s): {otherStores.map((s) => s.storeName).join(", ")}.</>
+            )}
           </p>
         )}
 
