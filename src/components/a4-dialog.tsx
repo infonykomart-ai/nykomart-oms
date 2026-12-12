@@ -60,7 +60,9 @@ export function A4Dialog({
 }: {
   open: boolean;
   onClose: () => void;
-  title: string;
+  /** 2026-12-12 — ReactNode so a title can carry a small badge (the PO
+   *  number's package suffix) beside its text. A plain string still works. */
+  title: ReactNode;
   subtitle?: string;
   children: ReactNode;
   /** Sticky bottom bar — e.g. Save/Close buttons or a Download PDF button. */

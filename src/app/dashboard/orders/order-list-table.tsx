@@ -171,6 +171,26 @@ type ColumnDef = {
 // something real (e.g. the date a Purchase Bill was raised, or a separate
 // ETA distinct from Dispatch Date), that needs its own field added to
 // `orders` first.
+// 2026-12-12 — the A4 dialog's header (the top of the order detail view) shows
+// the shared base PO with the package as a small badge, like the list and the
+// print sheet. The stored ref_no is unchanged.
+function PoDialogTitle({ prefix, refNo, base }: { prefix: string; refNo: string; base: string | null }) {
+  const po = splitPoNumber(refNo, base);
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span>
+        {prefix}
+        {po.base}
+      </span>
+      {po.packageLabel && (
+        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
+          {po.packageLabel}
+        </span>
+      )}
+    </span>
+  );
+}
+
 export function OrderListTable({
   orders,
   itemCategories,
@@ -1162,7 +1182,7 @@ export function OrderListTable({
                         <A4Dialog
                           open
                           onClose={() => setEditingId(null)}
-                          title={`Edit Order — ${o.ref_no}`}
+                          title={<PoDialogTitle prefix="Edit Order — " refNo={o.ref_no} base={o.ref_no_base} />}
                           subtitle="A4-size dialog — update the fields and press Save; this page does not change."
                         >
                           <OrderEditForm
@@ -1180,7 +1200,7 @@ export function OrderListTable({
                         <A4Dialog
                           open
                           onClose={() => setViewingId(null)}
-                          title={`Order — ${o.ref_no}`}
+                          title={<PoDialogTitle prefix="Order — " refNo={o.ref_no} base={o.ref_no_base} />}
                           subtitle="A4-size dialog — the full detail view; this page does not change."
                           flushBody
                         >
