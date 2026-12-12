@@ -5,7 +5,10 @@
 // Migration tolerance: every read is wrapped so a database that has NOT run
 // db/2026-12-11a-meta-ads-manual.sql shows the honest "pending migration"
 // state instead of a crash. Nothing here guesses a value.
-import { createServiceRoleClient } from "@/lib/supabase/server";
+// Type-only: this loader never calls the factory; the page passes its own
+// client in. Keeping it type-only lets the loader be unit-tested with a
+// fake client, with no Supabase or Next runtime pulled in.
+import type { createServiceRoleClient } from "@/lib/supabase/server";
 import { summarize, type SpendStatus, type SpendTotals } from "@/lib/meta-ads/spend-rules";
 import type { MetaAccountOption, MetaApprovalRow, MetaCampaignOption, MetaEntryRow } from "./meta-types";
 import type { MetaReportRow } from "./meta-reports";
