@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildAllStoresCsvLines,
   buildDailyAdReport,
   buildPacing,
+  buildStoreCsvLines,
   buildStoreTotals,
   csvDetailGroups,
   csvOwnedGroups,
@@ -581,4 +583,106 @@ test("CSV accounting: the combined Amazon group is detail-only, countries own th
   assert.equal(store.totals.spendUsd, 15);
   assert.equal(store.totals.metaSpendUsd, 10);
   assert.equal(store.totals.totalSpendUsd, 25);
+});
+
+test("CSV lines: combined group has day rows but NO subtotal; one ALL COUNTRIES total only", () => {
+  const store = buildDailyAdReport({
+    stores: [{ id: "s1", name: "Amazon USA" }],
+    spendRows: [
+      { store_id: "s1", spend_date: "2026-11-20", country_code: "US", spend_usd: 12, clicks: 10, impressions: 1000, ad_revenue_usd: 200, ad_orders: 2 },
+      { store_id: "s1", spend_date: "2026-11-20", country_code: "CA", spend_usd: 3, clicks: 0, impressions: 250, ad_revenue_usd: 50, ad_orders: 1 },
+    ],
+    orderRows: [
+      order({ id: "us", store_id: "s1", buyer_country: "USA", order_value_usd: 50 }),
+      order({ id: "ca", store_id: "s1", ref_no: "PO-CA", buyer_country: "Canada", order_value_usd: 20 }),
+    ],
+    metaRows: [
+      meta({
+        store_id: "s1",
+        spend_date: "2026-11-20",
+        impressions: 2000,
+        clicks: 200,
+        link_clicks: 50,
+        reach: 900,
+        amount_spent: 900,
+        currency: "INR",
+        meta_purchases: 3,
+      }),
+    ],
+    metaUsdToInr: 90,
+    dates: ["2026-11-20"],
+  })[0];
+  const lines = buildStoreCsvLines(store);
+  // Header + combined day + US day + US subtotal + CA day + CA subtotal + ALL COUNTRIES total.
+  assert.equal(lines.length, 7, JSON.stringify(lines, null, 1));
+  const cells = (l: string) => l.split(",");
+  const headIdx = (name: string) => cells(lines[0]).indexOf(name);
+  // Every line except the header carries COUNTRY + DATE columns.
+  assert.equal(cells(lines[0])[0], "COUNTRY");
+  assert.equal(cells(lines[0])[1], "DATE");
+  // Combined ("—") day row is FIRST and carries daily Meta, but is a day row.
+  assert.equal(cells(lines[1])[0], "—");
+  assert.equal(cells(lines[1])[1], "2026-11-20");
+  assert.equal(cells(lines[1])[headIdx("META VIEWS")], "2000", "META VIEWS on the combined day row");
+  // No combined SUBTOTAL anywhere: exactly two SUBTOTAL lines (US, CA).
+  const subtotals = lines.filter((l) => cells(l)[1] === "SUBTOTAL");
+  assert.equal(subtotals.length, 2, "only the country groups own a subtotal");
+  assert.deepEqual(
+    subtotals.map((l) => cells(l)[0]),
+    ["USA (United States)", "Canada"]
+  );
+  // Exactly one TOTAL line, and it is the ALL COUNTRIES store total.
+  const totals = lines.filter((l) => cells(l)[1] === "TOTAL");
+  assert.equal(totals.length, 1, "the store total appears exactly once");
+  assert.equal(cells(totals[0])[0], "ALL COUNTRIES");
+  // That total joins normal + Meta once: TOTAL SPEND 25, META SPEND 10.
+  const head = cells(lines[0]);
+  assert.equal(cells(totals[0])[head.indexOf("TOTAL SPEND")], "25.00");
+  assert.equal(cells(totals[0])[head.indexOf("META SPEND")], "10.00");
+  assert.equal(cells(totals[0])[head.indexOf("META VIEWS")], "2000");
+  // A reader summing ONLY subtotals never double-counts normal spend.
+  const subNormal = subtotals.reduce((sum, l) => sum + Number(cells(l)[head.indexOf("SPEND")]), 0);
+  assert.equal(subNormal, 15);
+});
+
+test("CSV lines: a store with no countries writes one TOTAL and no COUNTRY column", () => {
+  const store = buildDailyAdReport({
+    stores: [{ id: "s1", name: "Etsy NYKO" }],
+    spendRows: [{ store_id: "s1", spend_date: "2026-11-20", spend_usd: 12 }],
+    orderRows: [],
+    metaRows: [meta({ spend_date: "2026-11-20", impressions: 100, amount_spent: 5, currency: "USD" })],
+    dates: ["2026-11-20"],
+  })[0];
+  const lines = buildStoreCsvLines(store);
+  const cells = (l: string) => l.split(",");
+  assert.equal(cells(lines[0])[0], "DATE", "single view: no COUNTRY column");
+  assert.equal(lines.filter((l) => cells(l)[0] === "TOTAL").length, 1);
+  assert.equal(lines.filter((l) => cells(l)[0] === "SUBTOTAL").length, 0);
+  assert.equal(cells(lines[lines.length - 1])[cells(lines[0]).indexOf("META VIEWS")], "100");
+});
+
+test("CSV lines: all-stores view has one TOTAL per store plus the grand total", () => {
+  const report = buildDailyAdReport({
+    stores: [
+      { id: "s1", name: "Amazon USA" },
+      { id: "s2", name: "Etsy NYKO" },
+    ],
+    spendRows: [
+      { store_id: "s1", spend_date: "2026-11-20", country_code: "US", spend_usd: 12 },
+      { store_id: "s2", spend_date: "2026-11-20", spend_usd: 8 },
+    ],
+    orderRows: [],
+    metaRows: [meta({ store_id: "s1", spend_date: "2026-11-20", impressions: 500, amount_spent: 90, currency: "INR" })],
+    metaUsdToInr: 90,
+    dates: ["2026-11-20"],
+  });
+  const lines = buildAllStoresCsvLines(buildStoreTotals(report));
+  const cells = (l: string) => l.split(",");
+  assert.equal(cells(lines[0])[0], "STORE");
+  assert.equal(lines.length, 4, "header + 2 store totals + ALL STORES grand total");
+  assert.equal(lines.filter((l) => cells(l)[1] === "TOTAL").length, 3);
+  assert.equal(cells(lines[lines.length - 1])[0], "ALL STORES");
+  // Amazon INR 90 at rate 90 = USD 1 reaches the grand META SPEND exactly once.
+  const head = cells(lines[0]);
+  assert.equal(cells(lines[lines.length - 1])[head.indexOf("META SPEND")], "1.00");
 });

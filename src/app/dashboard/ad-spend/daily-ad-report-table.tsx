@@ -25,12 +25,11 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { saveAdSpendTargetsAction, type AdSpendFormState } from "./actions";
 import { amazonCountryLabel } from "./amazon-countries";
 import {
+  buildAllStoresCsvLines,
   buildDailyAdReport,
   buildStoreTotals,
-  csvDetailGroups,
-  csvOwnedGroups,
+  buildStoreCsvLines,
   formatUnconvertedOther,
-  metaInrCsvCells,
   monthLabel,
   type DailyAdMetaRow,
   type DailyAdOrderRow,
@@ -447,11 +446,6 @@ function TargetsPanel({
 
 const TOTAL = "__total__";
 
-function csvCell(value: string | number): string {
-  const text = String(value ?? "");
-  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
-
 export function DailyAdReport({
   stores,
   spendRows,
@@ -554,183 +548,18 @@ export function DailyAdReport({
   );
 
   function downloadCsv() {
-    const head = [
-      "DATE",
-      "TOTAL ORD",
-      "TOTAL SPEND",
-      "VISIT",
-      "ORDER",
-      "ORD AMT",
-      "VIEWS",
-      "CLICKS",
-      "CTR %",
-      "BUDGET",
-      "SPEND",
-      "REVENUE",
-      "AD ORDER",
-      "META VIEWS",
-      "META CLICKS",
-      "META CTR %",
-      "META SPEND",
-      "META SPEND INR UNCONVERTED (INR)",
-      "META SPEND OTHER CURRENCY (not in USD)",
-      "WARNING",
-      "META ORDER",
-      "REACH (META)",
-      "ROAS",
-      "ACOS %",
-    ];
-    const lines: string[] = [];
-    if (showTotal) {
-      lines.push(["STORE", ...head].map(csvCell).join(","));
-      for (const s of totals.perStore) {
-        const t = s.totals;
-        lines.push(
-          [
-            s.storeName,
-            "TOTAL",
-            t.totalOrders,
-            t.totalSpendUsd.toFixed(2),
-            t.visits,
-            t.orders,
-            t.orderAmountUsd.toFixed(2),
-            t.views,
-            t.clicks,
-            t.ctr.toFixed(2),
-            t.budgetUsd.toFixed(2),
-            t.spendUsd.toFixed(2),
-            t.revenueUsd.toFixed(2),
-            t.adOrders,
-            t.metaViews,
-            t.metaClicks,
-            t.metaCtr.toFixed(2),
-            t.metaSpendUsd.toFixed(2),
-            ...metaInrCsvCells(t),
-            formatUnconvertedOther(t.metaSpendOtherUnconverted),
-            t.metaOrders,
-            t.reach,
-            t.roas.toFixed(2),
-            t.acos.toFixed(2),
-          ].map(csvCell).join(",")
-        );
-      }
-      const g = totals.grand;
-      lines.push(
-        [
-          "ALL STORES",
-          "TOTAL",
-          g.totalOrders,
-          g.totalSpendUsd.toFixed(2),
-          g.visits,
-          g.orders,
-          g.orderAmountUsd.toFixed(2),
-          g.views,
-          g.clicks,
-          g.ctr.toFixed(2),
-          g.budgetUsd.toFixed(2),
-          g.spendUsd.toFixed(2),
-          g.revenueUsd.toFixed(2),
-          g.adOrders,
-          g.metaViews,
-          g.metaClicks,
-          g.metaCtr.toFixed(2),
-          g.metaSpendUsd.toFixed(2),
-          ...metaInrCsvCells(g),
-          formatUnconvertedOther(g.metaSpendOtherUnconverted),
-          g.metaOrders,
-          g.reach,
-          g.roas.toFixed(2),
-          g.acos.toFixed(2),
-        ].map(csvCell).join(",")
-      );
-    } else if (active) {
-      // 2026-11-25 — the selected store's CSV used to write `groups[0]` only,
-      // so an Amazon store's other marketplace countries silently vanished
-      // from the file. Every group is exported now, tagged with its country,
-      // followed by that country's subtotal and the store's own total.
-      // 2026-12-12 — the combined Amazon group repeats every country bucket
-      // (normal ads/orders live in both), so in the file it is DETAIL only:
-      // its daily rows show because they are the only rows carrying daily
-      // Meta, but they carry NO subtotal. Owned (country) groups each get a
-      // SUBTOTAL below their rows, and one store TOTAL closes the file.
-      // Adding the detail subtotal too would count normal spend/orders
-      // twice — the same trap the screen totals already avoid.
-      const detailGroups = csvDetailGroups(active);
-      const ownedGroups = csvOwnedGroups(active);
-      const multiCountry = active.groups.length > 1;
-      lines.push([...(multiCountry ? ["COUNTRY"] : []), ...head].map(csvCell).join(","));
-      const rowLine = (prefix: string[], r: (typeof active.groups)[number]["rows"][number]) =>
-        [
-          ...prefix,
-          r.date,
-          r.totalOrders,
-          r.totalSpendUsd.toFixed(2),
-          r.visits,
-          r.orders,
-          r.orderAmountUsd.toFixed(2),
-          r.views,
-          r.clicks,
-          r.ctr.toFixed(2),
-          r.budgetUsd.toFixed(2),
-          r.spendUsd.toFixed(2),
-          r.revenueUsd.toFixed(2),
-          r.adOrders,
-          r.metaViews,
-          r.metaClicks,
-          r.metaCtr.toFixed(2),
-          r.metaSpendUsd.toFixed(2),
-          ...metaInrCsvCells(r),
-          formatUnconvertedOther(r.metaSpendOtherUnconverted),
-          r.metaOrders,
-          r.reach,
-          r.roas.toFixed(2),
-          r.acos.toFixed(2),
-        ].map(csvCell).join(",");
-      const totalLine = (label: string, prefix: string[], t: DailyAdTotals) =>
-        [
-          ...prefix,
-          label,
-          t.totalOrders,
-          t.totalSpendUsd.toFixed(2),
-          t.visits,
-          t.orders,
-          t.orderAmountUsd.toFixed(2),
-          t.views,
-          t.clicks,
-          t.ctr.toFixed(2),
-          t.budgetUsd.toFixed(2),
-          t.spendUsd.toFixed(2),
-          t.revenueUsd.toFixed(2),
-          t.adOrders,
-          t.metaViews,
-          t.metaClicks,
-          t.metaCtr.toFixed(2),
-          t.metaSpendUsd.toFixed(2),
-          ...metaInrCsvCells(t),
-          formatUnconvertedOther(t.metaSpendOtherUnconverted),
-          t.metaOrders,
-          t.reach,
-          t.roas.toFixed(2),
-          t.acos.toFixed(2),
-        ].map(csvCell).join(",");
-      for (const group of detailGroups) {
-        const prefix = multiCountry
-          ? [group.countryCode ? amazonCountryLabel(group.countryCode) || group.countryCode : "—"]
-          : [];
-        // Detail rows only — Meta's daily home. No SUBTOTAL line: this
-        // group's normal figures repeat the country groups below, and a
-        // subtotal here would be counted a second time by any reader.
-        for (const r of group.rows) lines.push(rowLine(prefix, r));
-      }
-      for (const group of ownedGroups) {
-        const prefix = multiCountry
-          ? [group.countryCode ? amazonCountryLabel(group.countryCode) || group.countryCode : "—"]
-          : [];
-        for (const r of group.rows) lines.push(rowLine(prefix, r));
-        lines.push(totalLine(multiCountry ? "SUBTOTAL" : "TOTAL", prefix, group.totals));
-      }
-      if (multiCountry) lines.push(totalLine("TOTAL", ["ALL COUNTRIES"], active.totals));
-    }
+    // 2026-12-12 — the line-building lives in daily-ad-report.ts
+    // (buildStoreCsvLines / buildAllStoresCsvLines) so a test can hold the
+    // exact file text. This button only downloads it. The rule those
+    // functions encode: the combined Amazon group is detail-only in the
+    // file (daily Meta rows, NO subtotal — its normal figures repeat the
+    // country groups), each country group owns its SUBTOTAL, and one
+    // ALL COUNTRIES store TOTAL closes a multi-country file.
+    const lines = showTotal
+      ? buildAllStoresCsvLines(totals)
+      : active
+        ? buildStoreCsvLines(active)
+        : [];
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");

@@ -572,6 +572,145 @@ export function csvDetailGroups(
   return store.groups.filter((g) => (g.accounting ?? "owned") === "detail");
 }
 
+function csvCell(value: string | number): string {
+  const text = String(value ?? "");
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+const CSV_HEAD = [
+  "DATE",
+  "TOTAL ORD",
+  "TOTAL SPEND",
+  "VISIT",
+  "ORDER",
+  "ORD AMT",
+  "VIEWS",
+  "CLICKS",
+  "CTR %",
+  "BUDGET",
+  "SPEND",
+  "REVENUE",
+  "AD ORDER",
+  "META VIEWS",
+  "META CLICKS",
+  "META CTR %",
+  "META SPEND",
+  "META SPEND INR UNCONVERTED (INR)",
+  "META SPEND OTHER CURRENCY (not in USD)",
+  "WARNING",
+  "META ORDER",
+  "REACH (META)",
+  "ROAS",
+  "ACOS %",
+];
+
+type CsvValues = Pick<
+  DailyAdReportRow,
+  | "totalOrders"
+  | "totalSpendUsd"
+  | "visits"
+  | "orders"
+  | "orderAmountUsd"
+  | "views"
+  | "clicks"
+  | "ctr"
+  | "budgetUsd"
+  | "spendUsd"
+  | "revenueUsd"
+  | "adOrders"
+  | "metaViews"
+  | "metaClicks"
+  | "metaCtr"
+  | "metaSpendUsd"
+  | "metaSpendInrUnconverted"
+  | "metaSpendOtherUnconverted"
+  | "metaOrders"
+  | "reach"
+  | "roas"
+  | "acos"
+>;
+
+function csvValues(v: CsvValues): (string | number)[] {
+  return [
+    v.totalOrders,
+    v.totalSpendUsd.toFixed(2),
+    v.visits,
+    v.orders,
+    v.orderAmountUsd.toFixed(2),
+    v.views,
+    v.clicks,
+    v.ctr.toFixed(2),
+    v.budgetUsd.toFixed(2),
+    v.spendUsd.toFixed(2),
+    v.revenueUsd.toFixed(2),
+    v.adOrders,
+    v.metaViews,
+    v.metaClicks,
+    v.metaCtr.toFixed(2),
+    v.metaSpendUsd.toFixed(2),
+    ...metaInrCsvCells(v),
+    formatUnconvertedOther(v.metaSpendOtherUnconverted),
+    v.metaOrders,
+    v.reach,
+    v.roas.toFixed(2),
+    v.acos.toFixed(2),
+  ];
+}
+
+/** Actual CSV lines for one selected store — the exact lines the download
+ *  writes (before the blob). Pure, so a test can hold the file's text:
+ *
+ *  - Detail (combined) groups are DAY rows only. They carry daily Meta,
+ *    and their normal columns REPEAT the country buckets, so they carry
+ *    NO subtotal: a reader summing subtotals gets each number once.
+ *  - Each owned group (per-country, or the only group) gets its SUBTOTAL,
+ *    or TOTAL when it is the only/multi-country view is off.
+ *  - "ALL COUNTRIES" TOTAL (the builder's store total) closes a multi-
+ *    country file exactly once.
+ *
+ *  This is the ONLY place that decides that order, and the table
+ *  component just downloads these lines. */
+export function buildStoreCsvLines(store: DailyAdReportStore): string[] {
+  const detailGroups = csvDetailGroups(store);
+  const ownedGroups = csvOwnedGroups(store);
+  const multiCountry = store.groups.length > 1;
+  const lines: string[] = [];
+  lines.push([...(multiCountry ? ["COUNTRY"] : []), ...CSV_HEAD].map(csvCell).join(","));
+  const rowLine = (prefix: string[], r: DailyAdReportRow) =>
+    [...prefix, r.date, ...csvValues(r)].map(csvCell).join(",");
+  const totalLine = (label: string, prefix: string[], t: DailyAdTotals) =>
+    [...prefix, label, ...csvValues(t)].map(csvCell).join(",");
+  for (const group of detailGroups) {
+    const prefix = multiCountry
+      ? [group.countryCode ? amazonCountryLabel(group.countryCode) || group.countryCode : "—"]
+      : [];
+    for (const r of group.rows) lines.push(rowLine(prefix, r));
+  }
+  for (const group of ownedGroups) {
+    const prefix = multiCountry
+      ? [group.countryCode ? amazonCountryLabel(group.countryCode) || group.countryCode : "—"]
+      : [];
+    for (const r of group.rows) lines.push(rowLine(prefix, r));
+    lines.push(totalLine(multiCountry ? "SUBTOTAL" : "TOTAL", prefix, group.totals));
+  }
+  if (multiCountry) lines.push(totalLine("TOTAL", ["ALL COUNTRIES"], store.totals));
+  return lines;
+}
+
+/** Actual CSV lines for the all-stores (TOTAL) view. */
+export function buildAllStoresCsvLines(totals: {
+  perStore: DailyAdStoreTotal[];
+  grand: DailyAdTotals;
+}): string[] {
+  const lines: string[] = [];
+  lines.push(["STORE", ...CSV_HEAD].map(csvCell).join(","));
+  for (const s of totals.perStore) {
+    lines.push([s.storeName, "TOTAL", ...csvValues(s.totals)].map(csvCell).join(","));
+  }
+  lines.push(["ALL STORES", "TOTAL", ...csvValues(totals.grand)].map(csvCell).join(","));
+  return lines;
+}
+
 /** Budget pacing for one store's month. Null without a monthly budget. */
 export function buildPacing({
   budgetUsd,
