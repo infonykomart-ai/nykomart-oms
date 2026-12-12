@@ -1,0 +1,16 @@
+#!/bin/sh
+# 2026-12-12 — push se pehle build check.
+#
+# Ye hook scripts/pre-push-check.mjs chalata hai:
+#   1. Har .ts/.tsx file ka parse check (9ee1358 wali JSX galti yahi pakdi jaati hai)
+#   2. Type check (tsc --noEmit) — jab next/react packages hon
+#   3. Build check (next build) — jab next packages hon
+#
+# Hook rokta hai agar check fail ho. SKIP (adhoore packages) pass nahi hai —
+# script saaf kehta hai ki environment theek karo.
+#
+# Install (ek baar):  git config core.hooksPath .githooks
+# Ye path repo ke andar hai, isliye sab clones par ek hi hook chalta hai.
+# Hook ki file khud commit hoti hai; `git config` local setting hai.
+
+node scripts/pre-push-check.mjs
