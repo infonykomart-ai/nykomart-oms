@@ -360,3 +360,53 @@ test("store ROAS without a rate: revenue/ROAS blank, CPA still computes", async 
   assert.equal(data.storeRoas[0]?.roas, null);
   assert.equal(data.storeRoas[0]?.cpa, 500);
 });
+
+// 2026-12-12 — an APPROVED entry in a currency other than USD/INR whose INR
+// was never stored (exchange_rate 0, amount_inr 0 — e.g. a legacy or
+// externally-written row) must not vanish behind a quiet ₹0 in the Meta
+// dashboard totals. It stays OUT of the INR totals and ROAS, and is flagged
+// separately with its own currency. A correctly rated EUR entry (INR stored
+// at its entered rate) counts normally and is not flagged.
+test("EUR entry with no stored INR is flagged unconverted, not silently ₹0", async () => {
+  const saved = TABLES.ad_spend_entries ?? [];
+  TABLES.ad_spend_entries = [
+    ...saved,
+    entry({
+      id: "e-eur-unrated",
+      campaign_id: "campaign-mine",
+      store_id: MINE,
+      spend_date: "2026-12-13",
+      currency: "EUR",
+      amount_spent: 25,
+      exchange_rate: 0,
+      amount_inr: 0,
+      tax_amount_inr: 0,
+      total_expense_inr: 0,
+    }), // approved, EUR 25 with no stored INR — must be flagged apart
+    entry({
+      id: "e-eur-rated",
+      campaign_id: "campaign-mine",
+      store_id: MINE,
+      spend_date: "2026-12-14",
+      currency: "EUR",
+      amount_spent: 10,
+      exchange_rate: 90,
+      amount_inr: 900,
+      tax_amount_inr: 0,
+      total_expense_inr: 900,
+    }), // approved, EUR 10 at rate 90 = ₹900 stored — counts normally
+  ];
+  try {
+    const data = await load(RESTRICTED);
+    assert.equal(data.ok, true);
+    // Official INR total: 1000 (USD e1) + 900 (rated EUR). The unrated
+    // EUR 25 adds nothing and is flagged separately instead of being lost.
+    assert.equal(data.totals.totalInr, 1900);
+    assert.equal(data.totals.spendInr, 1900);
+    assert.deepEqual(data.totals.unconverted, [{ currency: "EUR", amount: 25 }]);
+    // Pending keeps its own flag and the rejected row stays out everywhere.
+    assert.deepEqual(data.pendingTotals.unconverted, []);
+  } finally {
+    TABLES.ad_spend_entries = [...saved];
+  }
+});

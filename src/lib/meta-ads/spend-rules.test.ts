@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computeAmounts, isPendingStatus, nextStatus, summarize, summarizeApproved, summarizePending } from "./spend-rules";
+import { computeAmounts, formatUnconvertedSpend, isPendingStatus, nextStatus, summarize, summarizeApproved, summarizePending } from "./spend-rules";
 
 // 2026-12-11 — the money and approval rules the Meta Ads tabs depend on.
 // These are the numbers a report sums, so a silent change here must fail.
@@ -123,4 +123,66 @@ test("summarizeApproved counts only approved rows; rejected excluded everywhere"
   assert.equal(summarizeApproved(rows).totalInr, 1000);
   assert.equal(summarizePending(rows).totalInr, 700);
   assert.equal(summarize(rows).totalInr, 10700); // plain summarize itself is unchanged
+});
+
+// 2026-12-12 — a row with a real spend amount but NO stored INR (legacy /
+// external rows saved without a rate) must not vanish behind a quiet ₹0.
+// It stays out of the INR totals and is flagged separately, in its own
+// currency. A correctly rated EUR row (INR stored at its entered rate)
+// counts normally and is NOT flagged.
+test("spend with no stored INR is flagged unconverted, never silently ₹0", () => {
+  const eurNoRate = {
+    totalExpenseInr: 0,
+    amountInr: 0,
+    taxAmountInr: 0,
+    impressions: 100,
+    clicks: 1,
+    linkClicks: 1,
+    reach: 10,
+    metaPurchases: 0,
+    metaPurchaseValue: 0,
+    status: "APPROVED" as const,
+    currency: "EUR",
+    amountSpent: 25,
+    exchangeRate: 0,
+  };
+  const eurSecond = { ...eurNoRate, amountSpent: 10 };
+  const eurRated = {
+    ...eurNoRate,
+    totalExpenseInr: 900,
+    amountInr: 900,
+    amountSpent: 10,
+    exchangeRate: 90,
+  };
+  const t = summarizeApproved([eurNoRate, eurSecond, eurRated]);
+  // Only the rated ₹900 counts in the INR total; the unrated EUR 35 is apart.
+  assert.equal(t.totalInr, 900);
+  assert.equal(t.spendInr, 900);
+  assert.deepEqual(t.unconverted, [{ currency: "EUR", amount: 35 }]);
+  assert.equal(formatUnconvertedSpend(t.unconverted), "EUR 35.00");
+});
+
+test("unconverted flag follows status: pending apart, rejected nowhere, zero/old rows clean", () => {
+  const base = {
+    totalExpenseInr: 0,
+    amountInr: 0,
+    taxAmountInr: 0,
+    impressions: 0,
+    clicks: 0,
+    linkClicks: 0,
+    reach: 0,
+    metaPurchases: 0,
+    metaPurchaseValue: 0,
+    currency: "GBP",
+    amountSpent: 12,
+    exchangeRate: 0,
+  };
+  const pending = summarizePending([{ ...base, status: "SUBMITTED" }]);
+  assert.deepEqual(pending.unconverted, [{ currency: "GBP", amount: 12 }]);
+  assert.equal(summarizeApproved([{ ...base, status: "REJECTED" }]).unconverted.length, 0);
+  assert.equal(summarizePending([{ ...base, status: "REJECTED" }]).unconverted.length, 0);
+  // A zero-spend row and an old row with no currency fields at all stay clean.
+  assert.equal(summarize([{ ...base, status: "APPROVED", amountSpent: 0 }]).unconverted.length, 0);
+  const old = summarize([{ totalExpenseInr: 100, amountInr: 100, taxAmountInr: 0, impressions: 0, clicks: 0, linkClicks: 0, reach: 0, metaPurchases: 0, metaPurchaseValue: 0, status: "APPROVED" }]);
+  assert.equal(old.unconverted.length, 0);
 });

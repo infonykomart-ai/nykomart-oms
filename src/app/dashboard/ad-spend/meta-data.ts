@@ -193,6 +193,11 @@ export async function loadMetaData(
     metaPurchases: r.metaPurchases,
     metaPurchaseValue: r.metaPurchaseValue,
     status: r.status,
+    // 2026-12-12 — own-currency amount + rate ride along so a row whose INR
+    // was never stored is flagged by summarize() instead of vanishing.
+    currency: r.currency,
+    amountSpent: r.amountSpent,
+    exchangeRate: r.exchangeRate,
   }));
   // 2026-12-12 — official totals are APPROVED entries only; pending rows
   // get their own total and REJECTED rows count nowhere.

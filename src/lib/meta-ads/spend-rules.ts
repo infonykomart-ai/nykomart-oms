@@ -120,7 +120,40 @@ export type TotalsInput = {
   metaPurchases: number | null;
   metaPurchaseValue: number | null;
   status: SpendStatus;
+  /** 2026-12-12 — the entry's own-currency amount and rate, so a row whose
+   *  INR was never stored can be flagged instead of silently totalling ₹0.
+   *  Optional: older callers that only pass stored INR keep working. */
+  currency?: string | null;
+  amountSpent?: number | null;
+  exchangeRate?: number | null;
 };
+
+/** 2026-12-12 — Meta spend kept apart because no INR amount is stored for it
+ *  (for example an EUR entry saved without a rate). It stays OUT of every INR
+ *  total and is shown separately with its own currency code, never mixed. */
+export type UnconvertedMetaSpend = { currency: string; amount: number };
+
+/**
+ * A row is "unconverted" when it carries a real spend amount in its own
+ * currency but no INR amount reached the totals: amountInr/totalExpenseInr
+ * are both zero, or the stored rate is missing/invalid. The normal save path
+ * never writes this (rate > 0 is required and INR is recomputed there), so
+ * this only catches legacy or externally-written rows — exactly the rows
+ * that previously vanished behind a quiet ₹0. A row with amountSpent 0 (or
+ * missing) is never unconverted, and a row whose INR was stored (any
+ * currency, at its entered rate) counts normally and is not flagged.
+ */
+export function isUnconvertedTotalsInput(r: TotalsInput): boolean {
+  const amount = r.amountSpent == null ? 0 : Number(r.amountSpent);
+  if (!Number.isFinite(amount) || amount <= 0) return false;
+  if (r.amountInr > 0 || r.totalExpenseInr > 0) return false;
+  return true;
+}
+
+/** One "EUR 35.00" line per currency, amounts rounded to paise/cents. */
+export function formatUnconvertedSpend(list: UnconvertedMetaSpend[]): string {
+  return list.map((u) => `${u.currency} ${u.amount.toFixed(2)}`).join(" · ");
+}
 
 export type SpendTotals = {
   spendInr: number;
@@ -138,6 +171,9 @@ export type SpendTotals = {
   /** null when no revenue figure exists — never a fake 0%. */
   roas: number | null;
   cpa: number | null;
+  /** 2026-12-12 — spend with no stored INR, kept apart from the INR totals
+   *  above (own currency code, never mixed). Empty when every row converted. */
+  unconverted: UnconvertedMetaSpend[];
 };
 
 export function summarize(rows: TotalsInput[]): SpendTotals {
@@ -156,11 +192,21 @@ export function summarize(rows: TotalsInput[]): SpendTotals {
     cpm: null,
     roas: null,
     cpa: null,
+    unconverted: [],
   };
   for (const r of rows) {
     t.spendInr += r.amountInr;
     t.taxInr += r.taxAmountInr;
     t.totalInr += r.totalExpenseInr;
+    // 2026-12-12 — a row with spend but no stored INR adds ₹0 above; keep
+    // its own-currency amount here so the screens can warn with the real
+    // figure instead of hiding it. Same currency merges into one line.
+    if (isUnconvertedTotalsInput(r)) {
+      const code = (r.currency ?? "").trim().toUpperCase() || "USD";
+      const line = t.unconverted.find((u) => u.currency === code);
+      if (line) line.amount = round2(line.amount + Number(r.amountSpent ?? 0));
+      else t.unconverted.push({ currency: code, amount: round2(Number(r.amountSpent ?? 0)) });
+    }
     t.impressions += r.impressions ?? 0;
     t.reach += r.reach ?? 0;
     t.clicks += r.clicks ?? 0;

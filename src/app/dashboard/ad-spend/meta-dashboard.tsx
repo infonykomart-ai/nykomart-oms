@@ -8,7 +8,7 @@
 // showed blank. The store-wise table below is the one ROAS/CPA view: it
 // uses ALL orders of each store against approved spend — not
 // ad-attributed orders. One number set, one place.
-import { fmtCompact, fmtInr, fmtNum, type SpendTotals } from "@/lib/meta-ads/spend-rules";
+import { fmtCompact, fmtInr, fmtNum, formatUnconvertedSpend, type SpendTotals } from "@/lib/meta-ads/spend-rules";
 
 export type MetaDailyPoint = { date: string; totalInr: number; spendInr: number };
 
@@ -91,6 +91,23 @@ export function MetaDashboard({
           Pending approval — not counted in the totals above:{" "}
           <b>{fmtInr(pendingTotals.totalInr)}</b> total cost (spend {fmtInr(pendingTotals.spendInr)} +
           tax {fmtInr(pendingTotals.taxInr)}).
+        </p>
+      )}
+
+      {(totals.unconverted.length > 0 || pendingTotals?.unconverted.length) && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          ⚠ Some Meta spend has no INR amount stored (rate missing at save time), so it is <b>NOT</b> in the
+          INR totals or ROAS above:{" "}
+          {totals.unconverted.length > 0 && (
+            <>
+              approved spend <b>{formatUnconvertedSpend(totals.unconverted)}</b>
+              {pendingTotals?.unconverted.length ? " · " : ""}
+            </>
+          )}
+          {pendingTotals?.unconverted.length ? (
+            <>pending spend <b>{formatUnconvertedSpend(pendingTotals.unconverted)}</b></>
+          ) : null}{" "}
+          — open the entry, type the rate (1 {totals.unconverted[0]?.currency ?? pendingTotals?.unconverted[0]?.currency ?? ""} = ? INR), save and approve it again so it counts.
         </p>
       )}
 
