@@ -1,5 +1,14 @@
 import Link from "next/link";
-import { requireCapability } from "@/lib/auth/require-capability";
+import { requireAnyCapability } from "@/lib/auth/require-capability";
+import { redirect } from "next/navigation";
+// 2026-12-11 — Meta Ads screens: same page, own tabs (owner's placement
+// choice: "📣 Meta Ads ... order ad spend vale option ke sath rakho").
+import { MetaSpendForm } from "./meta-spend-form";
+import { MetaCampaigns } from "./meta-campaigns";
+import { MetaDashboard } from "./meta-dashboard";
+import { MetaReports } from "./meta-reports";
+import { MetaApprovalQueue, MetaEntriesTable } from "./meta-entries-table";
+import { loadMetaData } from "./meta-data";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { AdSpendEntrySection } from "./ad-spend-entry-section";
 import { AdSpendReportTable } from "./ad-spend-report-table";
@@ -89,12 +98,33 @@ export default async function AdSpendPage({
 }: {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
-  const employee = await requireCapability("ad_spend_entry");
+  // 2026-12-11 — a Meta Ads reviewer/approver may not hold the Store Ad Spend
+  // capability, so the page opens for either capability and a login without
+  // ad_spend_entry is sent to the Meta tab instead of a Forbidden screen.
+  const employee = await requireAnyCapability("ad_spend_entry", "meta_ads_view");
   const supabase = createServiceRoleClient();
   const sp = await searchParams;
 
-  const tab =
-    sp.tab === "report" ? "report" : sp.tab === "sheet" ? "sheet" : sp.tab === "daily" ? "daily" : "entry";
+  const META_TABS = ["meta", "meta-spend", "meta-approval", "meta-reports", "meta-campaigns"] as const;
+  type Tab = "entry" | "report" | "sheet" | "daily" | (typeof META_TABS)[number];
+  const requestedTab = typeof sp.tab === "string" ? sp.tab : "";
+  const tab: Tab = (META_TABS as readonly string[]).includes(requestedTab)
+    ? (requestedTab as Tab)
+    : sp.tab === "report"
+      ? "report"
+      : sp.tab === "sheet"
+        ? "sheet"
+        : sp.tab === "daily"
+          ? "daily"
+          : "entry";
+  const isMetaTab = (META_TABS as readonly string[]).includes(tab);
+  if (!employee.capabilities.includes("ad_spend_entry") && !isMetaTab) {
+    redirect("/dashboard/ad-spend?tab=meta");
+  }
+  const canSeeMeta = employee.capabilities.includes("meta_ads_view");
+  const canMetaEntry = employee.capabilities.includes("meta_ads_entry");
+  const canMetaReview = employee.capabilities.includes("meta_ads_review");
+  const canMetaApprove = employee.capabilities.includes("meta_ads_approve");
   const companyFilter = typeof sp.company === "string" && sp.company ? sp.company : "";
   // 2026-11-21 — "store wise filter karne ka option nahi hai total filter ke
   // according update ho": an optional store filter. Applied HERE (server side)
@@ -441,6 +471,22 @@ export default async function AdSpendPage({
     });
   }
 
+  // ── Meta Ads data (only when one of its tabs is open, so the existing tabs
+  // keep their current load cost) ─────────────────────────────────────────
+  let metaData: Awaited<ReturnType<typeof loadMetaData>> | null = null;
+  let metaFrom = `${defaultMonth}-01`;
+  let metaTo = todayIST();
+  if (isMetaTab && canSeeMeta) {
+    const fromParam = typeof sp.from === "string" ? sp.from : "";
+    const toParam = typeof sp.to === "string" ? sp.to : "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(fromParam)) metaFrom = fromParam;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(toParam)) metaTo = toParam;
+    if (sp.range === "7" || sp.range === "30") metaFrom = isoDaysBack(metaTo, Number(sp.range))[0] ?? metaFrom;
+    metaData = await loadMetaData(supabase, employee.companyIds, metaFrom, metaTo);
+  }
+  const editEntryId = typeof sp.entry === "string" ? sp.entry : "";
+  const editEntry = editEntryId ? metaData?.entries.find((e) => e.id === editEntryId) ?? null : null;
+
   const tabClass = (active: boolean) =>
     `rounded-lg px-3 py-1.5 text-xs font-semibold transition ${active ? "bg-amber-500 text-white" : "border border-slate-200 bg-white text-slate-500 hover:bg-slate-50"}`;
 
@@ -495,9 +541,90 @@ export default async function AdSpendPage({
         <Link href="/dashboard/ad-spend?tab=daily" className={tabClass(tab === "daily")}>
           📋 Daily Ad Report
         </Link>
+        {canSeeMeta && <span className="mx-1 hidden h-6 w-px self-center bg-slate-200 sm:block" />}
+        {canSeeMeta && (
+          <>
+            <Link href="/dashboard/ad-spend?tab=meta" className={tabClass(tab === "meta")}>
+              📣 Meta Dashboard
+            </Link>
+            <Link href="/dashboard/ad-spend?tab=meta-spend" className={tabClass(tab === "meta-spend")}>
+              📣 Daily Ad Spend
+            </Link>
+            <Link href="/dashboard/ad-spend?tab=meta-approval" className={tabClass(tab === "meta-approval")}>
+              ✅ Ad Approvals
+            </Link>
+            <Link href="/dashboard/ad-spend?tab=meta-reports" className={tabClass(tab === "meta-reports")}>
+              📊 Ad Reports
+            </Link>
+            <Link href="/dashboard/ad-spend?tab=meta-campaigns" className={tabClass(tab === "meta-campaigns")}>
+              🎯 Campaigns
+            </Link>
+          </>
+        )}
       </div>
 
-      {tab === "entry" ? (
+      {isMetaTab ? (
+        !canSeeMeta ? (
+          <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            Your role does not have Meta Ads access. Ask an admin to grant it on Roles & Permissions.
+          </p>
+        ) : !metaData ? null : !metaData.ok ? (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            <p className="font-semibold">Meta Ads tables are not ready.</p>
+            <p className="mt-1">
+              Run <b>db/2026-12-11a-meta-ads-manual.sql</b> in the Supabase SQL editor, then reload this page.
+            </p>
+            {metaData.error && <p className="mt-1 text-xs">{metaData.error}</p>}
+          </div>
+        ) : tab === "meta" ? (
+          <MetaDashboard
+            totals={metaData.totals}
+            daily={metaData.daily}
+            campaigns={metaData.campaignSummaries}
+            attributedOrders={metaData.attributedOrders}
+            attributedRevenueInr={metaData.attributedRevenueInr}
+            from={metaFrom}
+            to={metaTo}
+          />
+        ) : tab === "meta-spend" ? (
+          <div className="space-y-4">
+            <MetaSpendForm
+              campaigns={metaData.campaigns}
+              accounts={metaData.accounts}
+              rates={{}}
+              today={todayIST()}
+              canAddAccount={canMetaApprove}
+              editEntry={editEntry}
+            />
+            {editEntry && (
+              <p className="text-xs text-sky-700">
+                You are editing an existing entry. To start a new one, open the plain Daily Ad Spend tab.
+              </p>
+            )}
+            <div>
+              <h3 className="mb-2 text-sm font-semibold text-slate-800">Recent entries</h3>
+              <MetaEntriesTable
+                rows={metaData.entries}
+                canSubmit={canMetaEntry}
+                canReview={canMetaReview}
+                canApprove={canMetaApprove}
+                emptyText="No Meta entry in this period yet."
+              />
+            </div>
+          </div>
+        ) : tab === "meta-approval" ? (
+          <MetaApprovalQueue rows={metaData.approvals} canReview={canMetaReview} canApprove={canMetaApprove} />
+        ) : tab === "meta-reports" ? (
+          <MetaReports rows={metaData.reportRows} />
+        ) : (
+          <MetaCampaigns
+            accounts={metaData.accounts}
+            stores={(stores ?? []).map((s) => ({ id: s.id, name: s.name }))}
+            campaigns={metaData.campaignRows}
+            canCreate={canMetaEntry}
+          />
+        )
+      ) : tab === "entry" ? (
         <AdSpendEntrySection
           companies={visibleCompanies}
           stores={stores ?? []}

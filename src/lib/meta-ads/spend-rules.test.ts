@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { computeAmounts, nextStatus, summarize } from "./spend-rules";
+
+// 2026-12-11 — the money and approval rules the Meta Ads tabs depend on.
+// These are the numbers a report sums, so a silent change here must fail.
+
+test("computeAmounts keeps spend and tax separate and rounds to paise", () => {
+  const a = computeAmounts(100, 83.25, 18);
+  assert.equal(a.amountInr, 8325);
+  assert.equal(a.taxAmountInr, 1498.5);
+  assert.equal(a.totalExpenseInr, 9823.5);
+});
+
+test("computeAmounts never returns NaN for a bad rate", () => {
+  assert.deepEqual(computeAmounts(50, 0, null), { amountInr: 0, taxAmountInr: 0, totalExpenseInr: 0 });
+  assert.deepEqual(computeAmounts(Number.NaN, 83, null), { amountInr: 0, taxAmountInr: 0, totalExpenseInr: 0 });
+});
+
+test("tax is applied to the INR amount, not to the foreign amount", () => {
+  const a = computeAmounts(10, 80, 10);
+  assert.equal(a.amountInr, 800);
+  assert.equal(a.taxAmountInr, 80);
+  assert.equal(a.totalExpenseInr, 880);
+});
+
+test("approval path: draft → submitted → review → verified → approved", () => {
+  assert.equal(nextStatus("DRAFT", "submit"), "SUBMITTED");
+  assert.equal(nextStatus("SUBMITTED", "review"), "UNDER_REVIEW");
+  assert.equal(nextStatus("UNDER_REVIEW", "verify"), "VERIFIED");
+  assert.equal(nextStatus("VERIFIED", "approve"), "APPROVED");
+});
+
+test("approval path refuses skipping a stage", () => {
+  assert.equal(nextStatus("DRAFT", "approve"), undefined);
+  assert.equal(nextStatus("SUBMITTED", "approve"), undefined);
+  assert.equal(nextStatus("APPROVED", "submit"), undefined);
+  assert.equal(nextStatus("APPROVED", "reject"), undefined);
+});
+
+test("correction and reject are only possible before approval", () => {
+  assert.equal(nextStatus("SUBMITTED", "correction"), "CORRECTION_REQUIRED");
+  assert.equal(nextStatus("CORRECTION_REQUIRED", "submit"), "SUBMITTED");
+  assert.equal(nextStatus("VERIFIED", "reject"), "REJECTED");
+});
+
+test("summarize refuses to invent ROAS and avoids divide-by-zero", () => {
+  const t = summarize([
+    {
+      totalExpenseInr: 1100,
+      amountInr: 1000,
+      taxAmountInr: 100,
+      impressions: 0,
+      clicks: 0,
+      linkClicks: 0,
+      reach: 0,
+      metaPurchases: 0,
+      metaPurchaseValue: 0,
+      status: "SUBMITTED",
+    },
+  ]);
+  assert.equal(t.totalInr, 1100);
+  assert.equal(t.ctr, null);
+  assert.equal(t.cpc, null);
+  assert.equal(t.cpm, null);
+  assert.equal(t.roas, null);
+  assert.equal(t.cpa, null);
+});
+
+test("summarize computes CTR / CPC / CPM from totals", () => {
+  const t = summarize([
+    {
+      totalExpenseInr: 500,
+      amountInr: 500,
+      taxAmountInr: 0,
+      impressions: 1000,
+      clicks: 10,
+      linkClicks: 8,
+      reach: 500,
+      metaPurchases: 2,
+      metaPurchaseValue: 0,
+      status: "APPROVED",
+    },
+  ]);
+  assert.equal(t.ctr, 1);
+  assert.equal(t.cpc, 50);
+  assert.equal(t.cpm, 500);
+  assert.equal(t.cpa, 250);
+});

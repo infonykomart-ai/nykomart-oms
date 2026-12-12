@@ -18,6 +18,193 @@ export type Json =
 // by a Server Action after src/lib/accounts/validation.ts has run, so the type
 // does not need to duplicate every column default.
 // scripts/check-types-in-sync.mjs compares tables + Row columns, which match.
+// 2026-12-11 — META ADS (manual entry) — db/2026-12-11a-meta-ads-manual.sql.
+// Hand-written for the same reason as the finance rows above: no local
+// Postgres in this sandbox to run scripts/gen-types.mjs. Row is complete;
+// Insert/Update are Partial because every write is built by the module's
+// Server Actions (src/app/dashboard/ad-spend/meta-actions.ts).
+export type AdPlatformRow = {
+  code: string;
+  name: string;
+  is_active: boolean;
+};
+
+export type AdAccountRow = {
+  id: string;
+  company_id: string;
+  platform_code: string;
+  name: string;
+  external_account_id: string | null;
+  currency: string;
+  timezone: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+};
+
+export type AdCampaignRow = {
+  id: string;
+  company_id: string;
+  ad_account_id: string;
+  store_id: string | null;
+  name: string;
+  external_id: string | null;
+  objective: string | null;
+  status: "ACTIVE" | "PAUSED" | "ARCHIVED";
+  budget_type: "DAILY" | "LIFETIME";
+  daily_budget: number | null;
+  lifetime_budget: number | null;
+  currency: string;
+  start_date: string | null;
+  end_date: string | null;
+  created_by_employee_id: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+};
+
+export type AdSetRow = {
+  id: string;
+  company_id: string;
+  campaign_id: string;
+  name: string;
+  external_id: string | null;
+  audience: string | null;
+  placement: string | null;
+  optimization_goal: string | null;
+  budget: number | null;
+  status: "ACTIVE" | "PAUSED" | "ARCHIVED";
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+};
+
+export type AdRow = {
+  id: string;
+  company_id: string;
+  campaign_id: string;
+  ad_set_id: string;
+  name: string;
+  external_id: string | null;
+  creative_id: string | null;
+  creative_preview: string | null;
+  destination_url: string | null;
+  utm_params: Json | null;
+  status: "ACTIVE" | "PAUSED" | "ARCHIVED";
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+};
+
+export type AdSpendEntryRow = {
+  id: string;
+  company_id: string;
+  store_id: string | null;
+  ad_account_id: string;
+  campaign_id: string;
+  ad_set_id: string | null;
+  ad_id: string | null;
+  spend_date: string;
+  currency: string;
+  amount_spent: number;
+  exchange_rate: number;
+  amount_inr: number;
+  tax_rate: number | null;
+  tax_amount_inr: number;
+  total_expense_inr: number;
+  impressions: number | null;
+  reach: number | null;
+  clicks: number | null;
+  link_clicks: number | null;
+  meta_purchases: number | null;
+  meta_purchase_value: number | null;
+  payment_method: string | null;
+  billing_reference: string | null;
+  notes: string | null;
+  status: "DRAFT" | "SUBMITTED" | "UNDER_REVIEW" | "VERIFIED" | "APPROVED" | "REJECTED" | "CORRECTION_REQUIRED";
+  status_note: string | null;
+  created_by_employee_id: string;
+  submitted_at: string | null;
+  verified_by_employee_id: string | null;
+  verified_at: string | null;
+  approved_by_employee_id: string | null;
+  approved_at: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+};
+
+export type AdSpendApprovalRow = {
+  id: string;
+  company_id: string;
+  entry_id: string;
+  action: "submit" | "start_review" | "verify" | "approve" | "reject" | "request_correction" | "resubmit";
+  from_status: string | null;
+  to_status: string;
+  note: string | null;
+  actor_employee_id: string;
+  created_at: string;
+};
+
+export type AdProductMappingRow = {
+  id: string;
+  company_id: string;
+  campaign_id: string;
+  ad_set_id: string | null;
+  ad_id: string | null;
+  sku_id: string;
+  mapping_type: "MANUAL" | "URL_UTM" | "DEFAULT";
+  notes: string | null;
+  created_by_employee_id: string | null;
+  created_at: string;
+  deleted_at: string | null;
+};
+
+export type AdOrderAttributionRow = {
+  id: string;
+  company_id: string;
+  order_id: string;
+  campaign_id: string;
+  ad_id: string | null;
+  attribution_type: "AUTO" | "MANUAL" | "ASSISTED";
+  click_id: string | null;
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  utm_content: string | null;
+  utm_term: string | null;
+  landing_page: string | null;
+  revenue_currency: string;
+  revenue_original: number;
+  revenue_inr: number;
+  status: "ACTIVE" | "CANCELLED" | "REFUNDED";
+  created_by_employee_id: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AdBudgetRow = {
+  id: string;
+  company_id: string;
+  scope: "COMPANY" | "STORE" | "CAMPAIGN" | "PRODUCT";
+  scope_id: string | null;
+  period_month: string;
+  budget_amount: number;
+  currency: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AdAttributionSettingRow = {
+  company_id: string;
+  click_window_days: number;
+  view_window_days: number;
+  default_tax_rate: number | null;
+  default_currency: string;
+  updated_at: string;
+};
+
 export type FinFinancialYearRow = {
   id: string;
   company_id: string;
@@ -12095,6 +12282,72 @@ export type Database = {
             referencedColumns: ["name"];
           },
         ];
+      };
+      ad_platforms: {
+        Row: AdPlatformRow;
+        Insert: Partial<AdPlatformRow>;
+        Update: Partial<AdPlatformRow>;
+        Relationships: [];
+      };
+      ad_accounts: {
+        Row: AdAccountRow;
+        Insert: Partial<AdAccountRow>;
+        Update: Partial<AdAccountRow>;
+        Relationships: [];
+      };
+      ad_campaigns: {
+        Row: AdCampaignRow;
+        Insert: Partial<AdCampaignRow>;
+        Update: Partial<AdCampaignRow>;
+        Relationships: [];
+      };
+      ad_sets: {
+        Row: AdSetRow;
+        Insert: Partial<AdSetRow>;
+        Update: Partial<AdSetRow>;
+        Relationships: [];
+      };
+      ads: {
+        Row: AdRow;
+        Insert: Partial<AdRow>;
+        Update: Partial<AdRow>;
+        Relationships: [];
+      };
+      ad_spend_entries: {
+        Row: AdSpendEntryRow;
+        Insert: Partial<AdSpendEntryRow>;
+        Update: Partial<AdSpendEntryRow>;
+        Relationships: [];
+      };
+      ad_spend_approvals: {
+        Row: AdSpendApprovalRow;
+        Insert: Partial<AdSpendApprovalRow>;
+        Update: Partial<AdSpendApprovalRow>;
+        Relationships: [];
+      };
+      ad_product_mappings: {
+        Row: AdProductMappingRow;
+        Insert: Partial<AdProductMappingRow>;
+        Update: Partial<AdProductMappingRow>;
+        Relationships: [];
+      };
+      ad_order_attributions: {
+        Row: AdOrderAttributionRow;
+        Insert: Partial<AdOrderAttributionRow>;
+        Update: Partial<AdOrderAttributionRow>;
+        Relationships: [];
+      };
+      ad_budgets: {
+        Row: AdBudgetRow;
+        Insert: Partial<AdBudgetRow>;
+        Update: Partial<AdBudgetRow>;
+        Relationships: [];
+      };
+      ad_attribution_settings: {
+        Row: AdAttributionSettingRow;
+        Insert: Partial<AdAttributionSettingRow>;
+        Update: Partial<AdAttributionSettingRow>;
+        Relationships: [];
       };
       fin_financial_years: {
         Row: FinFinancialYearRow;

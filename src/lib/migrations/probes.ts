@@ -1608,6 +1608,19 @@ export async function probeMigrations(
         { name: "task_assignment_history table", promise: hasColumn(client, "task_assignment_history", "task_id") },
         { name: "scheduler_job_runs table", promise: hasColumn(client, "scheduler_job_runs", "job_name") },
       ]),
+    // 2026-12-11a — Meta Ads (manual entry) inside Store Ad Spend. Until this
+    // file is run, the Meta Ads tabs cannot read or write anything: the entry
+    // list, campaign master, approvals and attribution all query these tables.
+    // The tabs check the probe and say "pending migration" instead of failing.
+    probe("db/2026-12-11a-meta-ads-manual.sql", "Meta Ads — campaigns, daily spend, approval, mapping, attribution, budgets",
+      "The Meta Ads tabs cannot load: campaign/ad spend tables and the meta_ads_* capabilities do not exist, so nobody can enter or approve ad spend.",
+      [
+        { name: "ad_spend_entries.amount_inr", promise: hasColumn(client, "ad_spend_entries", "amount_inr") },
+        { name: "ad_campaigns.name", promise: hasColumn(client, "ad_campaigns", "name") },
+        { name: "ad_spend_approvals.action", promise: hasColumn(client, "ad_spend_approvals", "action") },
+        { name: "ad_order_attributions.order_id", promise: hasColumn(client, "ad_order_attributions", "order_id") },
+        { name: "ad_budgets.period_month", promise: hasColumn(client, "ad_budgets", "period_month") },
+      ]),
   ]);
 }
 

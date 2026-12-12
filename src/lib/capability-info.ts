@@ -196,8 +196,12 @@ export const CAPABILITY_INFO: CapabilityInfo[] = [
   // redirects to Orders for old bookmarks.
   { code: "invoicing", label: "Invoices", icon: "🧾", href: "/dashboard/orders",
     description: "Generate export sales invoices (CSB-V/CSB-IV) — done from the Orders page by selecting rows and pressing Generate Invoice. This tile is how invoicing-only staff reach that page; order entry/edit/delete actions stay hidden for them." },
+  // 2026-12-11 — the Meta Ads screens are tabs INSIDE this page (owner asked
+  // for "📣 Meta Ads ... order ad spend vale option ke sath"). Their own
+  // capabilities (meta_ads_view / entry / review / approve) only gate the
+  // tabs — they deliberately create no second sidebar tile.
   { code: "ad_spend_entry", label: "Store Ad Spend", icon: "📈", href: "/dashboard/ad-spend",
-    description: "Enter daily Budget/Spend per store and view the combined Orders + Ad Spend report." },
+    description: "Enter daily Budget/Spend per store, plus the 📣 Meta Ads tabs — campaigns, daily ad spend, approvals and reports." },
   // 2026-11-14 — finished-goods Inventory became a full module. The legacy
   // auto-restock view that used to own /dashboard/inventory now lives one
   // level down, so its tile keeps working unchanged.

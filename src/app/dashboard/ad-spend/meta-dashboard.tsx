@@ -1,0 +1,139 @@
+// 2026-12-11 — Meta Ads dashboard tab (server component).
+//
+// Every figure here is a SUM of saved ad_spend_entries — there is no estimate
+// and no placeholder number. Two figures are honestly blank: Attributed
+// revenue / ROAS wait for the Order Attribution phase, and "OMS orders" is
+// shown only once an attribution row exists. The card says "not connected"
+// instead of printing a fake 0×.
+import { fmtCompact, fmtInr, fmtNum, type SpendTotals } from "@/lib/meta-ads/spend-rules";
+
+export type MetaDailyPoint = { date: string; totalInr: number; spendInr: number };
+
+export type MetaCampaignSummary = {
+  campaignId: string;
+  name: string;
+  totalInr: number;
+  impressions: number;
+  clicks: number;
+  entries: number;
+};
+
+function Card({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-3">
+      <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{label}</p>
+      <p className="mt-1 text-lg font-bold text-slate-900">{value}</p>
+      {hint && <p className="mt-0.5 text-[11px] text-slate-400">{hint}</p>}
+    </div>
+  );
+}
+
+export function MetaDashboard({
+  totals,
+  daily,
+  campaigns,
+  from,
+  to,
+  attributedRevenueInr,
+  attributedOrders,
+}: {
+  totals: SpendTotals;
+  daily: MetaDailyPoint[];
+  campaigns: MetaCampaignSummary[];
+  from: string;
+  to: string;
+  attributedRevenueInr: number | null;
+  attributedOrders: number | null;
+}) {
+  const peak = daily.reduce((m, d) => Math.max(m, d.totalInr), 0);
+  const roas = attributedRevenueInr != null && totals.totalInr > 0 ? attributedRevenueInr / totals.totalInr : null;
+  const cpa = attributedOrders != null && attributedOrders > 0 ? totals.totalInr / attributedOrders : null;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-slate-800">
+          Meta Ads dashboard · {from} → {to}
+        </h2>
+        <span className="text-[11px] text-slate-500">
+          Source: saved daily entries (approved + pending). No Meta API connected yet.
+        </span>
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <Card label="Ad spend (base)" value={fmtInr(totals.spendInr)} hint="Before tax" />
+        <Card label="Tax" value={fmtInr(totals.taxInr)} hint="Kept separate from spend" />
+        <Card label="Total advertising cost" value={fmtInr(totals.totalInr)} hint="Spend + tax" />
+        <Card label="Meta purchases" value={fmtNum(totals.metaPurchases)} hint="Meta's own reported figure" />
+        <Card label="Impressions" value={fmtCompact(totals.impressions)} />
+        <Card label="Reach" value={fmtCompact(totals.reach)} />
+        <Card label="Clicks / link clicks" value={`${fmtNum(totals.clicks)} / ${fmtNum(totals.linkClicks)}`} />
+        <Card label="CTR / CPC / CPM" value={`${totals.ctr != null ? `${totals.ctr}%` : "—"} / ${totals.cpc != null ? fmtInr(totals.cpc) : "—"} / ${totals.cpm != null ? fmtInr(totals.cpm) : "—"}`} />
+        <Card
+          label="OMS attributed revenue"
+          value={attributedRevenueInr != null ? fmtInr(attributedRevenueInr) : "—"}
+          hint={attributedRevenueInr != null ? `${fmtNum(attributedOrders ?? 0)} orders` : "Order attribution not connected yet"}
+        />
+        <Card label="ROAS (OMS)" value={roas != null ? `${roas.toFixed(2)}×` : "—"} hint="Revenue ÷ total ad cost" />
+        <Card label="CPA (OMS)" value={cpa != null ? fmtInr(cpa) : "—"} hint="Total ad cost ÷ attributed orders" />
+        <Card label="Estimated CPA (Meta)" value={totals.cpa != null ? fmtInr(totals.cpa) : "—"} hint="Uses Meta purchases, not OMS orders" />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <h3 className="text-sm font-semibold text-slate-800">Daily advertising cost</h3>
+          {daily.length === 0 ? (
+            <p className="mt-6 text-sm text-slate-500">No entries in this period yet.</p>
+          ) : (
+            <div className="mt-3 space-y-1.5">
+              {daily.map((d) => (
+                <div key={d.date} className="flex items-center gap-2 text-[11px]">
+                  <span className="w-20 shrink-0 text-slate-500">{d.date.slice(5)}</span>
+                  <div className="h-3 flex-1 rounded bg-slate-100">
+                    <div
+                      className="h-3 rounded bg-indigo-500"
+                      style={{ width: `${peak > 0 ? Math.max(2, (d.totalInr / peak) * 100) : 0}%` }}
+                    />
+                  </div>
+                  <span className="w-24 shrink-0 text-right font-medium text-slate-700">{fmtInr(d.totalInr)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <h3 className="text-sm font-semibold text-slate-800">Campaign performance</h3>
+          {campaigns.length === 0 ? (
+            <p className="mt-6 text-sm text-slate-500">No campaign has spend in this period.</p>
+          ) : (
+            <table className="mt-3 w-full text-[11px]">
+              <thead>
+                <tr className="text-left text-slate-500">
+                  <th className="py-1">Campaign</th>
+                  <th className="py-1 text-right">Cost</th>
+                  <th className="py-1 text-right">Impr.</th>
+                  <th className="py-1 text-right">Clicks</th>
+                  <th className="py-1 text-right">CTR</th>
+                </tr>
+              </thead>
+              <tbody>
+                {campaigns.map((c) => (
+                  <tr key={c.campaignId} className="border-t border-slate-100">
+                    <td className="max-w-40 truncate py-1 font-medium text-slate-700">{c.name}</td>
+                    <td className="py-1 text-right">{fmtInr(c.totalInr)}</td>
+                    <td className="py-1 text-right">{fmtCompact(c.impressions)}</td>
+                    <td className="py-1 text-right">{fmtNum(c.clicks)}</td>
+                    <td className="py-1 text-right">
+                      {c.impressions > 0 ? `${((c.clicks / c.impressions) * 100).toFixed(2)}%` : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
