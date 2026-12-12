@@ -192,8 +192,24 @@ export async function loadOrderDetail(id: string) {
     .limit(1)
     .maybeSingle();
 
+  // 2026-12-12 — how many packages this PO has. The PDF route merges the whole
+  // batch into ONE file, so the button can say so instead of looking like a
+  // single-package download.
+  let batchSize = 1;
+  if (order.ref_no_base) {
+    let batchQuery = supabase
+      .from("orders")
+      .select("id", { count: "exact", head: true })
+      .eq("company_id", order.company_id)
+      .eq("ref_no_base", order.ref_no_base);
+    batchQuery = order.store_id ? batchQuery.eq("store_id", order.store_id) : batchQuery.is("store_id", null);
+    const { count } = await batchQuery;
+    batchSize = count && count > 1 ? count : 1;
+  }
+
   return {
     order,
+    batchSize,
     companyName: company?.name ?? "",
     companyLogoUrl: company?.logo_url ?? null,
     storeName: store?.name ?? "",

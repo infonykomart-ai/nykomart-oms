@@ -550,6 +550,7 @@ export function OrderView({
   dispatchSummary = null,
   canManageOrders = false,
   refunds = [],
+  batchSize = 1,
   currencies = [],
   referencePhotoLog = null,
   statusMessage = null,
@@ -610,6 +611,8 @@ export function OrderView({
   } | null;
   /** Already-recorded refunds for this order, newest first. */
   refunds?: OrderRefund[];
+  /** 2026-12-12 — packages in this PO's batch; the PDF is one file for all. */
+  batchSize?: number;
   currencies?: { code: string; name: string }[];
   /**
    * 2026-10-19 — rendered inside the Orders hub's A4 dialog iframe
@@ -653,7 +656,7 @@ export function OrderView({
             href={`/api/orders/${order.id}/pdf`}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
-            ⬇ PDF
+            {batchSize && batchSize > 1 ? `⬇ PDF (whole PO — ${batchSize} packages)` : "⬇ PDF"}
           </a>
           <PrintButton label="🖨 Print" />
         </div>
