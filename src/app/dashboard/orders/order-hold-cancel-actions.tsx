@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { holdOrder, cancelOrder, returnOrder } from "./actions";
 import { RefundSheetDialog } from "./refund-sheet-dialog";
+import type { RefundEditableData } from "@/app/dashboard/returns/refund-entry-actions";
 
 // Hold/Cancel + the Refund entry that follows Cancel. Design confirmed with
 // the user: Hold blocks the order from further action entirely; refund
@@ -29,10 +30,14 @@ export function OrderHoldCancelActions({
   order,
   hasExistingRefund,
   currencies,
+  refunds = [],
 }: {
   order: { id: string; ref_no: string; status: string; order_currency: string; order_value_original: number };
   hasExistingRefund: boolean;
   currencies: { code: string; name: string }[];
+  /** 2026-12-12 — the order's existing refunds, so the sheet can show them
+   *  with Edit / Delete and the remaining refundable amount. */
+  refunds?: RefundEditableData[];
 }) {
   const [error, setError] = useState<string | null>(null);
   const [savedNote, setSavedNote] = useState<string | null>(null);
@@ -153,6 +158,7 @@ export function OrderHoldCancelActions({
         <RefundSheetDialog
           order={order}
           currencies={currencies}
+          existingRefunds={refunds}
           onClose={() => setShowRefundForm(false)}
           onSaved={(creditNoteNo) =>
             setSavedNote(creditNoteNo ? `Refund saved — Credit Note ${creditNoteNo} auto-generated.` : "Refund saved.")

@@ -15,6 +15,29 @@ import { A4Dialog } from "@/components/a4-dialog";
 import type { OrderStatusSummary } from "@/lib/orders/order-status-summary";
 import { BulkVendorAssignBar } from "./bulk-vendor-assign-bar";
 import { formatISTShort } from "@/lib/format-ist";
+// 2026-12-12 — "agar koi entry galat ho jati hai to usko delete karne ka
+// option bhi ho edit ka option bhi ho": the same Edit / Delete row actions the
+// order page already shows, now on the Orders hub's refund lines too.
+import { RefundEntryActions } from "@/app/dashboard/returns/refund-entry-actions";
+
+/** One refund row as the Orders hub shows it (page.tsx builds these). */
+export type OrderListRefund = {
+  id: string;
+  orderId: string;
+  amount: number;
+  currency: string;
+  date: string;
+  hasCreditNote: boolean;
+  reason: string | null;
+  qty: number | null;
+  paymentMode: string | null;
+  referenceNo: string | null;
+  remarks: string | null;
+  basisPercent: number | null;
+  orderPortion: number;
+  shipping: number;
+  duty: number;
+};
 
 // company_id isn't part of EditableOrder (that type is shared with the Edit
 // form, which never needs to change an order's company) but it IS selected
@@ -190,7 +213,7 @@ export function OrderListTable({
   // src/lib/orders/order-status-summary.ts) instead of the old separate
   // purchasesByOrder/trackingByOrder maps this replaced.
   statusByOrder: Record<string, OrderStatusSummary>;
-  refundsByOrder: Record<string, { amount: number; currency: string; date: string; hasCreditNote: boolean }[]>;
+  refundsByOrder: Record<string, OrderListRefund[]>;
   etsyFeesByOrder: Record<string, EtsyFeeMatch>;
   ebayFeesByOrder: Record<string, EbayFeeMatch>;
   amazonFeesByOrder: Record<string, AmazonFeeMatch>;
@@ -1262,10 +1285,33 @@ export function OrderListTable({
                                   ALL_COLUMNS above), so this panel is refunds + the
                                   marketplace fee-match sections only. */}
                               <div className="min-w-0 flex-1 space-y-1.5">
-                                {(refundsByOrder[o.id] ?? []).map((r, i) => (
-                                  <p key={i} className="text-xs text-teal-700">
-                                    💸 Refund: {r.amount} {r.currency} on {r.date}
-                                    {r.hasCreditNote ? " · Credit Note generated" : ""}
+                                {(refundsByOrder[o.id] ?? []).map((r) => (
+                                  <p key={r.id} className="flex flex-wrap items-center gap-2 text-xs text-teal-700">
+                                    <span>
+                                      💸 Refund: {r.amount} {r.currency} on {r.date}
+                                      {r.hasCreditNote ? " · Credit Note generated" : ""}
+                                    </span>
+                                    <RefundEntryActions
+                                      currencies={currencies.map((c) => c.code)}
+                                      refund={{
+                                        id: r.id,
+                                        order_id: r.orderId,
+                                        order_ref_no: o.ref_no,
+                                        order_currency: o.order_currency,
+                                        refund_amount: r.amount,
+                                        refund_currency: r.currency,
+                                        refund_date: r.date,
+                                        reason: r.reason,
+                                        refund_qty: r.qty,
+                                        payment_mode: r.paymentMode,
+                                        reference_no: r.referenceNo,
+                                        remarks: r.remarks,
+                                        refund_basis_percent: r.basisPercent,
+                                        order_value_refund_amount: r.orderPortion,
+                                        shipping_refund_amount: r.shipping,
+                                        duty_refund_amount: r.duty,
+                                      }}
+                                    />
                                   </p>
                                 ))}
 
@@ -1409,6 +1455,24 @@ export function OrderListTable({
                                   }}
                                   hasExistingRefund={(refundsByOrder[o.id] ?? []).length > 0}
                                   currencies={currencies}
+                                  refunds={(refundsByOrder[o.id] ?? []).map((r) => ({
+                                    id: r.id,
+                                    order_id: r.orderId,
+                                    order_ref_no: o.ref_no,
+                                    order_currency: o.order_currency,
+                                    refund_amount: r.amount,
+                                    refund_currency: r.currency,
+                                    refund_date: r.date,
+                                    reason: r.reason,
+                                    refund_qty: r.qty,
+                                    payment_mode: r.paymentMode,
+                                    reference_no: r.referenceNo,
+                                    remarks: r.remarks,
+                                    refund_basis_percent: r.basisPercent,
+                                    order_value_refund_amount: r.orderPortion,
+                                    shipping_refund_amount: r.shipping,
+                                    duty_refund_amount: r.duty,
+                                  }))}
                                 />
                                 <CustomerWhatsAppButton
                                   order={{

@@ -647,6 +647,24 @@ export function OrderView({
             }}
             hasExistingRefund={refunds.length > 0}
             currencies={currencies}
+            refunds={refunds.map((r) => ({
+              id: r.id,
+              order_id: order.id,
+              order_ref_no: order.ref_no,
+              order_currency: order.order_currency,
+              refund_amount: r.refund_amount,
+              refund_currency: r.refund_currency,
+              refund_date: r.refund_date,
+              reason: r.reason,
+              refund_qty: r.refund_qty,
+              payment_mode: r.payment_mode,
+              reference_no: r.reference_no,
+              remarks: r.remarks,
+              refund_basis_percent: r.refund_basis_percent,
+              order_value_refund_amount: r.order_value_refund_amount,
+              shipping_refund_amount: r.shipping_refund_amount,
+              duty_refund_amount: r.duty_refund_amount,
+            }))}
           />
         </div>
       )}

@@ -18,6 +18,7 @@ import { useActionState, useEffect, useMemo, useState } from "react";
 import { A4Dialog } from "@/components/a4-dialog";
 import { PrintArea } from "@/components/print-view";
 import { getRefundFxPreview, saveOrderRefund, type OrderRefundState, type RefundFxPreview } from "./actions";
+import { RefundEntryActions, type RefundEditableData } from "@/app/dashboard/returns/refund-entry-actions";
 
 const inputClass =
   "w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500";
@@ -44,11 +45,16 @@ function money(n: number | null | undefined): string {
 export function RefundSheetDialog({
   order,
   currencies,
+  existingRefunds = [],
   onClose,
   onSaved,
 }: {
   order: RefundSheetOrder;
   currencies: { code: string; name: string }[];
+  /** 2026-12-12 — refunds already on this order. Shown with their own
+   *  Edit / Delete so a wrong entry can be fixed here, and the remaining
+   *  refundable amount is visible before the cap error appears. */
+  existingRefunds?: RefundEditableData[];
   onClose: () => void;
   onSaved?: (creditNoteNo: string | null) => void;
 }) {
@@ -127,6 +133,14 @@ export function RefundSheetDialog({
   const orderRate = fx?.order?.rate ?? null;
   const refundRate = fx?.refund?.rate ?? null;
 
+  // Already-refunded total in the order's own currency, and what is left.
+  // Same comparison the server's cap uses, so the sheet shows the reason
+  // BEFORE a save is refused.
+  const alreadyRefunded = existingRefunds
+    .filter((r) => r.refund_currency === order.order_currency)
+    .reduce((sum, r) => sum + Number(r.refund_amount || 0), 0);
+  const remainingRefundable = Math.max(0, Number(order.order_value_original || 0) - alreadyRefunded);
+
   return (
     <A4Dialog
       open
@@ -173,6 +187,28 @@ export function RefundSheetDialog({
           {/* Refund calculator: pick a % of order value and/or type
               Shipping/Duty amounts, they auto-sum into Refund Amount below.
               Purely a suggestion — Refund Amount stays editable. */}
+          {existingRefunds.length > 0 && (
+            <div className="rounded-md border border-teal-200 bg-white p-2 text-[11px] text-slate-700">
+              <p className="font-semibold text-teal-800">Already refunded on this order</p>
+              <ul className="mt-1 space-y-1">
+                {existingRefunds.map((r) => (
+                  <li key={r.id} className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      💸 {Number(r.refund_amount).toFixed(2)} {r.refund_currency} on {r.refund_date}
+                      {r.reason ? <span className="text-slate-500"> · {r.reason}</span> : null}
+                    </span>
+                    <RefundEntryActions currencies={currencies.map((c) => c.code)} refund={r} />
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1 text-slate-500">
+                Remaining in {order.order_currency}: <b>{remainingRefundable.toFixed(2)}</b> (order value{" "}
+                {Number(order.order_value_original || 0).toFixed(2)} − already refunded {alreadyRefunded.toFixed(2)}). A
+                wrong entry can be corrected or deleted above before adding a new one.
+              </p>
+            </div>
+          )}
+
           <div className="rounded-md border border-teal-100 bg-white/60 p-1.5">
             <label className="mb-0.5 block text-[10px] font-medium text-slate-500">
               Refund Calculator (optional — order value {Number(order.order_value_original || 0).toFixed(2)} {order.order_currency})

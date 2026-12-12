@@ -3,7 +3,7 @@ import { requireAnyCapability } from "@/lib/auth/require-capability";
 import { createClient } from "@/lib/supabase/server";
 import { getOrderStatusSummaries } from "@/lib/orders/order-status-summary";
 import { matchMarketplaceFees } from "@/lib/orders/marketplace-fees";
-import { OrderListTable } from "./order-list-table";
+import { OrderListTable, type OrderListRefund } from "./order-list-table";
 import { RecentInvoicesSection } from "./recent-invoices-section";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { buildOrderFilterExpression, parseColumnFilters } from "@/lib/orders/order-column-filters";
@@ -247,7 +247,13 @@ export default async function OrdersPage({
     orderIds.length
       ? supabase
           .from("order_refunds")
-          .select("order_id, refund_amount, refund_currency, refund_date, credit_note_id")
+          // 2026-12-12 — the full row rides along so the Orders hub can offer
+          // the same Edit / Delete as the order page (owner: "agar koi entry
+          // galat ho jati hai to usko delete karne ka option bhi ho edit ka
+          // option bhi ho").
+          .select(
+            "id, order_id, refund_amount, refund_currency, refund_date, reason, credit_note_id, refund_qty, payment_mode, reference_no, remarks, refund_basis_percent, order_value_refund_amount, shipping_refund_amount, duty_refund_amount"
+          )
           .in("order_id", orderIds)
       : { data: [] },
     matchMarketplaceFees(supabase, orders ?? [], effectiveCompanyIds),
@@ -293,13 +299,24 @@ export default async function OrdersPage({
   // entered against each order, and whether one auto-generated a Credit
   // Note, right on the Orders hub (same "link everything" principle as
   // statusByOrder above).
-  const refundsByOrder: Record<string, { amount: number; currency: string; date: string; hasCreditNote: boolean }[]> = {};
+  const refundsByOrder: Record<string, OrderListRefund[]> = {};
   for (const r of refunds ?? []) {
     (refundsByOrder[r.order_id] ??= []).push({
+      id: r.id,
+      orderId: r.order_id,
       amount: Number(r.refund_amount),
       currency: r.refund_currency,
       date: r.refund_date,
       hasCreditNote: !!r.credit_note_id,
+      reason: r.reason,
+      qty: r.refund_qty == null ? null : Number(r.refund_qty),
+      paymentMode: r.payment_mode,
+      referenceNo: r.reference_no,
+      remarks: r.remarks,
+      basisPercent: r.refund_basis_percent == null ? null : Number(r.refund_basis_percent),
+      orderPortion: Number(r.order_value_refund_amount ?? 0),
+      shipping: Number(r.shipping_refund_amount ?? 0),
+      duty: Number(r.duty_refund_amount ?? 0),
     });
   }
 

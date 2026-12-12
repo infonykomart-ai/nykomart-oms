@@ -850,7 +850,7 @@ export async function saveOrderRefundCore(
     // calculator's own addition above.
     if (prospectiveTotal > orderValueOriginal + 0.01) {
       return {
-        error: `This refund would bring total refunds on this order to ${prospectiveTotal.toFixed(2)} ${order.order_currency}, which exceeds the order's value of ${orderValueOriginal.toFixed(2)} ${order.order_currency}.`,
+        error: `Cannot save: this would make total refunds ${prospectiveTotal.toFixed(2)} ${order.order_currency}, more than the order's value ${orderValueOriginal.toFixed(2)} ${order.order_currency}. Already refunded: ${existingSameCurrencyTotal.toFixed(2)} ${order.order_currency}. This refund: ${refundAmount.toFixed(2)} ${order.order_currency}. Remaining allowed: ${Math.max(0, orderValueOriginal - existingSameCurrencyTotal).toFixed(2)} ${order.order_currency}. If an earlier entry is wrong, edit or delete it from the refund list.`,
         success: null,
       };
     }
@@ -1269,7 +1269,7 @@ async function refundCapError(
     const total = existing + refundAmount;
     if (total > orderValueOriginal + 0.01) {
       return {
-        error: `This refund would bring total refunds on this order to ${total.toFixed(2)} ${order.order_currency}, which exceeds the order's value of ${orderValueOriginal.toFixed(2)} ${order.order_currency}.`,
+        error: `Cannot save: this would make total refunds ${total.toFixed(2)} ${order.order_currency}, more than the order's value ${orderValueOriginal.toFixed(2)} ${order.order_currency}. Already refunded: ${existing.toFixed(2)} ${order.order_currency}. This refund: ${refundAmount.toFixed(2)} ${order.order_currency}. Remaining allowed: ${Math.max(0, orderValueOriginal - existing).toFixed(2)} ${order.order_currency}.`,
         orderValueInrAtRefundRate: null,
       };
     }
