@@ -7,6 +7,7 @@ import {
   findAnomalies,
   isoDaysBack,
   isoMonthDates,
+  metaInrCsvCells,
   monthOptions,
   type DailyAdMetaRow,
   type DailyAdOrderRow,
@@ -406,4 +407,12 @@ test("INR Meta spend without a rate stays out of USD totals and is flagged, not 
   assert.equal(row.totalSpendUsd, 0);
   assert.equal(store.hasUnconvertedMetaInr, true);
   assert.equal(store.totals.metaSpendInrUnconverted, 900);
+});
+
+test("CSV cells carry the unconverted INR amount and a warning; clean rows stay clean", () => {
+  assert.deepEqual(metaInrCsvCells({ metaSpendInrUnconverted: 0 }), ["0", ""]);
+  assert.deepEqual(metaInrCsvCells({ metaSpendInrUnconverted: 900 }), [
+    "900.00",
+    "INR 900.00 NOT in USD totals - no live rate",
+  ]);
 });

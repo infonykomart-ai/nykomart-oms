@@ -355,6 +355,16 @@ export function acosOf(spendUsd: number, revenueUsd: number): number {
   return (spend * 100) / revenue;
 }
 
+/** The last two CSV cells for one row: how much Meta spend stayed in ₹
+ *  (no live rate) and a plain warning when it is not zero. Empty warning
+ *  when everything converted, so clean rows stay clean. Shared by the
+ *  on-screen CSV export — one place decides the text. */
+export function metaInrCsvCells(r: { metaSpendInrUnconverted: number }): [string, string] {
+  const inr = Number(r.metaSpendInrUnconverted ?? 0);
+  if (!(inr > 0)) return ["0", ""];
+  return [inr.toFixed(2), `INR ${inr.toFixed(2)} NOT in USD totals - no live rate`];
+}
+
 export type DailyAdTotals = Omit<DailyAdReportRow, "date">;
 
 function blankTotals(): DailyAdTotals {
