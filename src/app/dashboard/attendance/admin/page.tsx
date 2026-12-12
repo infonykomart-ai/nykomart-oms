@@ -4,6 +4,7 @@ import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import type { EmployeeRow } from "@/lib/db/employee-row";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { todayIST, addDaysToDateStr, daysInMonth } from "@/lib/attendance/ist-date";
+import { expandApprovedLeaveDates, type ApprovedLeaveRange } from "@/lib/attendance/leave-dates";
 import { categorizeMonth, summarizeCategories } from "@/lib/attendance/payroll";
 import { formatDuration, liveElapsedSeconds, liveElapsedSecondsForToday } from "@/lib/attendance/timer";
 import { shortReportText } from "@/lib/reports/short-text";
@@ -274,14 +275,16 @@ export default async function AttendanceAdminPage({
     rowsByEmployee.get(r.employee_id)!.set(r.attendance_date, { status: r.status });
   }
   // Approved leave fills the days that have no attendance row (a real row, a
-  // punch or a manual status, still wins).
-  for (const leave of (approvedLeaves ?? []) as { employee_id: string; from_date: string; to_date: string }[]) {
-    const map = rowsByEmployee.get(leave.employee_id) ?? new Map<string, { status: string | null }>();
-    let day = leave.from_date;
-    for (let guard = 0; day <= leave.to_date && guard < 400; guard++, day = addDaysToDateStr(day, 1)) {
-      if (day >= monthStart && day <= monthEnd && !map.has(day)) map.set(day, { status: "Leave" });
-    }
-    rowsByEmployee.set(leave.employee_id, map);
+  // punch or a manual status, still wins). Same shared helper as the Daily
+  // Report, so both screens expand a leave the same way.
+  for (const [employeeId, dates] of expandApprovedLeaveDates(
+    (approvedLeaves ?? []) as ApprovedLeaveRange[],
+    monthStart,
+    monthEnd
+  )) {
+    const map = rowsByEmployee.get(employeeId) ?? new Map<string, { status: string | null }>();
+    for (const day of dates) if (!map.has(day)) map.set(day, { status: "Leave" });
+    rowsByEmployee.set(employeeId, map);
   }
 
   const teamSummary = (teamEmployees ?? []).map((e) => {
