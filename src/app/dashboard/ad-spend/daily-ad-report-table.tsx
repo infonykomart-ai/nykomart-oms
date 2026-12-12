@@ -27,6 +27,8 @@ import { amazonCountryLabel } from "./amazon-countries";
 import {
   buildDailyAdReport,
   buildStoreTotals,
+  csvDetailGroups,
+  csvOwnedGroups,
   formatUnconvertedOther,
   metaInrCsvCells,
   monthLabel,
@@ -178,6 +180,7 @@ function StoreSheet({ store }: { store: DailyAdReportStore }) {
         </p>
       )}
 
+      <div className="max-h-[32rem] overflow-auto rounded-lg border border-slate-200 print:max-h-none print:overflow-visible">
         <table className="min-w-full border-collapse text-[11px]">
           <SheetHead />
           <tbody className="divide-y divide-slate-100">
@@ -645,6 +648,15 @@ export function DailyAdReport({
       // so an Amazon store's other marketplace countries silently vanished
       // from the file. Every group is exported now, tagged with its country,
       // followed by that country's subtotal and the store's own total.
+      // 2026-12-12 — the combined Amazon group repeats every country bucket
+      // (normal ads/orders live in both), so in the file it is DETAIL only:
+      // its daily rows show because they are the only rows carrying daily
+      // Meta, but they carry NO subtotal. Owned (country) groups each get a
+      // SUBTOTAL below their rows, and one store TOTAL closes the file.
+      // Adding the detail subtotal too would count normal spend/orders
+      // twice — the same trap the screen totals already avoid.
+      const detailGroups = csvDetailGroups(active);
+      const ownedGroups = csvOwnedGroups(active);
       const multiCountry = active.groups.length > 1;
       lines.push([...(multiCountry ? ["COUNTRY"] : []), ...head].map(csvCell).join(","));
       const rowLine = (prefix: string[], r: (typeof active.groups)[number]["rows"][number]) =>
@@ -701,7 +713,16 @@ export function DailyAdReport({
           t.roas.toFixed(2),
           t.acos.toFixed(2),
         ].map(csvCell).join(",");
-      for (const group of active.groups) {
+      for (const group of detailGroups) {
+        const prefix = multiCountry
+          ? [group.countryCode ? amazonCountryLabel(group.countryCode) || group.countryCode : "—"]
+          : [];
+        // Detail rows only — Meta's daily home. No SUBTOTAL line: this
+        // group's normal figures repeat the country groups below, and a
+        // subtotal here would be counted a second time by any reader.
+        for (const r of group.rows) lines.push(rowLine(prefix, r));
+      }
+      for (const group of ownedGroups) {
         const prefix = multiCountry
           ? [group.countryCode ? amazonCountryLabel(group.countryCode) || group.countryCode : "—"]
           : [];

@@ -134,6 +134,16 @@ export type DailyAdReportGroup = {
   /** Oldest → newest. */
   rows: DailyAdReportRow[];
   totals: Omit<DailyAdReportRow, "date">;
+  /** Which figures this group OWNS. A combined Amazon group repeats every
+   *  country bucket's normal ads/orders (that is how it can show store-level
+   *  Meta next to store-level normal ads), so summing every group's totals
+   *  would count normal figures twice. `accounting: "owned"` groups are the
+   *  only ones a file or a reader may ADD together into one store total.
+   *  The combined group exposes the Meta figures exactly once, so it is
+   *  `accounting: "detail"` when country groups exist; without countries it
+   *  is the store's only group and is `owned`. Default when absent: `owned`
+   *  (non-Amazon and no-country cases). */
+  accounting?: "owned" | "detail";
 };
 
 /** A store's monthly target (store_ad_targets) — both fields optional. */
@@ -537,6 +547,31 @@ export function buildStoreTotals(report: DailyAdReportStore[]): {
   return { perStore, grand: combineTotals(perStore.map((s) => s.totals)) };
 }
 
+/** Which group marks Meta-only reading — same rule the builder encodes as
+ *  `accounting`. Exported for the CSV export so the file follows the same
+ *  rule the screen totals use: the combined group ("all countries") is a
+ *  detail view whose normal figures repeat the country groups, so those
+ *  daily rows may NAVIGATE (they are the only place daily Meta shows) but
+ *  their normal columns must carry no store-total weight. Country groups
+ *  and the single-group case are `owned`.
+ *
+ *  This is a function taking the store, so the CSV code cannot silently
+ *  diverge from the builder's totals: it asks the builder's own groups,
+ *  in order, never the store totals. */
+export function csvOwnedGroups(
+  store: DailyAdReportStore
+): DailyAdReportGroup[] {
+  return store.groups.filter((g) => (g.accounting ?? "owned") === "owned");
+}
+
+/** The detail (combined, repeating) groups for the CSV: shown for Meta
+ *  figures, excluded from any additive store total in the file. */
+export function csvDetailGroups(
+  store: DailyAdReportStore
+): DailyAdReportGroup[] {
+  return store.groups.filter((g) => (g.accounting ?? "owned") === "detail");
+}
+
 /** Budget pacing for one store's month. Null without a monthly budget. */
 export function buildPacing({
   budgetUsd,
@@ -757,11 +792,18 @@ export function buildDailyAdReport({
         // Start at the first day this group has a number; a brand-new store
         // then shows one row instead of a month of meaningless zeros.
         .filter((r, i, all) => r.hasData || all.slice(0, i).some((p) => p.hasData));
+      // With country groups present, the combined "" group is detail-only:
+      // it repeats those buckets (normal rows add into both buckets), so
+      // its rows/totals exist for display but must never be added to the
+      // country groups again. When it is the only group it owns everything.
+      const accounting: "owned" | "detail" =
+        code === "" && countries.length > 0 ? "detail" : "owned";
       return {
         countryCode: code,
         label: code ? amazonCountryLabel(code) : isAmazon ? "All Amazon countries" : store.name,
         rows,
         totals: sumRows(rows, channel),
+        accounting,
       };
     });
 

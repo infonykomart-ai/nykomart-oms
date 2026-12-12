@@ -4,6 +4,8 @@ import {
   buildDailyAdReport,
   buildPacing,
   buildStoreTotals,
+  csvDetailGroups,
+  csvOwnedGroups,
   findAnomalies,
   formatUnconvertedOther,
   isoDaysBack,
@@ -538,4 +540,45 @@ test("Meta spend in a currency other than USD/INR is kept apart with a warning, 
   assert.equal(store.hasUnconvertedMetaInr, false);
   assert.equal(formatUnconvertedOther(store.totals.metaSpendOtherUnconverted), "EUR 35.00");
   assert.equal(formatUnconvertedOther([]), "");
+});
+
+test("CSV accounting: the combined Amazon group is detail-only, countries own the subtotals", () => {
+  const store = buildDailyAdReport({
+    stores: [{ id: "s1", name: "Amazon USA" }],
+    spendRows: [
+      { store_id: "s1", spend_date: "2026-11-20", country_code: "US", spend_usd: 12, clicks: 10, impressions: 1000, ad_revenue_usd: 200, ad_orders: 2 },
+      { store_id: "s1", spend_date: "2026-11-20", country_code: "CA", spend_usd: 3, clicks: 0, impressions: 250, ad_revenue_usd: 50, ad_orders: 1 },
+    ],
+    orderRows: [
+      order({ id: "us", store_id: "s1", buyer_country: "USA", order_value_usd: 50 }),
+      order({ id: "ca", store_id: "s1", ref_no: "PO-CA", buyer_country: "Canada", order_value_usd: 20 }),
+    ],
+    metaRows: [
+      meta({
+        store_id: "s1",
+        spend_date: "2026-11-20",
+        impressions: 2000,
+        clicks: 200,
+        link_clicks: 50,
+        reach: 900,
+        amount_spent: 900,
+        currency: "INR",
+        meta_purchases: 3,
+      }),
+    ],
+    metaUsdToInr: 90,
+    dates: ["2026-11-20"],
+  })[0];
+  const owned = csvOwnedGroups(store).map((g) => g.countryCode);
+  const detail = csvDetailGroups(store).map((g) => g.countryCode);
+  assert.deepEqual(owned, ["US", "CA"], "country groups each get a CSV subtotal — never the combined one");
+  assert.deepEqual(detail, [""], "the combined group is detail-only so its repeated normal figures are never summed again");
+  // The detail group still carries daily Meta; it just must not carry a subtotal.
+  const d = csvDetailGroups(store)[0];
+  assert.equal(d.rows[0].metaViews, 2000);
+  assert.equal(d.rows[0].metaSpendUsd, 10);
+  // And the store total already joins normal + Meta exactly once.
+  assert.equal(store.totals.spendUsd, 15);
+  assert.equal(store.totals.metaSpendUsd, 10);
+  assert.equal(store.totals.totalSpendUsd, 25);
 });
