@@ -513,7 +513,7 @@ export async function setEntryStatus(_prev: MetaActionState, fd: FormData): Prom
   // 2026-12-12 — a status move follows the same Store Access scope: an entry
   // of a store outside this login's access cannot be submitted, reviewed or
   // approved here, and never appears in this login's approval queue.
-  const entryCampaign = campaignOf(entry.campaign_id);
+  const entryCampaign = await campaignOf(entry.campaign_id);
   if (!canAccessMetaStore(entry.store_id ?? entryCampaign?.store_id ?? null, storeScopeOf(employee))) {
     return FAIL("That entry is not for a store you have access to.");
   }
