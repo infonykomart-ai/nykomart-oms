@@ -455,6 +455,10 @@ export function OrderListTable({
       filterValue: (o) => o.ref_no ?? "",
       cell: (o) => {
         const po = splitPoNumber(o.ref_no, o.ref_no_base);
+        const groupKey = `${o.company_id}|${o.store_id ?? ""}|${o.ref_no_base || o.ref_no}`;
+        const groupIds = packagesByBase.get(groupKey) ?? [];
+        const groupCount = groupIds.length;
+        const allTicked = groupCount > 1 && groupIds.every((id) => selectedIds.has(id));
         return (
           <span className="inline-flex items-center gap-1">
             <span>{po.base}</span>
@@ -462,6 +466,20 @@ export function OrderListTable({
               <span className="rounded bg-slate-100 px-1 py-0.5 text-[10px] font-medium text-slate-500">
                 {po.packageLabel}
               </span>
+            )}
+            {groupCount > 1 && (
+              <button
+                type="button"
+                onClick={() => togglePackageGroup(groupKey)}
+                title={
+                  allTicked
+                    ? `Untick all ${groupCount} packages of ${po.base}`
+                    : `Tick all ${groupCount} packages of ${po.base}`
+                }
+                className="print:hidden ml-1 rounded border border-slate-300 px-1 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50"
+              >
+                {allTicked ? "✓ all" : `all ${groupCount}`}
+              </button>
             )}
           </span>
         );
@@ -863,6 +881,30 @@ export function OrderListTable({
       return next;
     });
   }
+  // 2026-12-12 — "ek PO ke saare packages ek click me select": every visible
+  // package of the same PO (company + store + base number) can be ticked or
+  // unticked together from the PO No. cell, so Print Selected gets the whole
+  // batch and prints it as ONE sheet.
+  const packagesByBase = new Map<string, string[]>();
+  for (const row of filteredOrders) {
+    const key = `${row.company_id}|${row.store_id ?? ""}|${row.ref_no_base || row.ref_no}`;
+    const ids = packagesByBase.get(key);
+    if (ids) ids.push(row.id);
+    else packagesByBase.set(key, [row.id]);
+  }
+  function togglePackageGroup(key: string) {
+    const ids = packagesByBase.get(key) ?? [];
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      const allTicked = ids.length > 0 && ids.every((id) => next.has(id));
+      for (const id of ids) {
+        if (allTicked) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  }
+
   const printSelectedHref = `/dashboard/orders/print?ids=${Array.from(selectedIds).join(",")}`;
   // 2026-11-23 — invoice generation now lives on this page: the same row
   // selection that drives Print / bulk party assignment also feeds the
