@@ -9,6 +9,7 @@ export type MetaCampaignOption = {
   name: string;
   currency: string;
   accountName: string;
+  storeId: string | null;
   storeName: string;
   status: string;
 };

@@ -45,7 +45,7 @@ export function MetaEntriesTable({
               <td className="px-2 py-2 whitespace-nowrap">
                 {r.spendDate}
                 <Link
-                  href={`/dashboard/ad-spend?tab=meta-spend&entry=${r.id}`}
+                  href={`/dashboard/ad-spend?tab=entry&meta_entry=${r.id}#meta-spend`}
                   className="ml-1 text-[10px] text-sky-700 underline"
                 >
                   edit

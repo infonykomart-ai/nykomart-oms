@@ -8,6 +8,10 @@ import { MetaCampaigns } from "./meta-campaigns";
 import { MetaDashboard } from "./meta-dashboard";
 import { MetaReports } from "./meta-reports";
 import { MetaApprovalQueue, MetaEntriesTable } from "./meta-entries-table";
+// 2026-12-12 — "DAILY ENTRY VALE SECTION ME HI ADD KARNA PADE": setup +
+// daily spend + approvals now sit inside the Daily Entry tab, so there is one
+// advertising screen to learn instead of five.
+import { MetaEntryPanel } from "./meta-entry-panel";
 import { loadMetaData } from "./meta-data";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { AdSpendEntrySection } from "./ad-spend-entry-section";
@@ -147,6 +151,9 @@ export default async function AdSpendPage({
   // company with no explicit store grant now shows no store at all instead
   // of every store of the company. The whole rule lives in store-scope.ts so
   // the three tabs and the save/delete actions can never disagree.
+  // 2026-12-12 — the Meta setup (account + store campaigns) and its daily spend
+  // entry live inside the Daily Entry tab, so that tab loads the Meta data too.
+  const canSeeMetaOnEntry = canSeeMeta && tab === "entry";
   const canSeeAllStores = employee.capabilities.includes("ad_spend_report_all");
   // 2026-11-21 — the empty-module messages point straight at the Employees
   // page's Store Access banner (only admins can open that page).
@@ -476,7 +483,7 @@ export default async function AdSpendPage({
   let metaData: Awaited<ReturnType<typeof loadMetaData>> | null = null;
   let metaFrom = `${defaultMonth}-01`;
   let metaTo = todayIST();
-  if (isMetaTab && canSeeMeta) {
+  if ((isMetaTab || canSeeMetaOnEntry) && canSeeMeta) {
     const fromParam = typeof sp.from === "string" ? sp.from : "";
     const toParam = typeof sp.to === "string" ? sp.to : "";
     if (/^\d{4}-\d{2}-\d{2}$/.test(fromParam)) metaFrom = fromParam;
@@ -484,7 +491,7 @@ export default async function AdSpendPage({
     if (sp.range === "7" || sp.range === "30") metaFrom = isoDaysBack(metaTo, Number(sp.range))[0] ?? metaFrom;
     metaData = await loadMetaData(supabase, employee.companyIds, metaFrom, metaTo);
   }
-  const editEntryId = typeof sp.entry === "string" ? sp.entry : "";
+  const editEntryId = typeof sp.entry === "string" ? sp.entry : typeof sp.meta_entry === "string" ? sp.meta_entry : "";
   const editEntry = editEntryId ? metaData?.entries.find((e) => e.id === editEntryId) ?? null : null;
 
   const tabClass = (active: boolean) =>
@@ -542,24 +549,12 @@ export default async function AdSpendPage({
           📋 Daily Ad Report
         </Link>
         {canSeeMeta && <span className="mx-1 hidden h-6 w-px self-center bg-slate-200 sm:block" />}
+        {/* 2026-12-12 — one Meta tab only. Setup, daily spend and approvals are
+            inside Daily Entry now; this tab is the read-only overview. */}
         {canSeeMeta && (
-          <>
-            <Link href="/dashboard/ad-spend?tab=meta" className={tabClass(tab === "meta")}>
-              📣 Meta Dashboard
-            </Link>
-            <Link href="/dashboard/ad-spend?tab=meta-spend" className={tabClass(tab === "meta-spend")}>
-              📣 Daily Ad Spend
-            </Link>
-            <Link href="/dashboard/ad-spend?tab=meta-approval" className={tabClass(tab === "meta-approval")}>
-              ✅ Ad Approvals
-            </Link>
-            <Link href="/dashboard/ad-spend?tab=meta-reports" className={tabClass(tab === "meta-reports")}>
-              📊 Ad Reports
-            </Link>
-            <Link href="/dashboard/ad-spend?tab=meta-campaigns" className={tabClass(tab === "meta-campaigns")}>
-              🎯 Campaigns
-            </Link>
-          </>
+          <Link href="/dashboard/ad-spend?tab=meta" className={tabClass(tab === "meta")}>
+            📣 Meta Dashboard
+          </Link>
         )}
       </div>
 
@@ -625,24 +620,52 @@ export default async function AdSpendPage({
           />
         )
       ) : tab === "entry" ? (
-        <AdSpendEntrySection
-          companies={visibleCompanies}
-          stores={stores ?? []}
-          recentEntries={recentEntries}
-          channelRows={channelRows}
-          month={defaultMonth}
-          filters={{
-            storeId: entryFilters.storeId,
-            from: entryFilters.from,
-            to: entryFilters.to,
-            q: entryFilters.q,
-          }}
-          total={recentTotal}
-          page={recentPage}
-          pageSize={entryFilters.pageSize}
-          canRestore={canSeeAllStores}
-          deletedEntries={deletedEntries}
-        />
+        <div className="space-y-8">
+          <AdSpendEntrySection
+            companies={visibleCompanies}
+            stores={stores ?? []}
+            recentEntries={recentEntries}
+            channelRows={channelRows}
+            month={defaultMonth}
+            filters={{
+              storeId: entryFilters.storeId,
+              from: entryFilters.from,
+              to: entryFilters.to,
+              q: entryFilters.q,
+            }}
+            total={recentTotal}
+            page={recentPage}
+            pageSize={entryFilters.pageSize}
+            canRestore={canSeeAllStores}
+            deletedEntries={deletedEntries}
+          />
+          {canSeeMeta && metaData && metaData.ok && (
+            <div id="meta-spend" className="scroll-mt-6">
+              <MetaEntryPanel
+                accounts={metaData.accounts}
+                campaigns={metaData.campaigns}
+                stores={(stores ?? []).map((s) => ({ id: s.id, name: s.name }))}
+                entries={metaData.entries}
+                approvals={metaData.approvals}
+                today={todayIST()}
+                canSetup={canMetaApprove}
+                canEnter={canMetaEntry}
+                canReview={canMetaReview}
+                canApprove={canMetaApprove}
+                editEntry={editEntry}
+              />
+            </div>
+          )}
+          {canSeeMeta && metaData && !metaData.ok && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              <p className="font-semibold">Meta Ads tables are not ready.</p>
+              <p className="mt-1">
+                Run <b>db/2026-12-11a-meta-ads-manual.sql</b> in the Supabase SQL editor, then reload this page.
+              </p>
+              {metaData.error && <p className="mt-1 text-xs">{metaData.error}</p>}
+            </div>
+          )}
+        </div>
       ) : tab === "daily" ? (
         <DailyAdReport
           stores={(stores ?? []).map((s) => ({

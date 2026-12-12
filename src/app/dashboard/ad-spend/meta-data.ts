@@ -184,6 +184,7 @@ export async function loadMetaData(
     name: c.name,
     currency: c.currency,
     accountName: accountName.get(c.ad_account_id) ?? "—",
+    storeId: c.store_id ?? null,
     storeName: c.store_id ? storeName.get(c.store_id) ?? "" : "",
     status: c.status,
   }));

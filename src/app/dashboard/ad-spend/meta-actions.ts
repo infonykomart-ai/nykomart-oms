@@ -130,6 +130,118 @@ export async function createCampaign(_prev: MetaActionState, fd: FormData): Prom
 }
 
 /**
+ * 2026-12-12 — the one-time setup, done from the Daily Entry section:
+ * ONE Meta account for the company (Facebook + Instagram share it) and one
+ * campaign per store (ETSY — 1, AMAZON — 1, …). Re-saving renames; it never
+ * creates a second account, so the dashboard cannot split into two accounts.
+ * Fields arrive as `campaign_<storeId>`; a blank box leaves that store alone.
+ */
+export async function saveMetaSetup(_prev: MetaActionState, fd: FormData): Promise<MetaActionState> {
+  const employee = await requireCapability("meta_ads_approve");
+  const supabase = createServiceRoleClient();
+  const companyId = employee.currentCompanyId;
+
+  const accountName = str(fd, "account_name") || "Meta — Facebook & Instagram";
+  const currency = (str(fd, "currency") || "INR").toUpperCase();
+  const externalId = str(fd, "external_account_id") || null;
+
+  const { data: existing } = await supabase
+    .from("ad_accounts")
+    .select("id")
+    .eq("company_id", companyId)
+    .eq("platform_code", "meta")
+    .is("deleted_at", null)
+    .order("created_at")
+    .limit(1)
+    .maybeSingle();
+
+  let accountId = existing?.id ?? null;
+  if (accountId) {
+    const { error } = await supabase
+      .from("ad_accounts")
+      .update({ name: accountName, currency, external_account_id: externalId, updated_at: new Date().toISOString() })
+      .eq("id", accountId);
+    if (error) return FAIL(error.message);
+  } else {
+    const { data, error } = await supabase
+      .from("ad_accounts")
+      .insert({ company_id: companyId, platform_code: "meta", name: accountName, currency, external_account_id: externalId })
+      .select("id")
+      .single();
+    if (error) return FAIL(error.message);
+    accountId = data.id;
+  }
+
+  // Only stores of this login's companies may be mapped.
+  const { data: companyStores } = await supabase
+    .from("stores")
+    .select("id, name, company_id")
+    .in("company_id", employee.companyIds);
+  const allowedStores = new Map((companyStores ?? []).map((s) => [s.id, s]));
+
+  let saved = 0;
+  const skipped: string[] = [];
+  for (const [key, value] of fd.entries()) {
+    if (!key.startsWith("campaign_")) continue;
+    const storeId = key.slice("campaign_".length);
+    const name = String(value ?? "").trim();
+    if (!name) continue;
+    if (!allowedStores.has(storeId)) {
+      skipped.push(storeId);
+      continue;
+    }
+
+    const { data: existingCampaign } = await supabase
+      .from("ad_campaigns")
+      .select("id")
+      .eq("company_id", companyId)
+      .eq("store_id", storeId)
+      .is("deleted_at", null)
+      .order("created_at")
+      .limit(1)
+      .maybeSingle();
+
+    if (existingCampaign) {
+      const { error } = await supabase
+        .from("ad_campaigns")
+        .update({ name, ad_account_id: accountId, currency, updated_at: new Date().toISOString() })
+        .eq("id", existingCampaign.id);
+      if (error) return FAIL(error.message);
+    } else {
+      const { error } = await supabase.from("ad_campaigns").insert({
+        company_id: companyId,
+        ad_account_id: accountId,
+        store_id: storeId,
+        name,
+        currency,
+        status: "ACTIVE",
+        budget_type: "DAILY",
+        created_by_employee_id: employee.id,
+      });
+      if (error) return FAIL(error.message);
+    }
+    saved += 1;
+  }
+
+  await logAudit(supabase, {
+    companyId,
+    employeeId: employee.id,
+    employeeName: employee.name,
+    action: "meta_setup.saved",
+    entityType: "ad_account",
+    entityId: accountId,
+    entityLabel: accountName,
+    changes: { currency, store_campaigns: saved },
+  });
+
+  revalidatePath(PATH);
+  return OK(
+    `Meta setup saved — ${saved} store campaign${saved === 1 ? "" : "s"}${currency ? `, account currency ${currency}` : ""}.` +
+      (skipped.length > 0 ? ` ${skipped.length} store was outside your companies and was skipped.` : ""),
+  );
+}
+
+/**
  * Create or update one day of spend. `entry_id` present = edit.
  * Recomputes INR + tax; refuses an exact duplicate day instead of silently
  * overwriting it (the list shows the existing row and its Edit button).
