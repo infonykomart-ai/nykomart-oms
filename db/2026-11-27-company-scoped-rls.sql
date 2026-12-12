@@ -60,7 +60,7 @@
 -- understands its own NULL meaning; until then they keep the blanket policy
 -- (they are listed here so the regression test fails if a new nullable table
 -- appears without a decision):
---   agreement_letterhead_settings, audit_log, automation_rules,
+--   ad_attribution_settings, agreement_letterhead_settings, audit_log, automation_rules,
 --   company_profiles, company_whatsapp_settings, courier_shipper_profiles,
 --   entry_errors, expense_categories, fin_settings, holidays,
 --   purchase_bills, shipglobal_seller_profiles
