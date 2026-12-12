@@ -15,6 +15,7 @@ import type { MetaReportRow } from "./meta-reports";
 import type { MetaCampaignSummary, MetaDailyPoint } from "./meta-dashboard";
 import type { CampaignListRow } from "./meta-campaigns";
 import { canAccessMetaStore, visibleMetaStoreId, type AdSpendStoreScope } from "./store-scope";
+import { buildStoreRoas, type MetaStoreRoasRow } from "./meta-store-roas";
 
 type ServiceClient = ReturnType<typeof createServiceRoleClient>;
 
@@ -35,6 +36,12 @@ export type MetaData = {
   campaignSummaries: MetaCampaignSummary[];
   attributedRevenueInr: number | null;
   attributedOrders: number | null;
+  /** 2026-12-12 — per-store OMS orders vs APPROVED Meta spend (ROAS/CPA).
+   *  Store + effective-date join: orders carry no click/UTM marker.
+   *  Company-wide spend keeps its own row (storeId null). */
+  storeRoas: MetaStoreRoasRow[];
+  /** Live 1-USD-in-INR used for the revenue conversion, or null. */
+  revenueUsdToInr: number | null;
 };
 
 const EMPTY_TOTALS = summarize([]);
@@ -53,6 +60,9 @@ export async function loadMetaData(
   from: string,
   to: string,
   storeScope?: AdSpendStoreScope,
+  /** Live 1-USD-in-INR rate (page loads it via loadFxSnapshot). Null keeps
+   *  the revenue column blank instead of a converted guess. */
+  usdToInr: number | null = null,
 ): Promise<MetaData> {
   const base: MetaData = {
     ok: true,
@@ -69,6 +79,8 @@ export async function loadMetaData(
     campaignSummaries: [],
     attributedRevenueInr: null,
     attributedOrders: null,
+    storeRoas: [],
+    revenueUsdToInr: null,
   };
   if (companyIds.length === 0) return base;
 
@@ -273,6 +285,49 @@ export async function loadMetaData(
     // leave null — the dashboard says "not connected"
   }
 
+  // 2026-12-12 — per-store ROAS/CPA: OMS orders joined to spend by store +
+  // effective date (po_date ?? order_date). Orders are read for the SAME
+  // visible stores as the spend scope above — a restricted login never
+  // even reads another store's revenue. The fetch widens to either date
+  // in range (like page.tsx's reads); buildStoreRoas applies the exact
+  // effective-date rule. A failed read degrades to spend-only rows — the
+  // dashboard must not blank because of it.
+  const visibleStoreIds = storeScope
+    ? stores.filter((s) => canAccessMetaStore(s.id, storeScope)).map((s) => s.id)
+    : stores.map((s) => s.id);
+  let storeOrders: { id: string; ref_no: string | null; store_id: string; order_date: string | null; po_date: string | null; order_value_usd: number | null }[] = [];
+  if (visibleStoreIds.length > 0) {
+    try {
+      const { data: orderRows, error: orderError } = await supabase
+        .from("orders")
+        .select("id, ref_no, store_id, order_date, po_date, order_value_usd")
+        .in("store_id", visibleStoreIds)
+        .or(`and(po_date.gte.${from},po_date.lte.${to}),and(order_date.gte.${from},order_date.lte.${to})`);
+      if (!orderError && orderRows) {
+        // Defence in depth: re-check scope here, never trust the DB filter
+        // alone (the unit-test fake client ignores .in()).
+        const visibleSet = new Set(visibleStoreIds);
+        storeOrders = orderRows.filter((o) => visibleSet.has(o.store_id));
+      }
+    } catch {
+      storeOrders = [];
+    }
+  }
+  const approvedSpendByStore = new Map<string | null, number>();
+  for (const e of entries) {
+    if (e.status !== "APPROVED") continue;
+    const key = visibleMetaStoreId(e.store_id, campaignById.get(e.campaign_id)?.store_id);
+    approvedSpendByStore.set(key, (approvedSpendByStore.get(key) ?? 0) + Number(e.total_expense_inr ?? 0));
+  }
+  const storeRoas = buildStoreRoas({
+    orders: storeOrders,
+    approvedSpendByStore,
+    storeName,
+    from,
+    to,
+    usdToInr,
+  });
+
   return {
     ...base,
     accounts: (accountsRes.data ?? []).map((a) => ({ id: a.id, companyId: a.company_id, name: a.name, currency: a.currency })),
@@ -320,5 +375,7 @@ export async function loadMetaData(
     campaignSummaries: Array.from(campaignMap.values()).sort((a, b) => b.totalInr - a.totalInr),
     attributedRevenueInr,
     attributedOrders,
+    storeRoas,
+    revenueUsdToInr: usdToInr,
   };
 }

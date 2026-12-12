@@ -169,6 +169,18 @@ const ATTRIBUTIONS = [
   { campaign_id: "campaign-wide", revenue_inr: 5000, status: "ACTIVE" },
 ];
 
+// 2026-12-12 — OMS orders for the per-store ROAS roll-up. Rate is passed
+// as 100 (₹ per $1), so revenue numbers are easy to verify by hand:
+//   mine   PO-M1 $100 + PO-M2-1/2 $50 + PO-M2-2/2 $50 → 2 orders, ₹20,000
+//   theirs PO-T1 $30 → ₹3,000.  PO-M9's po_date is outside the period.
+const ORDERS = [
+  { id: "o1", ref_no: "PO-M1", store_id: MINE, order_date: "2026-12-05", po_date: null, order_value_usd: 100 },
+  { id: "o2", ref_no: "PO-M2-1/2", store_id: MINE, order_date: "2026-12-06", po_date: "2026-12-06", order_value_usd: 50 },
+  { id: "o3", ref_no: "PO-M2-2/2", store_id: MINE, order_date: "2026-12-06", po_date: "2026-12-06", order_value_usd: 50 },
+  { id: "o9", ref_no: "PO-M9", store_id: MINE, order_date: "2026-12-05", po_date: "2026-11-30", order_value_usd: 999 },
+  { id: "o5", ref_no: "PO-T1", store_id: THEIRS, order_date: "2026-12-05", po_date: null, order_value_usd: 30 },
+];
+
 const TABLES: Record<string, Record<string, unknown>[]> = {
   ad_accounts: ACCOUNTS,
   ad_campaigns: CAMPAIGNS,
@@ -176,6 +188,7 @@ const TABLES: Record<string, Record<string, unknown>[]> = {
   ad_spend_entries: ENTRIES,
   employees: [{ id: CREATOR, name: "Casey" }],
   ad_order_attributions: ATTRIBUTIONS,
+  orders: ORDERS,
 };
 
 /**
@@ -192,6 +205,7 @@ function fakeSupabase() {
       eq: () => b,
       neq: () => b,
       is: () => b,
+      or: () => b,
       gte: () => b,
       lte: () => b,
       order: () => b,
@@ -208,8 +222,8 @@ function fakeSupabase() {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const client = () => fakeSupabase() as any;
 
-async function load(scope?: AdSpendStoreScope) {
-  return loadMetaData(client(), [COMPANY], FROM, TO, scope);
+async function load(scope?: AdSpendStoreScope, usdToInr: number | null = null) {
+  return loadMetaData(client(), [COMPANY], FROM, TO, scope, usdToInr);
 }
 
 const RESTRICTED: AdSpendStoreScope = {
@@ -313,4 +327,49 @@ test("no scope passed keeps the old company-wide read", async () => {
   const data = await load(undefined);
   assert.equal(data.totals.totalInr, 11000);
   assert.equal(data.pendingTotals.totalInr, 500);
+});
+
+test("store ROAS: restricted login sees only its own store's orders vs approved spend", async () => {
+  const data = await load(RESTRICTED, 100);
+  assert.equal(data.revenueUsdToInr, 100);
+  // Mine only: 2 orders (PO-M2 parts merged, PO-M9 out of period dropped),
+  // revenue $200 → ₹20,000, approved spend ₹1,000 → ROAS 20×, CPA ₹500.
+  // The other store's order and the company-wide ₹7,000 are nowhere.
+  assert.deepEqual(data.storeRoas, [
+    {
+      storeId: MINE,
+      storeName: "My Store",
+      orders: 2,
+      revenueUsd: 200,
+      revenueInr: 20000,
+      approvedSpendInr: 1000,
+      roas: 20,
+      cpa: 500,
+    },
+  ]);
+});
+
+test("store ROAS: report-all sees every store plus the company-wide row last", async () => {
+  const data = await load(REPORT_ALL, 100);
+  const byStore = new Map(data.storeRoas.map((r) => [r.storeId, r]));
+  const theirs = byStore.get(THEIRS);
+  assert.equal(theirs?.orders, 1);
+  assert.equal(theirs?.revenueInr, 3000);
+  assert.equal(theirs?.approvedSpendInr, 3000);
+  assert.equal(theirs?.roas, 1);
+  assert.equal(theirs?.cpa, 3000);
+  const wide = byStore.get(null);
+  assert.equal(wide?.storeName, "Company-wide (no store)");
+  assert.equal(wide?.approvedSpendInr, 7000);
+  assert.equal(wide?.roas, 0);
+  assert.equal(wide?.cpa, null);
+  assert.equal(data.storeRoas[data.storeRoas.length - 1]?.storeId, null);
+});
+
+test("store ROAS without a rate: revenue/ROAS blank, CPA still computes", async () => {
+  const data = await load(RESTRICTED);
+  assert.equal(data.revenueUsdToInr, null);
+  assert.equal(data.storeRoas[0]?.revenueInr, null);
+  assert.equal(data.storeRoas[0]?.roas, null);
+  assert.equal(data.storeRoas[0]?.cpa, 500);
 });

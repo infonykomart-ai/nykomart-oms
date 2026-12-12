@@ -19,6 +19,17 @@ export type MetaCampaignSummary = {
   entries: number;
 };
 
+export type MetaStoreRoasViewRow = {
+  storeId: string | null;
+  storeName: string;
+  orders: number;
+  revenueUsd: number;
+  revenueInr: number | null;
+  approvedSpendInr: number;
+  roas: number | null;
+  cpa: number | null;
+};
+
 function Card({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-3">
@@ -38,6 +49,8 @@ export function MetaDashboard({
   to,
   attributedRevenueInr,
   attributedOrders,
+  storeRoas,
+  revenueUsdToInr,
 }: {
   totals: SpendTotals;
   pendingTotals?: SpendTotals;
@@ -47,6 +60,9 @@ export function MetaDashboard({
   to: string;
   attributedRevenueInr: number | null;
   attributedOrders: number | null;
+  /** 2026-12-12 — per-store OMS orders vs approved Meta spend. */
+  storeRoas?: MetaStoreRoasViewRow[];
+  revenueUsdToInr?: number | null;
 }) {
   const peak = daily.reduce((m, d) => Math.max(m, d.totalInr), 0);
   const roas = attributedRevenueInr != null && totals.totalInr > 0 ? attributedRevenueInr / totals.totalInr : null;
@@ -89,6 +105,50 @@ export function MetaDashboard({
         <Card label="CPA (OMS)" value={cpa != null ? fmtInr(cpa) : "—"} hint="Total ad cost ÷ attributed orders" />
         <Card label="Estimated CPA (Meta)" value={totals.cpa != null ? fmtInr(totals.cpa) : "—"} hint="Uses Meta purchases, not OMS orders" />
       </div>
+
+      {storeRoas ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <h3 className="text-sm font-semibold text-slate-800">Store-wise ROAS &amp; CPA — OMS orders vs approved Meta spend</h3>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Orders are joined to spend by store and effective date (PO date, fallback order date) for{" "}
+            {from} → {to}. A multi-part PO (1/2, 2/2) counts as one order. Revenue = order value (USD)
+            {revenueUsdToInr != null
+              ? ` × ₹${revenueUsdToInr.toLocaleString("en-IN", { maximumFractionDigits: 2 })} (live rate).`
+              : " — live USD→INR rate unavailable, ROAS is blank until a rate loads."}{" "}
+            Spend counts APPROVED entries only; company-wide campaigns have no store, so they sit in their own row.
+          </p>
+          {storeRoas.length === 0 ? (
+            <p className="mt-3 text-sm text-slate-500">No approved Meta spend and no store orders in this period yet.</p>
+          ) : (
+            <table className="mt-3 w-full text-[11px]">
+              <thead>
+                <tr className="text-left text-slate-500">
+                  <th className="py-1">Store</th>
+                  <th className="py-1 text-right">Orders</th>
+                  <th className="py-1 text-right">Revenue (USD)</th>
+                  <th className="py-1 text-right">Revenue (INR)</th>
+                  <th className="py-1 text-right">Approved Meta cost</th>
+                  <th className="py-1 text-right">ROAS</th>
+                  <th className="py-1 text-right">CPA</th>
+                </tr>
+              </thead>
+              <tbody>
+                {storeRoas.map((r) => (
+                  <tr key={r.storeId ?? "company-wide"} className="border-t border-slate-100">
+                    <td className="max-w-44 truncate py-1 font-medium text-slate-700">{r.storeName}</td>
+                    <td className="py-1 text-right">{fmtNum(r.orders)}</td>
+                    <td className="py-1 text-right">{fmtInr(r.revenueUsd).replace("₹", "$")}</td>
+                    <td className="py-1 text-right">{r.revenueInr != null ? fmtInr(r.revenueInr) : "—"}</td>
+                    <td className="py-1 text-right">{fmtInr(r.approvedSpendInr)}</td>
+                    <td className="py-1 text-right font-semibold text-slate-800">{r.roas != null ? `${r.roas.toFixed(2)}×` : "—"}</td>
+                    <td className="py-1 text-right">{r.cpa != null ? fmtInr(r.cpa) : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      ) : null}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-4">

@@ -516,7 +516,19 @@ export default async function AdSpendPage({
     // 2026-12-12 — Meta totals follow the same Store Access as the other tabs:
     // `stores` is already storesForAdSpend-scoped above, so its ids are exactly
     // what this login may work on (all stores only with ad_spend_report_all).
-    metaData = await loadMetaData(supabase, employee.companyIds, metaFrom, metaTo, storeScope);
+    // 2026-12-12 (ROAS) — the Meta dashboard's per-store revenue converts
+    // order USD at the same live rate the Amazon country strip uses. Loaded
+    // for the Meta dashboard only (daily reads unchanged); a failed load
+    // leaves revenue blank rather than breaking the page.
+    let metaUsdToInr: number | null = null;
+    if (tab === "meta") {
+      try {
+        metaUsdToInr = (await loadFxSnapshot(supabase, ["USD"])).usdToInr;
+      } catch {
+        metaUsdToInr = null;
+      }
+    }
+    metaData = await loadMetaData(supabase, employee.companyIds, metaFrom, metaTo, storeScope, metaUsdToInr);
   }
   const editEntryId = typeof sp.entry === "string" ? sp.entry : typeof sp.meta_entry === "string" ? sp.meta_entry : "";
   const editEntry = editEntryId ? metaData?.entries.find((e) => e.id === editEntryId) ?? null : null;
@@ -606,6 +618,8 @@ export default async function AdSpendPage({
             campaigns={metaData.campaignSummaries}
             attributedOrders={metaData.attributedOrders}
             attributedRevenueInr={metaData.attributedRevenueInr}
+            storeRoas={metaData.storeRoas}
+            revenueUsdToInr={metaData.revenueUsdToInr}
             from={metaFrom}
             to={metaTo}
           />
