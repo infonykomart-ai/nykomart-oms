@@ -27,6 +27,8 @@ export type InvoiceFormState = {
     // Dispatched": the invoice itself was created successfully, so this is a
     // warning on the SUCCESS state, not an error.
     warning?: string;
+    /** 2026-12-12 — set when the split option made one invoice per order. */
+    splitInvoiceNos?: string[];
   } | null;
 };
 
@@ -611,7 +613,7 @@ export async function generateInvoice(_prev: InvoiceFormState, formData: FormDat
   const supabase = createServiceRoleClient();
 
   const orderIds = formData.getAll("order_ids").map(String).filter(Boolean);
-  const result = await generateInvoiceCore(employee, supabase, {
+  const params: GenerateInvoiceParams = {
     orderIds,
     shipmentTerm: str(formData, "shipment_term"),
     csbType: str(formData, "csb_type"),
@@ -654,7 +656,29 @@ export async function generateInvoice(_prev: InvoiceFormState, formData: FormDat
     manualInvoiceNo: strOrNull(formData, "manual_invoice_no"),
     manualMasterInvoiceNo: strOrNull(formData, "manual_master_invoice_no"),
     manualDepartmentReferenceNo: strOrNull(formData, "manual_department_reference_no"),
-  });
+  };
+
+  // 2026-12-12 — "INVOICE BHI EK SATH GENRATE HO, SPILT KARNE KA OPTION BHI HO":
+  // the same form can now make ONE invoice for the whole buyer batch (default,
+  // every ticked order on one invoice) or one invoice per order (split=1).
+  // Both paths run generateInvoiceCore, so numbering, value breakdown and the
+  // auto-Dispatch marking are identical.
+  if (str(formData, "split") === "1" && orderIds.length > 1) {
+    const created: string[] = [];
+    for (const id of orderIds) {
+      const one = await generateInvoiceCore(employee, supabase, { ...params, orderIds: [id] });
+      if (one.error || !one.invoice) {
+        return {
+          error: `Split stopped: ${created.length} invoice(s) created (${created.join(", ")}), then one order failed — ${one.error}`,
+          success: null,
+        };
+      }
+      created.push(one.invoice.invoice_no);
+    }
+    return { error: null, success: { invoiceId: "", invoiceNo: "", splitInvoiceNos: created } };
+  }
+
+  const result = await generateInvoiceCore(employee, supabase, params);
 
   if (result.error || !result.invoice) return { error: result.error, success: null };
     const failed = result.failedDispatchOrderIds?.length ?? 0;

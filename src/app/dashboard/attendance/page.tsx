@@ -2,7 +2,7 @@ import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient, createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import type { EmployeeRow } from "@/lib/db/employee-row";
-import { todayIST, addDaysToDateStr, daysInMonth, datesInMonth } from "@/lib/attendance/ist-date";
+import { todayIST, addDaysToDateStr, daysInMonth, datesInMonth, istDayOfWeek } from "@/lib/attendance/ist-date";
 import { categorizeMonth, summarizeCategories, type DayCategory } from "@/lib/attendance/payroll";
 import { carryOverPendingDailyLogs } from "@/lib/attendance/carry-over";
 import { materializeWorkPlanTemplatesForToday } from "@/lib/attendance/work-plan-templates";
@@ -235,7 +235,12 @@ export default async function AttendancePage({
   // source_template_id so DailyReportForm can badge it "🗂️ Template".
   await materializeWorkPlanTemplatesForToday(dwlSupabase, employee.id, employee.currentCompanyId, employee.roleName, today);
 
-  const [{ data: todayRow }, { data: monthRows }, { data: company }, { data: holidays }, { data: emp }, { data: recentLogs }, { data: historyLogs }, { data: windowLogs }, { data: myRecurringItems }] =
+  // 2026-12-12 — the Leave Approval page and this page now agree: an approved
+  // leave day is a Leave day here (never Absent) and the daily report form is
+  // not offered on it. Read once, used by both the calendar and today's card.
+  const monthEndDate = `${year}-${String(month).padStart(2, "0")}-${String(daysInMonth(year, month)).padStart(2, "0")}`;
+
+  const [{ data: todayRow }, { data: monthRows }, { data: company }, { data: holidays }, { data: emp }, { data: recentLogs }, { data: historyLogs }, { data: windowLogs }, { data: myRecurringItems }, { data: approvedLeaves }] =
     await Promise.all([
       supabase.from("attendance").select("*").eq("employee_id", employee.id).eq("attendance_date", today).maybeSingle(),
       supabase
@@ -330,22 +335,65 @@ export default async function AttendancePage({
         .eq("scope", "employee")
         .eq("employee_id", employee.id)
         .order("sort_order"),
+      // Approved leave only — a Pending request never blocks a report.
+      supabase
+        .from("leave_requests")
+        .select("id, from_date, to_date, status, reason")
+        .eq("employee_id", employee.id)
+        .eq("status", "Approved")
+        .lte("from_date", monthEndDate)
+        .gte("to_date", monthStart),
     ]);
 
   const attendanceByDate = new Map((monthRows ?? []).map((r) => [r.attendance_date, { status: r.status }]));
   const holidayDates = new Set((holidays ?? []).map((h) => h.holiday_date));
+  const weeklyOffDays = (company?.weekly_off_days as number[] | undefined) ?? [0];
   const days = categorizeMonth({
     year,
     month,
-    weeklyOffDays: (company?.weekly_off_days as number[] | undefined) ?? [0],
+    weeklyOffDays,
     holidayDates,
     attendanceByDate,
     todayStr: today,
     joinDate: emp?.date_of_joining ?? null,
     leaveDate: emp?.date_of_leaving ?? null,
   });
+  // Approved leave days of this month, filled in BEFORE categorizing, so a
+  // leave day with no attendance row shows as Leave instead of Absent. A real
+  // attendance row (someone who punched in on leave) still wins.
+  const leaveDates = new Set<string>();
+  for (const lv of approvedLeaves ?? []) {
+    for (let d = lv.from_date; d <= lv.to_date && d <= monthEndDate; d = addDaysToDateStr(d, 1)) {
+      if (d >= monthStart) leaveDates.add(d);
+    }
+  }
+  for (const d of leaveDates) {
+    if (!attendanceByDate.has(d) && d <= today) attendanceByDate.set(d, { status: "Leave" });
+  }
+
   const summary = summarizeCategories(days);
   const holidayNameByDate = new Map((holidays ?? []).map((h) => [h.holiday_date, h.name]));
+
+  // 2026-12-12 — "leave par ho to report bharne ka koi option nahi ho ...
+  // calendar ke according Sunday ko login hota hai to report dalne ka option
+  // ho, nahi to report me Sunday show dikhaye".
+  //   leave → the day is Leave, no report at all (even after a punch);
+  //   weekly off / holiday → no report UNLESS the employee actually punched
+  //   in today, which is exactly "Sunday ko login kiya to report dal sakta
+  //   hai"; otherwise the day is marked Week Off / Holiday.
+  const todaysLeave = (approvedLeaves ?? []).find((l) => l.from_date <= today && l.to_date >= today) ?? null;
+  const punchedToday = !!todayRow?.punch_in;
+  const todayIsHoliday = holidayDates.has(today);
+  const todayIsWeeklyOff = weeklyOffDays.includes(istDayOfWeek(today));
+  const reportBlocked: "leave" | "off" | null = todaysLeave
+    ? "leave"
+    : (todayIsWeeklyOff || todayIsHoliday) && !punchedToday
+      ? "off"
+      : null;
+  const todayStatusLabel = todaysLeave
+    ? "On approved leave"
+    : todayRow?.status ??
+      (todayIsHoliday ? "Holiday" : todayIsWeeklyOff ? "Weekly off" : "Not punched in yet");
 
   // Kept scoped to TODAY only for every stat below (Today's Work total,
   // Incomplete Work, My Recent Reports) — unaffected by the backdate
@@ -682,7 +730,9 @@ export default async function AttendancePage({
             </div>
             <div>
               <div className="text-xs text-slate-400">Status</div>
-              <div className="font-medium text-slate-900">{todayRow?.status ?? "Not punched in yet"}</div>
+              <div className={`font-medium ${todaysLeave ? "text-sky-700" : todayStatusLabel === "Absent" ? "text-red-600" : "text-slate-900"}`}>
+                {todayStatusLabel}
+              </div>
             </div>
             <div>
               <div className="text-xs text-slate-400">Worked today</div>
@@ -703,12 +753,20 @@ export default async function AttendancePage({
             punchedOut={!!todayRow?.punch_out}
             onBreak={!!openBreak}
           />
-          <DailyReportSubmit
-            date={todayIST()}
-            status={todayReportSubmission?.status ?? null}
-            remarks={todayReportSubmission?.employee_remarks ?? null}
-            reviewNote={todayReportSubmission?.review_note ?? null}
-          />
+          {reportBlocked === null ? (
+            <DailyReportSubmit
+              date={todayIST()}
+              status={todayReportSubmission?.status ?? null}
+              remarks={todayReportSubmission?.employee_remarks ?? null}
+              reviewNote={todayReportSubmission?.review_note ?? null}
+            />
+          ) : (
+            <p className="mt-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
+              {reportBlocked === "leave"
+                ? `You are on approved leave today${todaysLeave?.reason ? ` (${todaysLeave.reason})` : ""}. No daily report is needed — today is marked Leave.`
+                : `Today is ${todayIsHoliday ? "a holiday" : "your weekly off"}. No daily report is needed — today is marked ${todayIsHoliday ? "Holiday" : "Week Off"}. If you work today, punch in and the report becomes available.`}
+            </p>
+          )}
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -855,7 +913,25 @@ export default async function AttendancePage({
           Auto-saves as you type — safe to refresh, nothing typed is lost. Logout also flushes any pending change.
         </p>
       </div>
-      <DailyReportForm editableLogs={windowLogs ?? []} recentLogs={recentLogs ?? []} today={today} minDate={minBackdate} />
+      {/* 2026-12-12 — an approved leave day, or a weekly off / holiday with no
+          punch, has no report to fill. Working on that day (a punch) brings the
+          form straight back. */}
+      {reportBlocked === null ? (
+        <DailyReportForm editableLogs={windowLogs ?? []} recentLogs={recentLogs ?? []} today={today} minDate={minBackdate} />
+      ) : (
+        <div className="rounded-xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900">
+          <p className="font-semibold">
+            {reportBlocked === "leave"
+              ? `Leave approved — no daily report for ${today}`
+              : `${todayIsHoliday ? "Holiday" : "Weekly off"} — no daily report for ${today}`}
+          </p>
+          <p className="mt-1 text-xs">
+            {reportBlocked === "leave"
+              ? "Your approved leave covers this day, so it is marked Leave in the month, not Absent. The report form comes back on your next working day."
+              : "The calendar marks this day Week Off / Holiday. The report form opens automatically if you punch in today."}
+          </p>
+        </div>
+      )}
 
       <div className="mt-6">
         <RecentReportsList logs={submittedTodaysLogs} />

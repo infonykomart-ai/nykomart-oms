@@ -44,6 +44,19 @@ export function InvoiceGenerateForm({
   const [manualNumbering, setManualNumbering] = useState(false);
 
   if (state.success) {
+    // 2026-12-12 — the split option made one invoice per order; list them
+    // instead of linking to a single invoice.
+    if (state.success.splitInvoiceNos?.length) {
+      return (
+        <div className="space-y-2">
+          <p className="rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800">
+            {state.success.splitInvoiceNos.length} separate invoices created — one per order:{" "}
+            <strong>{state.success.splitInvoiceNos.join(", ")}</strong>.
+          </p>
+          <p className="text-xs text-slate-500">Open Invoices to view or print them.</p>
+        </div>
+      );
+    }
     return (
       <div className="space-y-2">
         <p className="rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800">
@@ -332,8 +345,22 @@ export function InvoiceGenerateForm({
         disabled={pending}
         className="w-full rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-amber-600 disabled:opacity-50"
       >
-        {pending ? "Generating..." : "Generate Invoice"}
+        {pending ? "Generating..." : orderIds.length > 1 ? `Generate ONE invoice (${orderIds.length} orders)` : "Generate Invoice"}
       </button>
+
+      {/* 2026-12-12 — "SPILT KARNE KA OPTION BHI HO": same form, same values,
+          but one invoice per order instead of one invoice for the batch. */}
+      {orderIds.length > 1 && (
+        <button
+          type="submit"
+          name="split"
+          value="1"
+          disabled={pending}
+          className="w-full rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-semibold text-amber-700 transition hover:bg-amber-50 disabled:opacity-50"
+        >
+          {pending ? "Generating..." : `Split — one invoice per order (${orderIds.length})`}
+        </button>
+      )}
     </form>
   );
 }

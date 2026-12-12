@@ -95,6 +95,24 @@ export default async function OrderInvoicePage({
   const blocked = selected.filter((o) => !o.invoice_id && (o.status === "Hold" || o.status === "Cancelled"));
   const ready = selected.filter((o) => !o.invoice_id && o.status !== "Hold" && o.status !== "Cancelled");
 
+  // 2026-12-12 — "SAME BUYER KE MULTIPLE ORDER ... EK PO": every package of
+  // this PO (same ref_no_base + store) can be pulled into the SAME invoice in
+  // one click, instead of ticking 1/2 and 2/2 by hand. Only rows that can
+  // still be invoiced are offered.
+  const bases = Array.from(new Set(ready.map((o) => o.ref_no_base).filter(Boolean)));
+  const { data: siblingRows } = bases.length
+    ? await supabase
+        .from("orders")
+        .select("id, ref_no, ref_no_base, store_id, status, invoice_id")
+        .in("ref_no_base", bases)
+        .in("store_id", Array.from(new Set(ready.map((o) => o.store_id))))
+    : { data: [] };
+  const selectedIds = new Set(selected.map((o) => o.id));
+  const extraPackages = (siblingRows ?? []).filter(
+    (o) => !selectedIds.has(o.id) && !o.invoice_id && o.status !== "Hold" && o.status !== "Cancelled"
+  );
+  const withAllPackagesHref = `/dashboard/orders/invoice?ids=${[...selectedIds, ...extraPackages.map((o) => o.id)].join(",")}`;
+
   const stores = new Set(ready.map((o) => o.store_id));
   const storeMix = stores.size > 1;
   const currencies = new Set(ready.map((o) => o.order_currency));
@@ -143,6 +161,17 @@ export default async function OrderInvoicePage({
               </li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {extraPackages.length > 0 && (
+        <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
+          This PO has {extraPackages.length} more package{extraPackages.length === 1 ? "" : "s"} not on this invoice
+          ({extraPackages.map((o) => o.ref_no).join(", ")}).{" "}
+          <Link href={withAllPackagesHref} className="font-semibold underline">
+            Add all packages of this PO
+          </Link>{" "}
+          — one invoice for the whole buyer batch.
         </div>
       )}
 
