@@ -79,6 +79,23 @@ export default async function OrdersPrintPage({
 
   const skippedCount = requestedIds.length - selected.length;
 
+  // 2026-12-12 — "ek hi PO ke 1/2 aur 2/2 packages ek hi sheet me": group the
+  // selected orders into PO batches (same company + store + base PO) and print
+  // ONE sheet per batch, the packages as rows — the same shape the batch PDF
+  // uses. A single order is a batch of one and prints exactly as before.
+  const batches: { key: string; orders: typeof selected }[] = [];
+  const batchIndex = new Map<string, number>();
+  for (const order of selected) {
+    const key = `${order.company_id}|${order.store_id ?? ""}|${order.ref_no_base || order.ref_no}`;
+    const at = batchIndex.get(key);
+    if (at === undefined) {
+      batchIndex.set(key, batches.length);
+      batches.push({ key, orders: [order] });
+    } else {
+      batches[at].orders.push(order);
+    }
+  }
+
   return (
     <div>
       <div className="mb-4 flex items-center justify-between print:hidden">
@@ -86,7 +103,9 @@ export default async function OrdersPrintPage({
           ← Back to Orders
         </Link>
         <div className="text-right">
-          <PrintButton label={`🖨 Download PDF (${selected.length} order${selected.length === 1 ? "" : "s"})`} />
+          <PrintButton
+            label={`🖨 Download PDF (${batches.length} sheet${batches.length === 1 ? "" : "s"} · ${selected.length} order${selected.length === 1 ? "" : "s"})`}
+          />
           {skippedCount > 0 && (
             <p className="mt-1 text-xs text-amber-600">
               {skippedCount} of the {requestedIds.length} selected order{requestedIds.length === 1 ? "" : "s"} couldn&apos;t be shown
@@ -98,14 +117,15 @@ export default async function OrdersPrintPage({
 
       <PrintArea id="orders-print-multi-area">
         <div className="space-y-6 print:space-y-0">
-          {selected.map((order, idx) => {
+          {batches.map((batch, idx) => {
+            const order = batch.orders[0];
             const company = companyById.get(order.company_id);
             const category = categoryById.get(order.item_category_id);
             const invoice = order.invoice_id ? invoiceById.get(order.invoice_id) ?? null : null;
             const vendor = order.vendor_party_id ? vendorById.get(order.vendor_party_id) : null;
             return (
               <OrderPrintSheet
-                key={order.id}
+                key={batch.key}
                 order={order}
                 companyName={company?.name ?? ""}
                 companyLogoUrl={company?.logo_url ?? null}
@@ -114,8 +134,16 @@ export default async function OrdersPrintPage({
                 hsnCode={category?.hsn_code ?? ""}
                 invoice={invoice}
                 vendorName={vendor?.name ?? null}
-                pageLabel={`Page ${idx + 1} of ${selected.length}`}
-                pageBreakAfter={idx < selected.length - 1}
+                pageLabel={`Page ${idx + 1} of ${batches.length}`}
+                pageBreakAfter={idx < batches.length - 1}
+                packages={batch.orders.map((row) => {
+                  const rowCategory = categoryById.get(row.item_category_id);
+                  return {
+                    order: row,
+                    itemCategoryName: rowCategory?.name ?? "",
+                    hsnCode: rowCategory?.hsn_code ?? "",
+                  };
+                })}
               />
             );
           })}

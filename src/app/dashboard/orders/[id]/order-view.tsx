@@ -192,6 +192,7 @@ export function OrderPrintSheet({
   pageLabel,
   pageBreakAfter = false,
   shipment = null,
+  packages,
 }: {
   order: Order;
   companyName: string;
@@ -206,10 +207,18 @@ export function OrderPrintSheet({
   /** 2026-10-26 — AWB/courier/weight/dims + the dispatch invoice, so the
    * printed sheet and its PDF carry the same shipping facts as the page. */
   shipment?: OrderDispatchSummary | null;
+  /** 2026-12-12 — "1/2 aur 2/2 ek hi sheet me": every package of the same PO,
+   * as rows of THIS sheet. The first order supplies the header/buyer block and
+   * the others only add a line, exactly like the batch PDF. */
+  packages?: { order: Order; itemCategoryName: string; hsnCode: string }[];
 }) {
   // 2026-12-12 — one PO per buyer batch: the base number is printed, the
   // package suffix is a small badge. The stored ref_no itself is untouched.
   const po = splitPoNumber(order.ref_no, order.ref_no_base);
+  const printLines = packages && packages.length > 1 ? packages : [{ order, itemCategoryName, hsnCode }];
+  const isBatch = printLines.length > 1;
+  const batchQty = printLines.reduce((sum, line) => sum + Number(line.order.qty || 0), 0);
+  const batchAmount = printLines.reduce((sum, line) => sum + Number(line.order.order_value_original || 0), 0);
   const rate = Number(order.order_value_original || 0) / (order.qty || 1);
   // 2026-11-02 — Stair Rug: qty stays the total piece count, but the sheet
   // also says how those pieces were ordered and how much area that is.
@@ -249,7 +258,7 @@ export function OrderPrintSheet({
                 {po.base}
                 {po.packageLabel && (
                   <span className="ml-1 rounded bg-slate-100 px-1 py-0.5 text-[9px] font-semibold text-slate-500">
-                    {po.packageLabel}
+                    {isBatch ? `${printLines.length} packages` : po.packageLabel}
                   </span>
                 )}
               </div>
@@ -261,9 +270,9 @@ export function OrderPrintSheet({
               <div className="font-semibold">PO/RF/RG No.</div>
               <div>
                 {po.base}
-                {po.packageLabel && (
+                {(isBatch ? true : !!po.packageLabel) && (
                   <span className="ml-1 rounded bg-slate-100 px-1 py-0.5 text-[9px] font-semibold text-slate-500">
-                    {po.packageLabel}
+                    {isBatch ? `${printLines.length} packages` : po.packageLabel}
                   </span>
                 )}
               </div>
@@ -334,6 +343,7 @@ export function OrderPrintSheet({
           <table className="mb-3 w-full border-collapse text-[11px]">
             <thead>
               <tr className="border-b border-t border-slate-400 bg-slate-50">
+                {isBatch && <th className="border border-slate-300 px-2 py-1 text-left">Package</th>}
                 <th className="border border-slate-300 px-2 py-1 text-left">Item</th>
                 <th className="border border-slate-300 px-2 py-1 text-left">HSN</th>
                 <th className="border border-slate-300 px-2 py-1 text-left">SKU</th>
@@ -345,37 +355,50 @@ export function OrderPrintSheet({
               </tr>
             </thead>
             <tbody>
-              <tr>
-                <td className="border border-slate-300 px-2 py-1">{itemCategoryName || "—"}</td>
-                <td className="border border-slate-300 px-2 py-1">{hsnCode || "—"}</td>
-                <td className="border border-slate-300 px-2 py-1">{order.sku_label || "—"}</td>
-                <td className="border border-slate-300 px-2 py-1">{order.size_label || "—"}</td>
-                <td className="border border-slate-300 px-2 py-1">{order.colour || "—"}</td>
-                <td className="border border-slate-300 px-2 py-1 text-right">
-                  {order.qty}
-                  {stair && (
-                    <div className="text-[9px] font-normal text-slate-500">
-                      {stair.setsCount} set{stair.setsCount === 1 ? "" : "s"} × {stair.piecesPerSet} PCS
-                    </div>
-                  )}
-                </td>
-                <td className="border border-slate-300 px-2 py-1 text-right">{rate.toFixed(2)}</td>
-                <td className="border border-slate-300 px-2 py-1 text-right">{Number(order.order_value_original || 0).toFixed(2)}</td>
-              </tr>
+              {printLines.map((line) => {
+                const linePo = splitPoNumber(line.order.ref_no, line.order.ref_no_base);
+                const lineRate = Number(line.order.order_value_original || 0) / (line.order.qty || 1);
+                return (
+                  <tr key={line.order.id}>
+                    {isBatch && (
+                      <td className="border border-slate-300 px-2 py-1">{linePo.packageLabel ?? "—"}</td>
+                    )}
+                    <td className="border border-slate-300 px-2 py-1">{line.itemCategoryName || "—"}</td>
+                    <td className="border border-slate-300 px-2 py-1">{line.hsnCode || "—"}</td>
+                    <td className="border border-slate-300 px-2 py-1">{line.order.sku_label || "—"}</td>
+                    <td className="border border-slate-300 px-2 py-1">{line.order.size_label || "—"}</td>
+                    <td className="border border-slate-300 px-2 py-1">{line.order.colour || "—"}</td>
+                    <td className="border border-slate-300 px-2 py-1 text-right">
+                      {line.order.qty}
+                      {!isBatch && stair && (
+                        <div className="text-[9px] font-normal text-slate-500">
+                          {stair.setsCount} set{stair.setsCount === 1 ? "" : "s"} × {stair.piecesPerSet} PCS
+                        </div>
+                      )}
+                    </td>
+                    <td className="border border-slate-300 px-2 py-1 text-right">
+                      {isBatch ? lineRate.toFixed(2) : rate.toFixed(2)}
+                    </td>
+                    <td className="border border-slate-300 px-2 py-1 text-right">
+                      {Number(line.order.order_value_original || 0).toFixed(2)}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
             <tfoot>
               <tr className="font-semibold">
-                <td className="border border-slate-300 px-2 py-1 text-right" colSpan={7}>
-                  TOTAL
+                <td className="border border-slate-300 px-2 py-1 text-right" colSpan={isBatch ? 8 : 7}>
+                  {isBatch ? `TOTAL (${printLines.length} packages, ${batchQty} pcs)` : "TOTAL"}
                 </td>
                 <td className="border border-slate-300 px-2 py-1 text-right">
-                  {Number(order.order_value_original || 0).toFixed(2)} {order.order_currency}
+                  {(isBatch ? batchAmount : Number(order.order_value_original || 0)).toFixed(2)} {order.order_currency}
                 </td>
               </tr>
             </tfoot>
           </table>
 
-          {stair && (
+          {!isBatch && stair && (
             <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-[10px] text-slate-700">
               <p className="mb-1 font-semibold text-slate-800">Stair Rug — set quantity &amp; area</p>
               <p>
@@ -390,7 +413,7 @@ export function OrderPrintSheet({
             </div>
           )}
 
-          {(order.order_value_usd != null || order.order_value_inr != null) && (
+          {!isBatch && (order.order_value_usd != null || order.order_value_inr != null) && (
             <div className="mb-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-[10px] text-slate-600">
               <p className="mb-1 font-semibold text-slate-700">Value Conversion (reference only)</p>
               <p>
