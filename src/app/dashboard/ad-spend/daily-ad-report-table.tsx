@@ -175,7 +175,7 @@ function StoreSheet({ store }: { store: DailyAdReportStore }) {
           reads like 'no Meta spend'. The combined view is one click away. */}
       {store.isAmazon && group.countryCode !== "" && (store.totals.metaViews > 0 || store.totals.metaSpendUsd > 0 || store.totals.metaSpendInrUnconverted > 0 || store.totals.metaSpendOtherUnconverted.length > 0 || store.totals.reach > 0) && (
         <p className="mt-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] text-indigo-900 print:hidden">
-          Meta figures are store-level (a campaign has no Amazon country), so they show under the "All Amazon countries" view — this country view stays Meta 0 by design, nothing is missing.{(store.totals.metaSpendInrUnconverted > 0 || store.totals.metaSpendOtherUnconverted.length > 0) && <> The unconverted Meta amount is named in the warning note at the top of the sheet.</>}
+          Meta figures are store-level (a campaign has no Amazon country), so they show under the &ldquo;All Amazon countries&rdquo; view — this country view stays Meta 0 by design, nothing is missing.{(store.totals.metaSpendInrUnconverted > 0 || store.totals.metaSpendOtherUnconverted.length > 0) && <> The unconverted Meta amount is named in the warning note at the top of the sheet.</>}
         </p>
       )}
 
