@@ -43,19 +43,52 @@ const ROOT = join(import.meta.dirname, "..");
 // npm cache me pehle se pada typescript package use karte hain — parser ke
 // liye wahi kaafi hai. Ye sirf parse check ke liye hai; type/build ke liye
 // poora install chahiye hota hai aur wo SKIP rahega.
+//
+// 2026-12-12b — cache ka path hardcode NAHI hai. Har machine par alag hoga
+// (Windows: %LOCALAPPDATA%\npm-cache, Linux/Mac: ~/.npm). Isliye cache ki
+// jagah khud npm se poochte hain (`npm config get cache`), aur uske baad
+// kuch sadharan jagah bhi dekhte hain. Isse hook har machine par chalta hai.
+function npmCacheDirs() {
+  const dirs = [];
+  if (process.env.npm_config_cache) dirs.push(process.env.npm_config_cache);
+  try {
+    const r = spawnSync("npm", ["config", "get", "cache"], {
+      encoding: "utf8",
+      shell: process.platform === "win32",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const out = (r.stdout ?? "").trim();
+    if (r.status === 0 && out) dirs.push(out);
+  } catch { /* npm nahi mila — neeche wali jagah bhi dekhi jaayegi */ }
+  const home = homedir();
+  dirs.push(join(home, ".npm"));
+  dirs.push(join(home, "AppData", "Local", "npm-cache"));
+  return [...new Set(dirs)];
+}
+
+function findCachedTypescript() {
+  for (const cacheDir of npmCacheDirs()) {
+    const npxDir = join(cacheDir, "_npx");
+    let entries;
+    try {
+      entries = readdirSync(npxDir);
+    } catch {
+      continue; // is machine par ye cache nahi hai
+    }
+    for (const name of entries) {
+      const cand = join(npxDir, name, "node_modules", "typescript");
+      if (existsSync(join(cand, "package.json"))) return cand;
+    }
+  }
+  return null;
+}
+
 let ts;
 try {
   const require = createRequire(join(ROOT, "package.json"));
   ts = require("typescript");
 } catch {
-  const cacheDir = join(homedir(), "AppData", "Local", "npm-cache", "_npx");
-  let found = null;
-  try {
-    for (const name of readdirSync(cacheDir)) {
-      const cand = join(cacheDir, name, "node_modules", "typescript");
-      if (existsSync(join(cand, "package.json"))) { found = cand; break; }
-    }
-  } catch { /* cache dir nahi hai */ }
+  const found = findCachedTypescript();
   if (found) {
     const require = createRequire(join(found, "package.json"));
     ts = require(found);
@@ -99,15 +132,18 @@ console.log(`[pre-push] parse check PASS (${files.length} files)`);
 
 // --- 2/3. Type + build check — sirf jab packages hon ----------------------
 // node_modules/.bin par bharosa nahi karte: kabhi npm ci .bin links banaya
-// hi nahi (is machine par). Isliye binaries ko unke seedhe path se chalate
-// hain — node_modules/typescript/bin/tsc aur node_modules/next/dist/bin/next.
+// hi nahi (is machine par). Isliye binaries ko unke seedhe path se
+// node se chalate hain — node_modules/typescript/bin/tsc.js aur
+// node_modules/next/dist/bin/next. Windows ka .cmd shim zaroori nahi.
 const hasNext = existsSync(join(ROOT, "node_modules", "next"));
 const hasNodeTypes = existsSync(join(ROOT, "node_modules", "@types", "node"));
 const hasReact = existsSync(join(ROOT, "node_modules", "react"));
-const tscBin = join(ROOT, "node_modules", "typescript", "bin", "tsc");
+// tsc.js hi asal entry hai (bin/tsc sirf ek shim hai), isliye use seedha
+// node se chalana har platform par chalta hai.
+const tscJs = join(ROOT, "node_modules", "typescript", "lib", "tsc.js");
 const nextBin = join(ROOT, "node_modules", "next", "dist", "bin", "next");
 
-if (!hasNext || !hasNodeTypes || !hasReact || !existsSync(tscBin)) {
+if (!hasNext || !hasNodeTypes || !hasReact || !existsSync(tscJs) || !existsSync(nextBin)) {
   console.warn("[pre-push] WARN: type/build check SKIP hua — node_modules adhoore hain (next/react/@types/node gayab).");
   console.warn("[pre-push] SKIP ka matlab PASS nahi hai. `npm ci` chala kar environment theek karo, tab type/build check bhi chalega.");
   process.exit(0);
@@ -128,7 +164,7 @@ function run(label, command, args, env) {
   console.log(`[pre-push] ${label} PASS`);
 }
 
-run("type check", process.execPath, [tscBin, "--noEmit"], {});
+run("type check", process.execPath, [tscJs, "--noEmit"], {});
 run("build check", process.execPath, [nextBin, "build"], {
   NEXT_PUBLIC_SUPABASE_URL: "https://placeholder.supabase.co",
   NEXT_PUBLIC_SUPABASE_ANON_KEY: "placeholder",
