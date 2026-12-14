@@ -187,7 +187,7 @@ export const MIGRATION_FILES: MigrationManifestEntry[] = [
   { file: "db/2026-11-25-whatsapp-order-status.sql", sha256: "cdbac4247f550a28a1dc79652328e8dc7d2ccf4a74895df5a53129fa37a76427", seq: 176 },
   { file: "db/2026-11-26-purchase-bill-share-resplit.sql", sha256: "8b4a60d616be3b3444904b567624ab2842193bbb9c119882ba9f184e0a19f224", seq: 177 },
   { file: "db/2026-11-26-schema-migrations-ledger.sql", sha256: "6ed823dedbcdbf516d275f483d9b7030bdcada00daec93dc99aefd7cbeea83f4", seq: 178 },
-  { file: "db/2026-11-27-company-scoped-rls.sql", sha256: "a7d8803dd1ffc70166d3f0880d202ac5b3d3d20d0a6e92457c794dc9bd7bcf3a", seq: 179 },
+  { file: "db/2026-11-27-company-scoped-rls.sql", sha256: "74aa22319562802497899a23935f67b7dd103a17d2c816ca52430e0c18956929", seq: 179 },
   { file: "db/2026-11-27-orders-whatsapp-sent-at-deprecated.sql", sha256: "af62cfc9b7792251b426f822356d9c79c89e5bf9d5f4217df088a7cdc2314f06", seq: 180 },
   { file: "db/2026-11-27-schema-migrations-sequence.sql", sha256: "02ecc43fe98bfabadf352c61cfac3d4bbf29ac3095d5c187c4eacae6c31de62b", seq: 181 },
   { file: "db/2026-12-02a-activity-events.sql", sha256: "614e1ad5ed7ef3ebac49710e82f81da80a2507e07ca3ef75ced4aee5a5dbe106", seq: 182 },
