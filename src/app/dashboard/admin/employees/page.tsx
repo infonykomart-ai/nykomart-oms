@@ -5,6 +5,8 @@ import { EmployeeForm } from "./employee-form";
 import { EmployeeRowActions } from "./employee-row-actions";
 import type { EmployeeDetails } from "./employee-details-form";
 import { LockoutWarning } from "./lockout-warning";
+import { MetaStoreWarning } from "./meta-store-warning";
+import { storeWarnings } from "./store-access-warnings";
 // 2026-09-30 — per-row Telegram connection status + one-click Test send,
 // see employee-telegram-cell.tsx (replaced the WhatsApp cell the same day
 // punch notifications switched to Telegram DMs).
@@ -127,21 +129,24 @@ export default async function EmployeesAdminPage() {
   const storeCompanyId = new Map((stores ?? []).map((s) => [s.id, s.company_id]));
   const storeName = new Map((stores ?? []).map((s) => [s.id, s.name]));
   const employeeName = new Map((employees ?? []).map((e) => [e.id, e.name]));
-  const storeAccessWarning = (employee: { id: string; role_id: string; active: boolean; company_id: string }) => {
-    const caps = capsByRole.get(employee.role_id) ?? new Set<string>();
-    if (!employee.active) return false;
-    if (!caps.has("ad_spend_entry")) return false;
-    if (caps.has("ad_spend_report_all")) return false;
-    // A tick only helps when the store belongs to a company this employee can
-    // reach — the strict rule intersects the two, so a tick from another
-    // company would still leave the module empty and must not hide the warning.
-    const companies = new Set([employee.company_id, ...(companyAccessByEmployee.get(employee.id) ?? [])]);
-    return !(storeIdsByEmployee.get(employee.id) ?? []).some((storeId) =>
-      companies.has(storeCompanyId.get(storeId) ?? "")
-    );
-  };
-  const lockedOutEmployees = (employees ?? []).filter(storeAccessWarning);
+  // 2026-12-14 — the same rule now also flags Meta Ads logins with no store
+  // ticked (they would see an empty Meta screen). See store-access-warnings.ts.
+  const warningsByEmployee = new Map(
+    (employees ?? []).map((e) => [
+      e.id,
+      storeWarnings({
+        active: e.active,
+        capabilities: capsByRole.get(e.role_id) ?? new Set<string>(),
+        storeIds: storeIdsByEmployee.get(e.id) ?? [],
+        companyIds: [e.company_id, ...(companyAccessByEmployee.get(e.id) ?? [])],
+        storeCompanyId,
+      }),
+    ])
+  );
+  const lockedOutEmployees = (employees ?? []).filter((e) => warningsByEmployee.get(e.id)?.adSpend);
   const lockedOutIds = new Set(lockedOutEmployees.map((e) => e.id));
+  const metaWarningEmployees = (employees ?? []).filter((e) => warningsByEmployee.get(e.id)?.meta);
+  const metaWarningIds = new Set(metaWarningEmployees.map((e) => e.id));
   // 2026-11-21 — the banner fixes the assignment inline, so it needs each
   // flagged login's current ticks + companies (see lockout-warning.tsx).
   const lockedOutProps = lockedOutEmployees.map((e) => ({
@@ -219,6 +224,7 @@ export default async function EmployeesAdminPage() {
           the anchor the Ad Spend empty-module messages link to. */}
       <div id="store-access" className="scroll-mt-24">
         <LockoutWarning employees={lockedOutProps} stores={stores ?? []} />
+        <MetaStoreWarning employees={metaWarningEmployees.map((e) => ({ id: e.id, name: e.name }))} />
         {(storeAccessLog ?? []).length > 0 && (
           <details className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
             <summary className="cursor-pointer text-xs font-semibold text-slate-600">
@@ -324,6 +330,17 @@ export default async function EmployeesAdminPage() {
                             title="Ad Spend access but no store ticked — this login would see an empty Ad Spend module"
                           >
                             ⚠️ No store access
+                          </span>
+                        </div>
+                      )}
+                      {/* 2026-12-14 — Meta Ads access but no store ticked. */}
+                      {metaWarningIds.has(e.id) && (
+                        <div className="mt-1">
+                          <span
+                            className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800"
+                            title="Meta Ads access but no store ticked — this login would see an empty Meta screen"
+                          >
+                            ⚠️ No Meta store access
                           </span>
                         </div>
                       )}
