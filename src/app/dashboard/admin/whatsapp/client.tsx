@@ -67,7 +67,7 @@ export function WhatsAppSettingsClient({
   }[];
   settings: WhatsAppSettingsRow[];
   messages: WhatsAppHistoryRow[];
-  provider: { ok: boolean; detail: string };
+  provider: { ok: boolean; detail: string; status?: string; needsReconnect?: boolean };
   defaults: Record<string, string>;
 }) {
   const [saveState, saveAction, savePending] = useActionState(saveWhatsAppSettingsAction, initialState);
@@ -124,9 +124,25 @@ export function WhatsAppSettingsClient({
         {testState && (
           <p className="mt-1.5 font-medium">{testState.detail ?? (testState.error || "Okay.")}</p>
         )}
-        <p className="mt-1 text-[11px] opacity-70">
-          The provider token is set on the server (WHAPI_TOKEN) and is never shown or editable on this page.
-        </p>
+          {/* 2026-12-14 — "need channel authorization": a red box with no next
+              step sent people back to the order page to retry a send that
+              cannot work. The panel link is the only place the QR can be
+              scanned, so it is stated here, next to the status. */}
+          {provider.needsReconnect && (
+            <a
+              href="https://panel.whapi.cloud/dashboard"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-1.5 inline-block font-semibold underline"
+            >
+              Open the Whapi panel → open the channel → scan the QR code
+            </a>
+          )}
+          <p className="mt-1 text-[11px] opacity-70">
+            The provider token is set on the server (WHAPI_TOKEN) and is never shown or editable on this page.
+            WhatsApp drops the channel when the phone is not opened for 14 days; the status then reads QR until it is
+            scanned again.
+          </p>
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-4">

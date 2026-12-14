@@ -85,6 +85,19 @@ async function callWhapi(token: string, path: string, body: Record<string, unkno
   return { ok: false, error: message };
 }
 
+/**
+ * 2026-12-14 — "need channel authorization for send message" is Whapi's answer
+ * when the channel's WhatsApp session is gone (often: the phone was not opened
+ * for 14 days). Retrying the button cannot fix that, so the message names the
+ * one action that can.
+ */
+function sendErrorMessage(error: string): string {
+  if (/channel authorization|not authorized/i.test(error)) {
+    return `WhatsApp channel authorized nahi hai (${error}). Whapi panel (panel.whapi.cloud) me channel kholo, QR code phone se scan karo, phir Admin → WhatsApp me "Test connection" dabao aur ye button dobara dabao.`;
+  }
+  return `WhatsApp ne message reject kar diya: ${error}`;
+}
+
 export async function POST(request: Request) {
   let employee;
   try {
@@ -154,7 +167,7 @@ export async function POST(request: Request) {
         media: dataUri,
         ...(caption ? { caption } : {}),
       });
-      if (!result.ok) return Response.json({ ok: false, error: `WhatsApp ne message reject kar diya: ${result.error}` }, { status: 502 });
+      if (!result.ok) return Response.json({ ok: false, error: sendErrorMessage(result.error) }, { status: 502 });
       return Response.json({ ok: true });
     }
 
@@ -164,7 +177,7 @@ export async function POST(request: Request) {
       to: groupId,
       body: caption || "-",
     });
-    if (!result.ok) return Response.json({ ok: false, error: `WhatsApp ne message reject kar diya: ${result.error}` }, { status: 502 });
+    if (!result.ok) return Response.json({ ok: false, error: sendErrorMessage(result.error) }, { status: 502 });
     return Response.json({ ok: true });
   } catch {
     return Response.json({ ok: false, error: "Could not reach WhatsApp — please try again in a moment." }, { status: 502 });
