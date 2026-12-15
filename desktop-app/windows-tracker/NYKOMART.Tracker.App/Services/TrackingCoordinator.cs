@@ -11,6 +11,7 @@ using NYKOMART.Tracker.Sync.OfflineQueue;
 using NYKOMART.Tracker.Windows.FolderWatcher;
 using NYKOMART.Tracker.Windows.ForegroundApp;
 using NYKOMART.Tracker.Windows.IdleDetection;
+using NYKOMART.Tracker.Windows.InstalledApps;
 
 namespace NYKOMART.Tracker.App.Services;
 
@@ -28,6 +29,8 @@ public sealed class TrackingCoordinator : IDisposable
     private readonly IFolderWatcherService _folders;
     private readonly IForegroundAppDetector _foreground;
     private readonly IIdleDetector _idle;
+    private readonly IInstalledAppsCollector _installedApps;
+    private DateTimeOffset? _lastInventorySync;
     private readonly object _gate = new();
 
     private CancellationTokenSource? _loopCts;
@@ -68,13 +71,15 @@ public sealed class TrackingCoordinator : IDisposable
         IOfflineQueue? queue = null,
         IFolderWatcherService? folders = null,
         IForegroundAppDetector? foreground = null,
-        IIdleDetector? idle = null)
+        IIdleDetector? idle = null,
+        IInstalledAppsCollector? installedApps = null)
     {
         _api = api ?? new DesktopApiClient();
         _queue = queue ?? new SqliteEventQueue();
         _folders = folders ?? new FolderWatcherService();
         _foreground = foreground ?? new ForegroundAppDetector();
         _idle = idle ?? new IdleDetector();
+        _installedApps = installedApps ?? new InstalledAppsCollector();
         _folders.ActivityDetected += OnFolderActivity;
     }
 
@@ -110,6 +115,12 @@ public sealed class TrackingCoordinator : IDisposable
         {
             Config = await _api.GetConfigAsync();
             SyncStatusText = "Online";
+            if (Config.Consent.Granted)
+            {
+                // Approved applications are auto-populated from this PC.
+                await SyncInventoryIfPossibleAsync(force: true);
+                Config = await _api.GetConfigAsync();
+            }
             if (Config.Consent.Granted && Config.Device.Status == "active" && Config.Policy.Active)
                 await StartInternalAsync();
             else
@@ -134,6 +145,9 @@ public sealed class TrackingCoordinator : IDisposable
     {
         await _api.RecordConsentAsync(consentVersion);
         Config = await _api.GetConfigAsync();
+        _lastInventorySync = null;
+        await SyncInventoryIfPossibleAsync(force: true);
+        Config = await _api.GetConfigAsync();
         if (Config.Policy.Active) await StartInternalAsync();
         else Notify();
     }
@@ -142,6 +156,7 @@ public sealed class TrackingCoordinator : IDisposable
     {
         try
         {
+            if (Config?.Consent.Granted == true) await SyncInventoryIfPossibleAsync(force: true);
             Config = await _api.GetConfigAsync();
             Notify();
         }
@@ -163,8 +178,53 @@ public sealed class TrackingCoordinator : IDisposable
         if (Config is null) throw new InvalidOperationException("Configuration is not loaded.");
         if (!Config.Consent.Granted) throw new InvalidOperationException("Consent is required before tracking.");
         if (Config.Device.Status != "active") throw new InvalidOperationException("This device is not active. Ask an admin.");
+        if (_lastInventorySync is null)
+        {
+            await SyncInventoryIfPossibleAsync(force: true);
+            try { Config = await _api.GetConfigAsync(); } catch { /* keep cached config offline */ }
+        }
         try { await _api.PauseAsync("active"); } catch (Exception) { /* offline: state change still works locally */ }
         await StartInternalAsync();
+    }
+
+    /// <summary>
+    /// Sends the applications installed on this PC so OMS auto-approves them.
+    /// Runs only after consent is granted. Failures are silent; the regular
+    /// tracking flow keeps working.
+    /// </summary>
+    private async Task SyncInventoryIfPossibleAsync(bool force = false, CancellationToken ct = default)
+    {
+        if (Session is null || Config?.Consent.Granted != true) return;
+        if (!force && _lastInventorySync is not null &&
+            DateTimeOffset.UtcNow - _lastInventorySync.Value < TimeSpan.FromMinutes(5)) return;
+        try
+        {
+            var apps = _installedApps.Collect();
+            if (apps.Count == 0) return;
+            var result = await _api.SyncInstalledApplicationsAsync(apps.ToList(), ct);
+            _lastInventorySync = DateTimeOffset.UtcNow;
+            if (result.AddedCount + result.ReactivatedCount > 0)
+                SyncStatusText = $"Auto-approved {result.ApprovedCount} installed application(s).";
+        }
+        catch (DesktopApiException ex) when (ex.StatusCode == 401 || ex.StatusCode == 403)
+        {
+            // Auth/consent errors are handled by the main loops.
+        }
+        catch
+        {
+            // Offline — try again on the next inventory sync.
+        }
+    }
+
+    /// <summary>Adds a work folder from this PC. Safe paths are auto-approved by OMS.</summary>
+    public async Task<FolderRequestResult> RequestWorkFolderAsync(string path, CancellationToken ct = default)
+    {
+        if (Session is null) throw new InvalidOperationException("Sign in first.");
+        var result = await _api.RequestFolderAsync(path, ct);
+        try { Config = await _api.GetConfigAsync(ct); } catch { /* next refresh loads it */ }
+        SyncStatusText = $"Folder auto-approved: {result.DisplayName}";
+        Notify();
+        return result;
     }
 
     private Task StartInternalAsync()
@@ -469,7 +529,17 @@ public sealed class TrackingCoordinator : IDisposable
             {
                 var seconds = Math.Max(15, Config?.Policy.SyncIntervalSeconds ?? 60);
                 await Task.Delay(TimeSpan.FromSeconds(seconds), ct);
-                try { await SyncNowAsync(ct); } catch (OperationCanceledException) { throw; } catch { /* handled inside */ }
+                try
+                {
+                    if (DateTimeOffset.UtcNow - (_lastInventorySync ?? DateTimeOffset.MinValue) > TimeSpan.FromMinutes(15))
+                    {
+                        await SyncInventoryIfPossibleAsync(force: true, ct);
+                        try { Config = await _api.GetConfigAsync(ct); } catch { /* keep last config */ }
+                    }
+                    await SyncNowAsync(ct);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { /* handled inside */ }
             }
         }
         catch (OperationCanceledException) { }

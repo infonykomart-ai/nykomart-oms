@@ -68,6 +68,15 @@ public sealed class DesktopApiClient : IDesktopApiClient
     public Task<TodayActivityResponse> GetTodayActivityAsync(CancellationToken ct = default) =>
         SendAsync<TodayActivityResponse>(HttpMethod.Get, "/api/desktop/my-activity", null, includeToken: true, ct);
 
+    public Task<FolderRequestResult> RequestFolderAsync(string path, CancellationToken ct = default) =>
+        SendAsync<FolderRequestResult>(HttpMethod.Post, "/api/desktop/folder-requests",
+            new { path }, includeToken: true, ct);
+
+    public Task<InstalledApplicationsSyncResponse> SyncInstalledApplicationsAsync(List<InstalledApplication> applications, CancellationToken ct = default) =>
+        SendAsync<InstalledApplicationsSyncResponse>(HttpMethod.Post, "/api/desktop/applications",
+            new { applications = applications.Select(a => new { name = a.Name, executable = a.Executable }).ToList() },
+            includeToken: true, ct);
+
     private async Task<T> SendAsync<T>(HttpMethod method, string path, object? body, bool includeToken, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(BaseUrl)) throw new InvalidOperationException("Server URL is not set.");

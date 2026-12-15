@@ -4,6 +4,7 @@ import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { todayIST } from "@/lib/attendance/ist-date";
+import { buildDesktopTrackerDownloadLinks } from "@/lib/desktop-tracker/download-links";
 import {
   assignApprovedFolder,
   removeFolderMapping,
@@ -54,6 +55,7 @@ export default async function WorkTrackerAdminPage({
   }
 
   const today = todayIST();
+  const downloadLinks = buildDesktopTrackerDownloadLinks(process.env.NEXT_PUBLIC_SUPABASE_URL);
   const [employeesRes, devicesRes, foldersRes, requestsRes, appsRes, settingsRes, draftsRes, submissionsRes, eventsRes, consentsRes] =
     await Promise.all([
       supabase
@@ -179,6 +181,63 @@ export default async function WorkTrackerAdminPage({
           Show
         </button>
       </form>
+
+      {/* Installer downloads */}
+      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-800">Windows tracker installer &amp; test certificate</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Share these two files with employees. Install the certificate first, then run the installer on each Windows PC.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href={downloadLinks.certUrl}
+              download={downloadLinks.certFilename}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Download test certificate (.cer)
+            </a>
+            {downloadLinks.installerUrl ? (
+              <a
+                href={downloadLinks.installerUrl}
+                className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+              >
+                Download installer ({downloadLinks.version})
+              </a>
+            ) : (
+              <span className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-700">
+                Installer link is not configured
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="mt-3 grid gap-2 text-xs text-slate-600 md:grid-cols-2">
+          <div className="rounded-lg bg-slate-50 p-3">
+            <div className="font-semibold text-slate-800">1. Trust the test certificate (first time on each PC)</div>
+            <p className="mt-1">
+              Open the downloaded <span className="font-mono">{downloadLinks.certFilename}</span> → Install Certificate → Current User or
+              Local Machine → Place all certificates in the following store → Trusted Root Certification Authorities → Finish.
+            </p>
+            <code className="mt-2 block overflow-x-auto rounded bg-slate-900/5 px-2 py-1 font-mono text-[11px]">
+              certutil -user -addstore Root {downloadLinks.certFilename}
+            </code>
+          </div>
+          <div className="rounded-lg bg-slate-50 p-3">
+            <div className="font-semibold text-slate-800">2. Install the tracker</div>
+            <p className="mt-1">
+              Run <span className="font-mono">{downloadLinks.installerFilename}</span>, open NYKOMART Work Tracker, sign in with the OMS
+              email and password, accept the privacy consent, then turn on “Start with Windows” in Sync &amp; Settings.
+            </p>
+          </div>
+        </div>
+        <p className="mt-3 text-[11px] text-slate-400">
+          Installer signer: NYKO MART Work Tracker (Test Signing) · Certificate thumbprint:{" "}
+          <span className="font-mono">{downloadLinks.certThumbprint}</span>. This test certificate is trusted only on PCs where step 1 is done.
+          A CA-issued code-signing certificate removes step 1.
+        </p>
+      </section>
 
       {/* Devices */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -326,7 +385,10 @@ export default async function WorkTrackerAdminPage({
 
         {/* Approve application */}
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <h2 className="mb-3 text-sm font-semibold text-slate-800">Approved applications ({apps.filter((a) => a.active).length})</h2>
+          <h2 className="mb-1 text-sm font-semibold text-slate-800">Approved applications ({apps.filter((a) => a.active).length})</h2>
+          <p className="mb-3 text-xs text-slate-500">
+            Applications installed on a registered PC are auto-approved automatically. You can still add or remove entries here.
+          </p>
           <form action={addApprovedApplication} className="flex flex-wrap items-end gap-2 text-xs">
             <input type="hidden" name="companyId" value={selectedCompanyId} />
             <label className="flex-1">
@@ -374,7 +436,10 @@ export default async function WorkTrackerAdminPage({
 
       {/* Assign folder */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <h2 className="mb-3 text-sm font-semibold text-slate-800">Assign approved folder</h2>
+        <h2 className="mb-1 text-sm font-semibold text-slate-800">Assign approved folder</h2>
+        <p className="mb-3 text-xs text-slate-500">
+          Folders assigned here are approved immediately. Safe work folders added from an employee&apos;s PC are also auto-approved.
+        </p>
         <form action={assignApprovedFolder} className="grid gap-3 text-xs md:grid-cols-5">
           <label>
             Employee
@@ -466,7 +531,10 @@ export default async function WorkTrackerAdminPage({
 
       {/* Folder requests */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <h2 className="mb-3 text-sm font-semibold text-slate-800">Folder requests ({pendingRequests.length} pending)</h2>
+        <h2 className="mb-1 text-sm font-semibold text-slate-800">Folder requests ({pendingRequests.length} pending)</h2>
+        <p className="mb-3 text-xs text-slate-500">
+          Safe folder requests from registered PCs are auto-approved. Only blocked or unsafe paths stay pending for review.
+        </p>
         <div className="space-y-2">
           {pendingRequests.map((r) => (
             <div key={r.id} className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-xs">

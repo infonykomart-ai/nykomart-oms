@@ -8,12 +8,15 @@ import {
   buildDraftGroups,
   computeActiveMinutesForDay,
   isUuid,
+  normalizeWindowsPath,
+  validateApprovedFolderPath,
   validateDesktopEvent,
   type DraftSourceEvent,
   type StoredInterval,
 } from "./validation";
 export { buildDesktopSummaryLines } from "./validation";
 import { MAX_BATCH_EVENTS, MAX_BATCH_INTERVALS, type DesktopIntervalInput } from "./types";
+import { normalizeInstalledApplications, type InstalledApplicationInput } from "./installed-apps";
 
 const DEFAULTS = {
   idle_threshold_seconds: 300,
@@ -44,6 +47,13 @@ export async function getTrackerSettings(companyId: string) {
 }
 
 export async function getConfigForDevice(device: AuthenticatedDevice) {
+  // Safe pending folder requests are approved automatically, so employees do
+  // not wait for an admin click. Unsafe paths stay pending for review.
+  try {
+    await autoApprovePendingFolderRequests(device);
+  } catch (error) {
+    console.error("[desktop] auto-approve pending folders failed", error);
+  }
   const supabase = createServiceRoleClientUnchecked();
   const [settings, { data: folders }, { data: apps }, { data: consents }, { data: requests }, { data: syncState }] =
     await Promise.all([
@@ -129,6 +139,171 @@ export async function getConfigForDevice(device: AuthenticatedDevice) {
       reviewNote: r.review_note,
     })),
     syncState: syncState ?? null,
+  };
+}
+
+function folderDisplayNameForPath(path: string): string {
+  return normalizeWindowsPath(path).split("\\").filter(Boolean).pop()?.slice(0, 120) || "Approved Folder";
+}
+
+async function ensureApprovedFolderMapping(
+  supabase: ReturnType<typeof createServiceRoleClientUnchecked>,
+  device: AuthenticatedDevice,
+  path: string,
+  deviceId?: string | null
+) {
+  const now = new Date().toISOString();
+  const displayName = folderDisplayNameForPath(path);
+  const { data: existing, error: existingError } = await supabase
+    .from("desktop_folder_mappings")
+    .select("id, folder_display_name")
+    .eq("employee_id", device.employeeId)
+    .ilike("approved_path", path)
+    .order("updated_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (existingError) throw new Error(existingError.message);
+
+  if (existing) {
+    const { error } = await supabase
+      .from("desktop_folder_mappings")
+      .update({
+        folder_display_name: existing.folder_display_name || displayName,
+        approved_path: path,
+        approval_status: "approved",
+        updated_at: now,
+      })
+      .eq("id", existing.id);
+    if (error) throw new Error(error.message);
+    return { displayName: existing.folder_display_name || displayName, created: false };
+  }
+
+  const { error } = await supabase.from("desktop_folder_mappings").insert({
+    company_id: device.companyId,
+    employee_id: device.employeeId,
+    device_id: deviceId ?? device.deviceId,
+    folder_display_name: displayName,
+    approved_path: path,
+    approval_status: "approved",
+  });
+  if (error && error.code !== "23505") throw new Error(error.message);
+  return { displayName, created: true };
+}
+
+/**
+ * Employee requests a work folder from the desktop app. Safe work folders are
+ * auto-approved immediately (no admin step); paths blocked by validation stay
+ * rejected with a clear message.
+ */
+export async function autoApproveFolderRequest(device: AuthenticatedDevice, rawPath: string) {
+  const check = validateApprovedFolderPath(rawPath);
+  if (!check.ok) return check;
+  const supabase = createServiceRoleClientUnchecked();
+  const now = new Date().toISOString();
+  const mapping = await ensureApprovedFolderMapping(supabase, device, check.path);
+  const { error } = await supabase.from("desktop_folder_requests").insert({
+    company_id: device.companyId,
+    employee_id: device.employeeId,
+    device_id: device.deviceId,
+    requested_path: check.path,
+    status: "approved",
+    reviewed_at: now,
+    review_note: "Auto-approved safe work folder from desktop app",
+  });
+  if (error) throw new Error(error.message);
+  return { ok: true as const, path: check.path, displayName: mapping.displayName };
+}
+
+export async function autoApprovePendingFolderRequests(device: AuthenticatedDevice) {
+  const supabase = createServiceRoleClientUnchecked();
+  const { data: pending, error } = await supabase
+    .from("desktop_folder_requests")
+    .select("id, device_id, requested_path")
+    .eq("employee_id", device.employeeId)
+    .eq("status", "pending")
+    .order("created_at", { ascending: true })
+    .limit(50);
+  if (error || !pending?.length) return;
+
+  const now = new Date().toISOString();
+  for (const req of pending) {
+    const check = validateApprovedFolderPath(req.requested_path);
+    if (!check.ok) continue;
+    const { error: updateError } = await supabase
+      .from("desktop_folder_requests")
+      .update({
+        status: "approved",
+        reviewed_at: now,
+        review_note: "Auto-approved safe work folder",
+      })
+      .eq("id", req.id)
+      .eq("status", "pending");
+    if (updateError) continue;
+    try {
+      await ensureApprovedFolderMapping(supabase, device, check.path, req.device_id);
+    } catch (mappingError) {
+      console.error("[desktop] folder mapping auto-approve failed", mappingError);
+    }
+  }
+}
+
+/**
+ * Auto-approves NEW applications installed on this employee's PC.
+ * An application an admin removed (active=false) stays removed: the PC sync
+ * must never reactivate it. Only an admin re-adding it turns it active again.
+ */
+export async function autoApproveInstalledApplications(
+  device: AuthenticatedDevice,
+  rawApplications: unknown[]
+): Promise<{ approvedCount: number; addedCount: number; reactivatedCount: number; applications: InstalledApplicationInput[] }> {
+  const applications = normalizeInstalledApplications(rawApplications);
+  if (applications.length === 0) return { approvedCount: 0, addedCount: 0, reactivatedCount: 0, applications };
+
+  const supabase = createServiceRoleClientUnchecked();
+  const { data: existing, error: existingError } = await supabase
+    .from("desktop_approved_applications")
+    .select("id, executable_name, active")
+    .eq("company_id", device.companyId);
+  if (existingError) throw new Error(existingError.message);
+
+  const byExe = new Map((existing ?? []).map((row) => [String(row.executable_name).trim().toLowerCase(), row]));
+  const inserts: {
+    company_id: string;
+    application_name: string;
+    executable_name: string;
+    active: boolean;
+    created_by: string;
+  }[] = [];
+
+  let approvedCount = 0;
+  for (const app of applications) {
+    const row = byExe.get(app.executable);
+    if (row) {
+      // Existing row (active or admin-removed) is left untouched.
+      if (row.active) approvedCount++;
+    } else {
+      inserts.push({
+        company_id: device.companyId,
+        application_name: app.name,
+        executable_name: app.executable,
+        active: true,
+        created_by: device.employeeId,
+      });
+    }
+  }
+
+  if (inserts.length > 0) {
+    const { error } = await supabase.from("desktop_approved_applications").insert(inserts);
+    // A concurrent device may have inserted the same executable first; the
+    // unique index keeps one row and the next sync sees it as active.
+    if (error && error.code !== "23505") throw new Error(error.message);
+  }
+
+  return {
+    approvedCount: approvedCount + inserts.length,
+    addedCount: inserts.length,
+    reactivatedCount: 0,
+    applications,
   };
 }
 

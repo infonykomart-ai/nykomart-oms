@@ -175,7 +175,7 @@ public partial class MainWindow : Window
         FoldersList.Items.Clear();
         if (cfg is null || cfg.Folders.Count == 0)
         {
-            FoldersList.Items.Add("No approved folders assigned yet. Ask your administrator.");
+            FoldersList.Items.Add("No approved folders yet. Add a work folder above; safe folders are auto-approved.");
         }
         else
         {
@@ -319,6 +319,22 @@ public partial class MainWindow : Window
         await _coordinator.RefreshConfigAsync();
         await _coordinator.RefreshTodayAsync();
     });
+
+    private async void AddFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        var path = (FolderPathBox.Text ?? string.Empty).Trim();
+        if (path.Length == 0)
+        {
+            MessageBox.Show("Enter a full Windows folder path, for example D:\\Work\\Orders.",
+                "NYKOMART Work Tracker", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        await RunActionAsync(async () =>
+        {
+            await _coordinator.RequestWorkFolderAsync(path);
+            FolderPathBox.Clear();
+        });
+    }
 
     private async Task RunActionAsync(Func<Task> action)
     {

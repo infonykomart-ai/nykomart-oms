@@ -58,6 +58,12 @@ public sealed record ApprovedFolder(
 
 public sealed record ApprovedApplication(string Id, string Name, string Executable);
 
+public sealed record InstalledApplication(string Name, string Executable);
+
+public sealed record InstalledApplicationsSyncResponse(bool Ok, int ApprovedCount, int AddedCount = 0, int ReactivatedCount = 0);
+
+public sealed record FolderRequestResult(bool Ok, string Path, string DisplayName);
+
 public sealed record FolderRequestInfo(
     string Id,
     string RequestedPath,

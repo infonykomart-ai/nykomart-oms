@@ -14,6 +14,13 @@ public interface IDesktopApiClient
     Task<SyncResponse> SyncAsync(SyncRequest request, CancellationToken ct = default);
     Task RevokeAsync(string? deviceId = null, CancellationToken ct = default);
     Task<TodayActivityResponse> GetTodayActivityAsync(CancellationToken ct = default);
+    Task<FolderRequestResult> RequestFolderAsync(string path, CancellationToken ct = default);
+    Task<InstalledApplicationsSyncResponse> SyncInstalledApplicationsAsync(List<InstalledApplication> applications, CancellationToken ct = default);
+}
+
+public interface IInstalledAppsCollector
+{
+    IReadOnlyList<InstalledApplication> Collect();
 }
 
 public interface IOfflineQueue

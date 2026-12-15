@@ -117,10 +117,15 @@
                         <StackPanel>
                             <TextBlock FontWeight="SemiBold" Foreground="#334155" Text="Approved folders (only these are monitored)" />
                             <ListBox x:Name="FoldersList" Height="220" Margin="0,6,0,14" Background="White" BorderBrush="#E2E8F0" />
+                            <TextBlock FontWeight="SemiBold" Foreground="#334155" Text="Add a work folder (safe work folders are auto-approved)" />
+                            <StackPanel Margin="0,6,0,14" Orientation="Horizontal">
+                                <TextBox x:Name="FolderPathBox" Width="380" Height="30" VerticalContentAlignment="Center" />
+                                <Button x:Name="AddFolderButton" Content="Add work folder" Height="30" Margin="6,0,0,0" Padding="10,0" Click="AddFolderButton_Click" />
+                            </StackPanel>
                             <TextBlock FontWeight="SemiBold" Foreground="#334155" Text="My folder requests" />
-                            <ListBox x:Name="RequestsList" Height="180" Margin="0,6,0,0" Background="White" BorderBrush="#E2E8F0" />
+                            <ListBox x:Name="RequestsList" Height="160" Margin="0,6,0,0" Background="White" BorderBrush="#E2E8F0" />
                             <TextBlock Margin="0,10,0,0" Foreground="#64748B" TextWrapping="Wrap"
-                                       Text="Need another folder? Ask your administrator. Requested folders appear here after review." />
+                                       Text="Enter a full Windows folder path such as D:\Work\Orders. Safe work folders are approved automatically. System, Program Files, AppData and browser folders are blocked." />
                         </StackPanel>
                     </ScrollViewer>
                 </TabItem>
