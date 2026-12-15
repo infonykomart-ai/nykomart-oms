@@ -69,7 +69,7 @@ public sealed class SqliteEventQueue : IOfflineQueue
             catch
             {
                 // Corrupt local row: remove it so it cannot block the queue.
-                MarkSynced(EventKind, new[] { item.Uuid });
+                Delete(EventKind, new[] { item.Uuid });
             }
         }
         var intervals = new List<WorkInterval>();
@@ -82,7 +82,7 @@ public sealed class SqliteEventQueue : IOfflineQueue
             }
             catch
             {
-                MarkSynced(IntervalKind, new[] { item.Uuid });
+                Delete(IntervalKind, new[] { item.Uuid });
             }
         }
         return (events, intervals);

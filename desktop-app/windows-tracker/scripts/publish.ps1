@@ -21,21 +21,51 @@ dotnet publish $app -c Release -r win-x64 --self-contained true `
 $exe = Join-Path $publish "NYKOMART.Tracker.exe"
 if (-not (Test-Path $exe)) { throw "Published exe not found: $exe" }
 
-$signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue
-if ($env:CERT_THUMBPRINT -and $signtool) {
-  Write-Host "Signing executable..."
-  & $signtool.Source sign /sha1 $env:CERT_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $exe
-} elseif ($env:CERT_THUMBPRINT) {
-  Write-Warning "CERT_THUMBPRINT set but signtool.exe was not found. EXE is NOT signed."
-} else {
-  Write-Warning "CERT_THUMBPRINT not set. EXE is NOT signed - do not release unsigned builds."
+function Sign-Artifact([string]$path) {
+  if (-not $env:CERT_THUMBPRINT) {
+    Write-Warning "CERT_THUMBPRINT not set. $path is NOT signed - do not release unsigned builds."
+    return
+  }
+  $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue
+  if ($signtool) {
+    Write-Host "Signing $path with signtool..."
+    & $signtool.Source sign /sha1 $env:CERT_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $path
+    if ($LASTEXITCODE -ne 0) { throw "signtool failed for $path (exit $LASTEXITCODE)." }
+    return
+  }
+  # signtool comes with the Windows SDK. If it is missing, sign with
+  # PowerShell's Authenticode cmdlet using the same certificate from the
+  # CurrentUser certificate store.
+  $cert = Get-ChildItem "Cert:\CurrentUser\My\$($env:CERT_THUMBPRINT)" -ErrorAction SilentlyContinue
+  if (-not $cert) { throw "Code-signing certificate $($env:CERT_THUMBPRINT) was not found in Cert:\CurrentUser\My." }
+  Write-Host "Signing $path with Set-AuthenticodeSignature..."
+  try {
+    $sig = Set-AuthenticodeSignature -FilePath $path -Certificate $cert -HashAlgorithm SHA256 -TimestampServer "http://timestamp.digicert.com"
+  } catch {
+    Write-Warning "Timestamp server unavailable; signing without a timestamp."
+    $sig = Set-AuthenticodeSignature -FilePath $path -Certificate $cert -HashAlgorithm SHA256
+  }
+  if ($sig.Status -eq "NotSigned" -or -not $sig.SignerCertificate) {
+    throw "Signing failed for ${path}: $($sig.Status) $($sig.StatusMessage)"
+  }
+  if ($sig.Status -ne "Valid") {
+    Write-Warning "Signature placed, but Windows does not trust the chain yet ($($sig.Status)): $($sig.StatusMessage). Use a trusted code-signing certificate (or install a test certificate in Trusted Root on test PCs) before release."
+  }
+  Write-Host "Signature status: $($sig.Status) ($($sig.SignerCertificate.Subject))"
 }
+
+Sign-Artifact $exe
 
 $iscc = if ($env:ISCC_PATH) { $env:ISCC_PATH } else { (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source }
 if ($iscc) {
   Write-Host "Building installer..."
   & $iscc (Join-Path $root "installer\installer.iss")
-  Write-Host "Installer output: $(Join-Path $root 'installer\output')"
+  if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (exit $LASTEXITCODE)." }
+  $outputDir = Join-Path $root "installer\output"
+  $installer = Get-ChildItem $outputDir -Filter "*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if (-not $installer) { throw "Installer output was not found in $outputDir." }
+  Sign-Artifact $installer.FullName
+  Write-Host "Installer output: $($installer.FullName)"
 } else {
   Write-Warning "Inno Setup (ISCC.exe) not found. Publish folder is ready at $publish but no installer was built."
 }

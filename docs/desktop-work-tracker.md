@@ -86,9 +86,11 @@ powershell -ExecutionPolicy Bypass -File desktop-app\windows-tracker\scripts\pub
 ```
 
 The script runs tests, publishes self-contained `win-x64`, signs the exe
-(when `signtool.exe` and the thumbprint are present), and builds
-`installer\output\NYKOMART-Work-Tracker-Setup-1.0.0.exe`. Do not release an
-unsigned build.
+(with `signtool.exe` when available, otherwise PowerShell
+`Set-AuthenticodeSignature` using the certificate in `Cert:\CurrentUser\My`),
+builds `installer\output\NYKOMART-Work-Tracker-Setup-1.0.0.exe`, and signs the
+installer. Do not release an unsigned build. A self-signed certificate only
+works for local testing; use a trusted code-signing certificate for release.
 
 ## 5. How data flows
 
@@ -136,20 +138,27 @@ unsigned build.
 
 ## 7. Verification status (2026-12-15)
 
-Checked in this repository:
+Checked in this repository (2026-12-15):
 
 - TypeScript unit tests for validation, path policy, draft grouping, active
   time reconciliation (multi-device union + heartbeat clipping) and report
   summary lines.
 - Next.js production build (`scripts/pre-push-check.mjs`).
+- On Windows 10 x64 with .NET SDK 10.0.405: `dotnet build NYKOMART.Tracker.sln
+  -c Release` (0 errors, 0 warnings) and `dotnet test NYKOMART.Tracker.sln -c
+  Release` (7/7 pass).
+- Self-contained `win-x64` publish and Inno Setup installer build
+  (`NYKOMART-Work-Tracker-Setup-1.0.0.exe`).
 
-Not checked in this environment:
+Not checked / release caveats:
 
-- The C#/.NET solution was not compiled or tested here because the `dotnet`
-  SDK is not installed on this machine. Run `dotnet test` on a Windows 10/11
-  machine with .NET 10 before release.
-- No signed installer was produced here (needs Windows, .NET SDK, Inno Setup
-  and a code-signing certificate).
+- No trusted CA code-signing certificate was available on the build machine.
+  The exe and installer were signed with a self-signed test code-signing
+  certificate (`CN=NYKO MART Work Tracker (Test Signing)`, created in the
+  build user's `Cert:\CurrentUser\My` store). Windows shows an untrusted
+  publisher warning on other PCs. For production, rerun `scripts\publish.ps1`
+  with a real code-signing certificate thumbprint; the script can use
+  `signtool.exe` or PowerShell `Set-AuthenticodeSignature`.
 - No browser/end-to-end run with real OMS logins, pairing, folder approval,
   offline sync or admin revoke was performed. Use the Phase 7 pilot checklist
   below.
