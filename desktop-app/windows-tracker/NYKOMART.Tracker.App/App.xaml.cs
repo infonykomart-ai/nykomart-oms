@@ -82,7 +82,7 @@ public partial class App : System.Windows.Application
     {
         _tray = new System.Windows.Forms.NotifyIcon
         {
-            Icon = LoadAppIcon() ?? System.Drawing.SystemIcons.Application,
+            Icon = LoadPngIcon() ?? System.Drawing.SystemIcons.Application,
             Visible = true,
             Text = "NYKOMART Work Tracker",
         };
@@ -109,16 +109,19 @@ public partial class App : System.Windows.Application
 
     public UpdateService UpdateServiceForWindow(MainWindow window) => _updateService ?? new UpdateService();
 
-    /// <summary>Loads the embedded NYKO MART icon for the tray. Falls back to the standard Windows icon.</summary>
-    private static System.Drawing.Icon? LoadAppIcon()
+    /// <summary>Loads the embedded NYKO MART PNG for the tray as a WinForms icon.</summary>
+    private static System.Drawing.Icon? LoadPngIcon()
     {
         try
         {
-            var uri = new Uri("pack://application:,,,/Assets/app.ico", UriKind.Absolute);
+            var uri = new Uri("pack://application:,,,/Assets/logo.png", UriKind.Absolute);
             var streamInfo = System.Windows.Application.GetResourceStream(uri);
             if (streamInfo is null) return null;
             using var stream = streamInfo.Stream;
-            return new System.Drawing.Icon(stream);
+            using var image = System.Drawing.Image.FromStream(stream);
+            using var scaled = new System.Drawing.Bitmap(image, 32, 32);
+            // Clone so the icon survives after the streams are disposed.
+            return (System.Drawing.Icon)System.Drawing.Icon.FromHandle(scaled.GetHicon()).Clone();
         }
         catch
         {
