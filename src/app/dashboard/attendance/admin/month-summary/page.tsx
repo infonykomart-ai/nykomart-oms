@@ -27,6 +27,7 @@ const STATUS_BADGE: Record<DayCategory, { label: string; cls: string }> = {
   Late: { label: "L", cls: "border-amber-200 bg-amber-50 text-amber-700" },
   "Half Day": { label: "HD", cls: "border-yellow-200 bg-yellow-50 text-yellow-700" },
   Leave: { label: "Lv", cls: "border-blue-200 bg-blue-50 text-blue-700" },
+  "Leave Pending": { label: "LP", cls: "border-amber-200 bg-amber-50 text-amber-700" },
   Absent: { label: "A", cls: "border-red-200 bg-red-50 text-red-600" },
   "Week Off": { label: "WO", cls: "border-slate-200 bg-slate-100 text-slate-500" },
   Holiday: { label: "H", cls: "border-purple-200 bg-purple-50 text-purple-700" },
@@ -78,7 +79,7 @@ export default async function MonthSummaryPage({
     employeeList[0] ??
     null;
 
-  const [{ data: attendanceRaw }, { data: holidays }] = await Promise.all([
+  const [{ data: attendanceRaw }, { data: holidays }, { data: approvedLeavesRaw }] = await Promise.all([
     employee
       ? supabase
           .from("attendance")
@@ -93,10 +94,40 @@ export default async function MonthSummaryPage({
       .or(`company_id.eq.${selectedCompanyId},company_id.is.null`)
       .gte("holiday_date", monthStart)
       .lte("holiday_date", monthEnd),
+    // 2026-12-15 — approved leave fills days with no attendance row so they
+    // show Leave instead of Absent; pending leave shows Leave Pending. Rejected
+    // leave is excluded so normal attendance rules apply.
+    employee
+      ? supabase
+          .from("leave_requests")
+          .select("from_date, to_date, status")
+          .eq("employee_id", employee.id)
+          .in("status", ["Approved", "Pending"])
+          .lte("from_date", monthEnd)
+          .gte("to_date", monthStart)
+      : Promise.resolve({ data: [] as { from_date: string; to_date: string; status: string }[] }),
   ]);
 
   const attendanceByDate = new Map<string, AttendanceRow>();
   for (const r of (attendanceRaw ?? []) as AttendanceRow[]) attendanceByDate.set(r.attendance_date, r);
+  const pendingLeaveDates = new Set<string>();
+  for (const lv of approvedLeavesRaw ?? []) {
+    for (let d = lv.from_date; d <= lv.to_date && d <= monthEnd; d = new Date(Date.parse(d + "T00:00:00Z") + 86400000).toISOString().slice(0, 10)) {
+      if (d < monthStart) continue;
+      if (lv.status === "Approved" && !attendanceByDate.has(d)) {
+        attendanceByDate.set(d, {
+          employee_id: employee!.id,
+          attendance_date: d,
+          punch_in: null,
+          punch_out: null,
+          work_hours: null,
+          status: "Leave",
+        });
+      } else if (lv.status === "Pending") {
+        pendingLeaveDates.add(d);
+      }
+    }
+  }
 
   const weeklyOffDays = (selectedCompany?.weekly_off_days as number[] | undefined) ?? [0];
   const holidayDates = new Set((holidays ?? []).map((h) => h.holiday_date));
@@ -111,11 +142,12 @@ export default async function MonthSummaryPage({
         todayStr: today,
         joinDate: employee.date_of_joining,
         leaveDate: employee.date_of_leaving ?? null,
+        pendingLeaveDates,
       })
     : [];
 
   const counts: Record<DayCategory, number> = {
-    Holiday: 0, "Week Off": 0, Present: 0, Late: 0, "Half Day": 0, Leave: 0, Absent: 0, Future: 0,
+    Holiday: 0, "Week Off": 0, Present: 0, Late: 0, "Half Day": 0, Leave: 0, "Leave Pending": 0, Absent: 0, Future: 0,
   };
   let workHours = 0;
   for (const d of days) {

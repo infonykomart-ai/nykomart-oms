@@ -5,6 +5,7 @@ import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, computeMonthlyPayroll } from "@/lib/attendance/payroll";
+import { expandApprovedLeaveDates, type ApprovedLeaveRange } from "@/lib/attendance/leave-dates";
 import { SalaryReportTable, type SalaryReportRow } from "./salary-report-table";
 
 // Salary / Attendance report (2026-08-22) — one of the 3 new report pages
@@ -51,6 +52,7 @@ export default async function SalaryReportPage({
     { data: salaryRows },
     { data: attendanceRows },
     { data: holidays },
+    { data: pendingLeaves },
     { data: salaryPaymentsThisMonth },
   ] = await Promise.all([
     tolerateMissingColumnRead((withLeaving) =>
@@ -65,6 +67,7 @@ export default async function SalaryReportPage({
     supabase.from("employee_salary").select("employee_id, monthly_salary, allowed_leaves_per_month, effective_from").order("effective_from", { ascending: false }),
     supabase.from("attendance").select("employee_id, attendance_date, status").eq("company_id", companyId).gte("attendance_date", monthStart).lte("attendance_date", monthEnd),
     supabase.from("holidays").select("holiday_date").or(`company_id.eq.${companyId},company_id.is.null`).gte("holiday_date", monthStart).lte("holiday_date", monthEnd),
+    supabase.from("leave_requests").select("employee_id, from_date, to_date").eq("company_id", companyId).eq("status", "Pending").lte("from_date", monthEnd).gte("to_date", monthStart),
     finSupabase.from("salary_payments").select("employee_id, net_paid_amount, payment_date").eq("company_id", companyId).eq("pay_month", monthStart),
   ]);
 
@@ -82,6 +85,11 @@ export default async function SalaryReportPage({
     rowsByEmployee.get(r.employee_id)!.set(r.attendance_date, { status: r.status });
   }
   const daysThisMonth = daysInMonth(year, month);
+  const pendingLeaveDatesByEmployee = expandApprovedLeaveDates(
+    (pendingLeaves ?? []) as ApprovedLeaveRange[],
+    monthStart,
+    monthEnd
+  );
   const paidByEmployee = new Map((salaryPaymentsThisMonth ?? []).map((p) => [p.employee_id, { net_paid_amount: Number(p.net_paid_amount), payment_date: p.payment_date }]));
 
   const rows: SalaryReportRow[] = (teamEmployees ?? []).map((e) => {
@@ -95,6 +103,7 @@ export default async function SalaryReportPage({
       todayStr: today,
       joinDate: e.date_of_joining,
       leaveDate: e.date_of_leaving ?? null,
+      pendingLeaveDates: pendingLeaveDatesByEmployee.get(e.id) ?? new Set<string>(),
     });
     // Same calculate-everything function as the Salary page + Pay Salary
     // action, so Sunday/holiday extra duty and the no-leave bonus can never

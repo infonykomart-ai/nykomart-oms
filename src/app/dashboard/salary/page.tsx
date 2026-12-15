@@ -4,6 +4,7 @@ import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, computeMonthlyPayroll } from "@/lib/attendance/payroll";
+import { expandApprovedLeaveDates, type ApprovedLeaveRange } from "@/lib/attendance/leave-dates";
 import { computeCtcBreakdown } from "@/lib/attendance/statutory";
 import Link from "next/link";
 import { SalaryHistory, type SalaryHistoryRow } from "./salary-history";
@@ -52,6 +53,7 @@ export default async function SalaryPage({
     { data: salaryRows },
     { data: attendanceRows },
     { data: holidays },
+    { data: pendingLeaves },
     { data: companyProfile },
     { data: parties },
     { data: employeesForNames },
@@ -83,6 +85,8 @@ export default async function SalaryPage({
       .gte("attendance_date", monthStart)
       .lte("attendance_date", monthEnd),
     supabase.from("holidays").select("holiday_date").or(`company_id.eq.${selectedCompanyId},company_id.is.null`).gte("holiday_date", monthStart).lte("holiday_date", monthEnd),
+    // 2026-12-15 — pending leave is neither Approved leave nor Absent.
+    supabase.from("leave_requests").select("employee_id, from_date, to_date").eq("company_id", selectedCompanyId).eq("status", "Pending").lte("from_date", monthEnd).gte("to_date", monthStart),
     supabase.from("company_profiles").select("bank_name, account_no").eq("company_id", selectedCompanyId).maybeSingle(),
     supabase.from("parties").select("id, name").order("name"),
     // Not filtered to active-only — an advance/payment/ledger row can
@@ -137,6 +141,11 @@ export default async function SalaryPage({
     rowsByEmployee.get(r.employee_id)!.set(r.attendance_date, { status: r.status, leave_type_id: r.leave_type_id, leave_unpaid: r.leave_unpaid });
   }
   const daysThisMonth = daysInMonth(year, month);
+  const pendingLeaveDatesByEmployee = expandApprovedLeaveDates(
+    (pendingLeaves ?? []) as ApprovedLeaveRange[],
+    monthStart,
+    monthEnd
+  );
 
   const payroll = (teamEmployees ?? []).map((e) => {
     const salary = salaryAsOf.get(e.id);
@@ -149,6 +158,7 @@ export default async function SalaryPage({
       todayStr: today,
       joinDate: e.date_of_joining,
       leaveDate: e.date_of_leaving ?? null,
+      pendingLeaveDates: pendingLeaveDatesByEmployee.get(e.id) ?? new Set<string>(),
     });
     // 2026-10-17 — one shared calculation (src/lib/attendance/payroll.ts's
     // computeMonthlyPayroll) for base salary + Sunday/holiday extra-duty pay

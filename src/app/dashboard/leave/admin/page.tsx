@@ -2,6 +2,7 @@ import { requireCapability } from "@/lib/auth/require-capability";
 import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
 import { addDaysToDateStr, istDateFromInstant, todayIST } from "@/lib/attendance/ist-date";
 import { computeLeaveBalance } from "@/lib/attendance/leave-balance";
+import { leaveRequestAttendanceNote } from "@/lib/attendance/day-status";
 import { LeaveApprovalRow, type CoverageRow } from "./leave-approval-row";
 import { LeaveRequestForm } from "../leave-request-form";
 import { LeaveTypesPanel } from "./leave-types-panel";
@@ -26,7 +27,7 @@ export default async function LeaveAdminPage({
   const finSupabase = createServiceRoleClient();
   const sp = await searchParams;
 
-  const { data: companies } = await supabase.from("companies").select("id, name").in("id", admin.companyIds);
+  const { data: companies } = await supabase.from("companies").select("id, name, weekly_off_days").in("id", admin.companyIds);
   const selectedCompanyId =
     typeof sp.company === "string" && admin.companyIds.includes(sp.company) ? sp.company : admin.currentCompanyId;
 
@@ -41,7 +42,7 @@ export default async function LeaveAdminPage({
   // PostgREST failed the whole query and the page rendered "No leave requests
   // for this company yet." over real data. Read through the tolerant helper
   // instead — every request shows either way (see ../leave-queries.ts).
-  const [{ rows: requests, audit: auditColumns, error: requestsError, approver: approverColumn }, { data: teamEmployees }, { data: stores }, { data: leaveTypesRaw }, { approvers: currentApprovers, available: approversAvailable, error: approversError }] = await Promise.all([
+  const [{ rows: requests, audit: auditColumns, error: requestsError, approver: approverColumn }, { data: teamEmployees }, { data: stores }, { data: leaveTypesRaw }, { approvers: currentApprovers, available: approversAvailable, error: approversError }, { data: leaveCalendarHolidays }] = await Promise.all([
     fetchLeaveRequests(finSupabase, { companyId: selectedCompanyId, limit: 100 }),
     supabase.from("employees").select("id, name, date_of_joining").eq("company_id", selectedCompanyId).eq("active", true).order("name"),
     supabase.from("stores").select("id, name").eq("company_id", selectedCompanyId).order("name"),
@@ -56,6 +57,12 @@ export default async function LeaveAdminPage({
     // 2026-10-19 — who is currently a leave approver for this company, so the
     // panel below can offer add/remove. Empty when the migration hasn't run.
     fetchLeaveApprovers(finSupabase, selectedCompanyId),
+    supabase
+      .from("holidays")
+      .select("holiday_date")
+      .or(`company_id.eq.${selectedCompanyId},company_id.is.null`)
+      .gte("holiday_date", yearStart)
+      .lte("holiday_date", yearEnd),
   ]);
 
   // accrual_frequency is a plain `text` column (no DB-level enum), so
@@ -441,6 +448,14 @@ export default async function LeaveAdminPage({
             events={eventsByRequest.get(r.id) ?? []}
             today={today}
             leaveTypeName={r.leave_type_id ? leaveTypeName.get(r.leave_type_id) ?? null : null}
+            attendanceNote={leaveRequestAttendanceNote({
+              status: r.status,
+              fromDate: r.from_date,
+              toDate: r.to_date,
+              weeklyOffDays:
+                ((companies ?? []).find((c) => c.id === selectedCompanyId)?.weekly_off_days as number[] | undefined) ?? [0],
+              holidayDates: new Set((leaveCalendarHolidays ?? []).map((h) => h.holiday_date)),
+            })}
             employees={teamEmployees ?? []}
             stores={stores ?? []}
             coverage={coverageByRequest.get(r.id) ?? []}

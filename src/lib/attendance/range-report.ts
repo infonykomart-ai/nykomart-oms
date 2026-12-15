@@ -32,6 +32,7 @@
 //     There is no COFF state in DayCategory by design; this report is the
 //     whole representation of the concept.
 import { categorizeMonth, type DayCategory } from "./payroll";
+import { dayCategoryLabel } from "./day-status";
 import { expectedWorkMinutesForPunchIn } from "./work-hours";
 import { istDayOfWeek } from "./ist-date";
 // 2026-10-19 — "koi bhi entry ho ... uska time and date aani chahiye": the
@@ -152,6 +153,7 @@ export function buildRangeReport({
   leaveTypeNamesById = new Map<string, string>(),
   leaveRequestsByEmployee = new Map<string, RangeLeaveRequest[]>(),
   approvedLeaveDatesByEmployee = new Map<string, Set<string>>(),
+  pendingLeaveDatesByEmployee = new Map<string, Set<string>>(),
 }: {
   reportKey: RangeReportKey;
   startDate: string; // YYYY-MM-DD, inclusive
@@ -171,6 +173,8 @@ export function buildRangeReport({
    * days per employee. A leave day with no attendance row is Leave, not Absent,
    * in every report that classifies days. */
   approvedLeaveDatesByEmployee?: Map<string, Set<string>>;
+  /** 2026-12-15 — pending leave days (not approved, not Absent). */
+  pendingLeaveDatesByEmployee?: Map<string, Set<string>>;
 }): { columns: ReportColumnDef[]; rows: ReportRow[] } {
   const byEmployeeDate = new Map<string, Map<string, AttendanceRow>>();
   for (const row of attendanceRows) {
@@ -214,6 +218,7 @@ export function buildRangeReport({
     // row, so the day engine says Leave instead of Absent. A real attendance
     // row (a punch, or a manual status) still wins.
     const leaveDates = approvedLeaveDatesByEmployee.get(emp.id) ?? new Set<string>();
+    const pendingLeaveDates = pendingLeaveDatesByEmployee.get(emp.id) ?? new Set<string>();
 
     // Every in-range day for this employee, classified by the shared engine.
     const days: { date: string; category: DayCategory }[] = [];
@@ -231,6 +236,7 @@ export function buildRangeReport({
         todayStr,
         joinDate: emp.date_of_joining,
         leaveDate: emp.date_of_leaving ?? null,
+        pendingLeaveDates,
       });
       for (const d of categorized) {
         if (d.date >= startDate && d.date <= endDate) days.push({ date: d.date, category: d.category });
@@ -239,7 +245,7 @@ export function buildRangeReport({
 
     if (reportKey === "performance") {
       const counts: Record<DayCategory, number> = {
-        Holiday: 0, "Week Off": 0, Present: 0, Late: 0, "Half Day": 0, Leave: 0, Absent: 0, Future: 0,
+        Holiday: 0, "Week Off": 0, Present: 0, Late: 0, "Half Day": 0, Leave: 0, "Leave Pending": 0, Absent: 0, Future: 0,
       };
       let workHours = 0;
       let otMinutes = 0;
@@ -262,6 +268,7 @@ export function buildRangeReport({
         late: counts.Late,
         half_day: counts["Half Day"],
         leave: counts.Leave,
+        leave_pending: counts["Leave Pending"],
         absent: counts.Absent,
         holiday: counts.Holiday,
         week_off: counts["Week Off"],
@@ -457,7 +464,7 @@ export function buildRangeReport({
           employee: emp.name,
           employee_code: emp.employee_code,
           company: emp.company_name,
-          status: d.category,
+          status: dayCategoryLabel(d.category, d.date),
           punch_in: istTimeLabel(att?.punch_in ?? null),
           punch_out: istTimeLabel(att?.punch_out ?? null),
           work_hours: att?.work_hours ?? null,
@@ -471,7 +478,7 @@ export function buildRangeReport({
           date: fmtDate(d.date),
           employee: emp.name,
           employee_code: emp.employee_code,
-          status: d.category,
+          status: dayCategoryLabel(d.category, d.date),
           punch_in: istTimeLabel(att?.punch_in ?? null),
           punch_out: istTimeLabel(att?.punch_out ?? null),
           work_hours: att?.work_hours ?? null,
@@ -482,7 +489,7 @@ export function buildRangeReport({
           date: fmtDate(d.date),
           employee: emp.name,
           company: emp.company_name,
-          status: d.category,
+          status: dayCategoryLabel(d.category, d.date),
           punch_in: istTimeLabel(att?.punch_in ?? null),
           punch_out: istTimeLabel(att?.punch_out ?? null),
           work_hours: att?.work_hours ?? null,
@@ -547,7 +554,7 @@ export function buildRangeReport({
           employee_code: emp.employee_code,
           department: emp.department,
           company: emp.company_name,
-          status: d.category,
+          status: dayCategoryLabel(d.category, d.date),
           location,
           punch_in: istTimeLabel(att.punch_in ?? null),
           punch_out: istTimeLabel(att.punch_out ?? null),
@@ -627,7 +634,7 @@ function rangeColumnsFor(reportKey: RangeReportKey): ReportColumnDef[] {
       return [
         { key: "employee", label: "Employee" }, { key: "employee_code", label: "Code" }, { key: "department", label: "Department" }, { key: "company", label: "Company" },
         { key: "present", label: "Present" }, { key: "late", label: "Late" }, { key: "half_day", label: "Half Day" },
-        { key: "leave", label: "Leave" }, { key: "absent", label: "Absent" }, { key: "holiday", label: "Holiday" },
+        { key: "leave", label: "Leave" }, { key: "leave_pending", label: "Leave Pending" }, { key: "absent", label: "Absent" }, { key: "holiday", label: "Holiday" },
         { key: "week_off", label: "Week Off" }, { key: "work_hours", label: "Work Hrs" }, { key: "ot_hours", label: "OT Hrs" },
       ];
     case "present":

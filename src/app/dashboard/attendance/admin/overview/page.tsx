@@ -17,6 +17,7 @@ import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import type { EmployeeRow } from "@/lib/db/employee-row";
 import { datesInMonth, daysInMonth, istDayOfWeek, todayIST } from "@/lib/attendance/ist-date";
 import { categorizeMonth, type DayCategory } from "@/lib/attendance/payroll";
+import { expandApprovedLeaveDates, type ApprovedLeaveRange } from "@/lib/attendance/leave-dates";
 import { BarChart, DonutChart, type BarDatum, type DonutDatum } from "@/components/simple-charts";
 
 type Tone = "blue" | "green" | "amber" | "red" | "sky" | "purple" | "orange" | "slate" | "pink";
@@ -77,7 +78,7 @@ export default async function AttendanceOverviewPage({
   const selectedCompany = companies.find((c) => c.id === selectedCompanyId) ?? companies[0];
   const weeklyOffDays = (selectedCompany?.weekly_off_days as number[] | null) ?? [];
 
-  const [{ data: activeEmp }, { data: inactiveRows }, { data: todayRows }, { data: monthRows }, { data: companyHolidays }, { data: globalHolidays }] =
+  const [{ data: activeEmp }, { data: inactiveRows }, { data: todayRows }, { data: monthRows }, { data: companyHolidays }, { data: globalHolidays }, { data: leaveRows }] =
     await Promise.all([
       tolerateMissingColumnRead((withLeaving) =>
         supabase
@@ -110,6 +111,14 @@ export default async function AttendanceOverviewPage({
         .is("company_id", null)
         .gte("holiday_date", `${month}-01` < today ? `${month}-01` : today)
         .lte("holiday_date", monthEnd > today ? monthEnd : today),
+      // 2026-12-15 — approved/pending leave for the calendar engine.
+      supabase
+        .from("leave_requests")
+        .select("employee_id, from_date, to_date, status")
+        .eq("company_id", selectedCompanyId)
+        .in("status", ["Approved", "Pending"])
+        .lte("from_date", monthEnd > today ? monthEnd : today)
+        .gte("to_date", `${month}-01` < today ? `${month}-01` : today),
     ]);
 
   const employees = activeEmp ?? [];
@@ -129,6 +138,22 @@ export default async function AttendanceOverviewPage({
   }
   const todayStatusByEmployee = new Map<string, string | null>();
   for (const r of todayRows ?? []) todayStatusByEmployee.set(r.employee_id, r.status);
+  const leaveRowsTyped = (leaveRows ?? []) as (ApprovedLeaveRange & { status: string })[];
+  const approvedLeaveDatesByEmployee = expandApprovedLeaveDates(
+    leaveRowsTyped.filter((l) => l.status === "Approved"),
+    `${month}-01`,
+    monthEnd
+  );
+  const pendingLeaveDatesByEmployee = expandApprovedLeaveDates(
+    leaveRowsTyped.filter((l) => l.status === "Pending"),
+    `${month}-01`,
+    monthEnd
+  );
+  for (const [employeeId, dates] of approvedLeaveDatesByEmployee) {
+    const map = rowsByEmployee.get(employeeId) ?? new Map<string, { status: string | null }>();
+    for (const day of dates) if (!map.has(day)) map.set(day, { status: "Leave" });
+    rowsByEmployee.set(employeeId, map);
+  }
 
   // ── Cards + donut: ALWAYS today, classified with the exact same
   // precedence categorizeMonth() uses (explicit status > holiday >
@@ -160,6 +185,7 @@ export default async function AttendanceOverviewPage({
       todayStr: today,
       joinDate: emp.date_of_joining,
       leaveDate: emp.date_of_leaving ?? null,
+      pendingLeaveDates: pendingLeaveDatesByEmployee.get(emp.id) ?? new Set<string>(),
     });
     for (const d of categorized) {
       if ((d.category === "Present" || d.category === "Late") && presentPerDate.has(d.date)) {

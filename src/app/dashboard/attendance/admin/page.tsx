@@ -3,9 +3,10 @@ import { createClient, createServiceRoleClient, createServiceRoleClientUnchecked
 import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import type { EmployeeRow } from "@/lib/db/employee-row";
 import { AutoRefresh } from "@/components/auto-refresh";
-import { todayIST, addDaysToDateStr, daysInMonth } from "@/lib/attendance/ist-date";
+import { todayIST, addDaysToDateStr, daysInMonth, istDayOfWeek } from "@/lib/attendance/ist-date";
 import { expandApprovedLeaveDates, type ApprovedLeaveRange } from "@/lib/attendance/leave-dates";
 import { categorizeMonth, summarizeCategories } from "@/lib/attendance/payroll";
+import { computeDayStatus } from "@/lib/attendance/day-status";
 import { formatDuration, liveElapsedSeconds, liveElapsedSecondsForToday } from "@/lib/attendance/timer";
 import { shortReportText } from "@/lib/reports/short-text";
 import { EXPECTED_WORK_MINUTES, OFFICE_START_LABEL, OFFICE_END_LABEL, formatHM, compareToExpected, expectedWorkMinutesForPunchIn, type WorkHoursVerdict } from "@/lib/attendance/work-hours";
@@ -221,12 +222,12 @@ export default async function AttendanceAdminPage({
     // team table must not count it as Absent (and Sunday stays Week Off).
     supabase
       .from("leave_requests")
-      .select("employee_id, from_date, to_date")
+      .select("employee_id, from_date, to_date, status")
       .eq("company_id", selectedCompanyId)
-      .eq("status", "Approved")
+      .in("status", ["Approved", "Pending"])
       .lte("from_date", monthEnd)
       .gte("to_date", monthStart)
-      .returns<{ employee_id: string; from_date: string; to_date: string }[]>(),
+      .returns<{ employee_id: string; from_date: string; to_date: string; status: string }[]>(),
   ]);
 
   const employeeName = new Map((teamEmployees ?? []).map((e) => [e.id, e.name]));
@@ -277,15 +278,19 @@ export default async function AttendanceAdminPage({
   // Approved leave fills the days that have no attendance row (a real row, a
   // punch or a manual status, still wins). Same shared helper as the Daily
   // Report, so both screens expand a leave the same way.
-  for (const [employeeId, dates] of expandApprovedLeaveDates(
-    (approvedLeaves ?? []) as ApprovedLeaveRange[],
-    monthStart,
-    monthEnd
-  )) {
+  const approvedLeavesOnly = ((approvedLeaves ?? []) as (ApprovedLeaveRange & { status: string })[]).filter(
+    (l) => l.status === "Approved"
+  );
+  for (const [employeeId, dates] of expandApprovedLeaveDates(approvedLeavesOnly, monthStart, monthEnd)) {
     const map = rowsByEmployee.get(employeeId) ?? new Map<string, { status: string | null }>();
     for (const day of dates) if (!map.has(day)) map.set(day, { status: "Leave" });
     rowsByEmployee.set(employeeId, map);
   }
+  const pendingLeaveDatesByEmployee = expandApprovedLeaveDates(
+    ((approvedLeaves ?? []) as (ApprovedLeaveRange & { status: string })[]).filter((l) => l.status === "Pending"),
+    monthStart,
+    monthEnd
+  );
 
   const teamSummary = (teamEmployees ?? []).map((e) => {
     const days = categorizeMonth({
@@ -297,6 +302,7 @@ export default async function AttendanceAdminPage({
       todayStr: today,
       joinDate: e.date_of_joining,
       leaveDate: e.date_of_leaving ?? null,
+      pendingLeaveDates: pendingLeaveDatesByEmployee.get(e.id) ?? new Set<string>(),
     });
     return { employee: e, summary: summarizeCategories(days) };
   });
@@ -460,9 +466,25 @@ export default async function AttendanceAdminPage({
       .map(({ employee: e, summary: s }) => {
         const isOrderEntry = orderEntryRoleIds.has(e.role_id);
         const empMinutesByDate = minutesByEmployeeDate.get(e.id) ?? new Map<string, number>();
-        const verdicts: WorkHoursVerdict[] = Array.from(empMinutesByDate.entries()).map(([date, mins]) =>
-          compareToExpected(mins, expectedWorkMinutesForPunchIn(punchInByEmployeeDate.get(`${e.id}|${date}`) ?? null)).verdict
-        );
+        // 2026-12-15 — only working days count for work efficiency: weekly
+        // offs, holidays, approved leave days and zero-work days are excluded.
+        const empLeaveDates = expandApprovedLeaveDates(
+          ((approvedLeaves ?? []) as ApprovedLeaveRange[]).filter((l) => l.employee_id === e.id),
+          monthStart,
+          monthEnd
+        ).get(e.id) ?? new Set<string>();
+        const verdicts: WorkHoursVerdict[] = Array.from(empMinutesByDate.entries())
+          .filter(([date, mins]) => {
+            if (mins <= 0) return false;
+            if (weeklyOffDays.includes(istDayOfWeek(date))) return false;
+            if (holidayDates.has(date)) return false;
+            if (empLeaveDates.has(date)) return false;
+            if (rowsByEmployee.get(e.id)?.get(date)?.status === "Leave") return false;
+            return true;
+          })
+          .map(([date, mins]) =>
+            compareToExpected(mins, expectedWorkMinutesForPunchIn(punchInByEmployeeDate.get(`${e.id}|${date}`) ?? null)).verdict
+          );
         const workingDays = s.Present + s.Late + s["Half Day"];
 
         const attendance = attendanceScore(s);
@@ -584,7 +606,7 @@ export default async function AttendanceAdminPage({
   const perfRangeFromIso = new Date(Date.parse(`${perfFrom}T00:00:00+05:30`)).toISOString();
   const perfRangeToIso = new Date(Date.parse(`${addDaysToDateStr(perfTo, 1)}T00:00:00+05:30`)).toISOString();
   const perfUnchecked = createServiceRoleClientUnchecked();
-  const [{ data: perfSessions }, { data: perfBreakRows }, { data: perfAttendanceRows }] = perfEmployeeId
+  const [{ data: perfSessions }, { data: perfBreakRows }, { data: perfAttendanceRows }, { data: perfHolidays }, { data: perfLeaveReqs }, { data: perfLeaveTypes }] = perfEmployeeId
     ? await Promise.all([
         perfUnchecked
           .from("employee_work_sessions")
@@ -600,23 +622,42 @@ export default async function AttendanceAdminPage({
           .lt("started_at", perfRangeToIso),
         // 2026-12-05 — each day's own punch in/out: a session left open
         // overnight is clipped in from midnight otherwise, which credited
-        // yesterday's tab as today's work (11h 35m before the punch in).
+        // yesterday's tab as today's work (11h 35m before punch in).
         supabase
           .from("attendance")
-          .select("attendance_date, punch_in, punch_out")
+          .select("attendance_date, punch_in, punch_out, status")
           .eq("employee_id", perfEmployeeId)
           .gte("attendance_date", perfFrom)
           .lte("attendance_date", perfTo),
+        // 2026-12-15 — day type needs the calendar: holidays, approved/pending
+        // leave and leave-type names, so Sundays and leave days are never
+        // graded as short working days.
+        supabase
+          .from("holidays")
+          .select("holiday_date, name")
+          .or(`company_id.eq.${selectedCompanyId},company_id.is.null`)
+          .gte("holiday_date", perfFrom)
+          .lte("holiday_date", perfTo),
+        supabase
+          .from("leave_requests")
+          .select("from_date, to_date, status, leave_type_id")
+          .eq("employee_id", perfEmployeeId)
+          .in("status", ["Approved", "Pending"])
+          .lte("from_date", perfTo)
+          .gte("to_date", perfFrom),
+        supabase.from("leave_types").select("id, name, code").eq("company_id", selectedCompanyId),
       ])
-    : [{ data: null }, { data: null }, { data: null }];
+    : [{ data: null }, { data: null }, { data: null }, { data: null }, { data: null }, { data: null }];
 
   const perfBoundsByDate = new Map<string, { from: number; to: number }>();
   // 2026-12-05 — that day's own punch in, for the Expected column below.
   const perfPunchInByDate = new Map<string, string | null>();
+  const perfAttendanceStatusByDate = new Map<string, string | null>();
   for (const row of perfAttendanceRows ?? []) {
     const dayStart = Date.parse(`${row.attendance_date}T00:00:00+05:30`);
     if (!Number.isFinite(dayStart)) continue;
     perfPunchInByDate.set(row.attendance_date, row.punch_in);
+    perfAttendanceStatusByDate.set(row.attendance_date, row.status);
     perfBoundsByDate.set(
       row.attendance_date,
       attendanceDayBounds({
@@ -670,6 +711,26 @@ export default async function AttendanceAdminPage({
   const perfDates = Array.from(
     new Set([...perfDailyMinutes.keys(), ...perfTaskTotals.taskTimeByDate.keys()])
   ).sort().reverse();
+
+  // 2026-12-15 — centralized day status for this employee's range: approved
+  // leave > weekly off/Sunday > holiday > actual attendance.
+  const perfHolidayName = new Map((perfHolidays ?? []).map((h) => [h.holiday_date as string, h.name as string]));
+  const perfLeaveTypeName = new Map(
+    (perfLeaveTypes ?? []).map((t) => [t.id as string, t.code ? `${t.name} (${t.code})` : (t.name as string)])
+  );
+  const perfApprovedLeave = new Map<string, string>();
+  const perfPendingLeave = new Set<string>();
+  for (const req of perfLeaveReqs ?? []) {
+    const typeName = req.leave_type_id ? perfLeaveTypeName.get(req.leave_type_id) ?? "" : "";
+    for (let d = req.from_date; d <= req.to_date; d = addDaysToDateStr(d, 1)) {
+      if (req.status === "Approved") {
+        if (!perfApprovedLeave.has(d)) perfApprovedLeave.set(d, typeName);
+      } else {
+        perfPendingLeave.add(d);
+      }
+    }
+  }
+  const perfWeekOffDays = weeklyOffDays;
 
   // 2026-12-04c — Days Worked now counts days with submitted reports,
   // not just days with sessions. A day with sessions but no submitted
@@ -910,6 +971,7 @@ export default async function AttendanceAdminPage({
                 <th className={thClass}>Late</th>
                 <th className={thClass}>Half Day</th>
                 <th className={thClass}>Leave</th>
+                <th className={thClass}>Leave Pending</th>
                 <th className={thClass}>Absent</th>
                 <th className={thClass}>Holiday</th>
                 <th className={thClass}>Week Off</th>
@@ -923,13 +985,14 @@ export default async function AttendanceAdminPage({
                   <td className={numTdClass}><Pill tone="amber">{summary.Late}</Pill></td>
                   <td className={numTdClass}><Pill tone="amber">{summary["Half Day"]}</Pill></td>
                   <td className={numTdClass}><Pill tone="sky">{summary.Leave}</Pill></td>
+                  <td className={numTdClass}><Pill tone="amber">{summary["Leave Pending"]}</Pill></td>
                   <td className={numTdClass}><Pill tone="red">{summary.Absent}</Pill></td>
                   <td className={numTdClass}><Pill tone="purple">{summary.Holiday}</Pill></td>
                   <td className={numTdClass}><Pill tone="slate">{summary["Week Off"]}</Pill></td>
                 </tr>
               ))}
               {teamSummary.length === 0 && (
-                <tr><td colSpan={8} className={emptyRowClass}>No active employees in this company.</td></tr>
+                <tr><td colSpan={9} className={emptyRowClass}>No active employees in this company.</td></tr>
               )}
             </tbody>
           </table>
@@ -1241,32 +1304,42 @@ export default async function AttendanceAdminPage({
                     // 2026-12-05 — graded against the target that begins at
                     // this day's own punch in, same as the employee's card.
                     const expectedMins = expectedWorkMinutesForPunchIn(perfPunchInByDate.get(d) ?? null);
-                    const cmp = compareToExpected(gradedMins, expectedMins);
+                    const dayStatus = computeDayStatus({
+                      date: d,
+                      todayStr: today,
+                      weeklyOffDays: perfWeekOffDays,
+                      holidayName: perfHolidayName.get(d) ?? null,
+                      isApprovedLeave: perfApprovedLeave.has(d),
+                      approvedLeaveTypeName: perfApprovedLeave.get(d) ?? null,
+                      isPendingLeave: perfPendingLeave.has(d),
+                      attendanceStatus: perfAttendanceStatusByDate.get(d) ?? null,
+                      workedMinutes: gradedMins,
+                      expectedMinutes: expectedMins,
+                    });
+                    const workedOnOffDay = dayStatus.key === "weekly_off" && (gradedMins > 0 || mins > 0);
                     return (
                       <tr key={d} className={tbodyRowClass}>
                         <td className={`${tdClass} font-medium text-slate-800`}>{d}</td>
                         <td className={`${numTdClass} font-medium text-slate-900`}>{formatHM(taskMins)}</td>
                         <td className={`${numTdClass} font-medium text-amber-700`}>{formatHM(mins)}</td>
-                        <td className={`${numTdClass} text-slate-400`}>{formatHM(expectedMins)}</td>
+                        <td className={`${numTdClass} text-slate-400`}>{formatHM(dayStatus.expectedMinutes)}</td>
                         <td className={tdClass}>
                           <Pill
                             tone={
-                              cmp.verdict === "anomaly"
-                                ? "redSolid"
-                                : cmp.verdict === "short"
-                                  ? "red"
-                                  : cmp.verdict === "on-track"
+                              dayStatus.key === "short" || dayStatus.key === "absent"
+                                ? "red"
+                                : dayStatus.key === "on_leave" || dayStatus.key === "leave_pending" || dayStatus.key === "weekly_off" || dayStatus.key === "holiday"
+                                  ? "slate"
+                                  : dayStatus.key === "on_track"
                                     ? "amber"
                                     : "green"
                             }
                           >
-                            {cmp.verdict === "anomaly"
-                              ? `🚨 ${formatHM(gradedMins)} — check entries`
-                              : cmp.verdict === "short"
-                                ? `${formatHM(Math.abs(cmp.deltaMinutes))} short`
-                                : cmp.verdict === "on-track"
-                                  ? "On track"
-                                  : `+${formatHM(cmp.deltaMinutes)}`}
+                            {dayStatus.key === "short"
+                              ? `${formatHM(dayStatus.shortMinutes)} short`
+                              : dayStatus.key === "extra_time"
+                                ? `+${formatHM(dayStatus.extraMinutes)}`
+                                : `${dayStatus.label}${workedOnOffDay ? ` · ${formatHM(gradedMins)} worked` : ""}`}
                           </Pill>
                         </td>
                       </tr>

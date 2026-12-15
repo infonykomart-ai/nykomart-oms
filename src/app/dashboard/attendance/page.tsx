@@ -4,6 +4,7 @@ import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, addDaysToDateStr, daysInMonth, datesInMonth, istDayOfWeek } from "@/lib/attendance/ist-date";
 import { categorizeMonth, summarizeCategories, type DayCategory } from "@/lib/attendance/payroll";
+import { computeDayStatus } from "@/lib/attendance/day-status";
 import { carryOverPendingDailyLogs } from "@/lib/attendance/carry-over";
 import { materializeWorkPlanTemplatesForToday } from "@/lib/attendance/work-plan-templates";
 import { formatDuration, formatISTTime } from "@/lib/attendance/timer";
@@ -40,6 +41,7 @@ const CATEGORY_BADGE: Record<DayCategory, string> = {
   Late: "bg-amber-100 text-amber-700",
   "Half Day": "bg-amber-100 text-amber-700",
   Leave: "bg-sky-100 text-sky-700",
+  "Leave Pending": "bg-amber-50 text-amber-700",
   Absent: "bg-red-100 text-red-700",
   Holiday: "bg-purple-100 text-purple-700",
   "Week Off": "bg-slate-100 text-slate-500",
@@ -335,12 +337,13 @@ export default async function AttendancePage({
         .eq("scope", "employee")
         .eq("employee_id", employee.id)
         .order("sort_order"),
-      // Approved leave only — a Pending request never blocks a report.
+      // Approved leave plus Pending requests for this month — a Pending
+      // request never blocks a report, it only labels the day Leave Pending.
       supabase
         .from("leave_requests")
         .select("id, from_date, to_date, status, reason")
         .eq("employee_id", employee.id)
-        .eq("status", "Approved")
+        .in("status", ["Approved", "Pending"])
         .lte("from_date", monthEndDate)
         .gte("to_date", monthStart),
     ]);
@@ -348,6 +351,26 @@ export default async function AttendancePage({
   const attendanceByDate = new Map((monthRows ?? []).map((r) => [r.attendance_date, { status: r.status }]));
   const holidayDates = new Set((holidays ?? []).map((h) => h.holiday_date));
   const weeklyOffDays = (company?.weekly_off_days as number[] | undefined) ?? [0];
+  const approvedLeavesList = (approvedLeaves ?? []).filter((lv) => lv.status === "Approved");
+  const pendingLeaveRequests = (approvedLeaves ?? []).filter((lv) => lv.status === "Pending");
+  // Approved leave days of this month, filled in BEFORE categorizing, so a
+  // leave day with no attendance row shows as Leave instead of Absent. A real
+  // attendance row (someone who punched in on leave) still wins.
+  const leaveDates = new Set<string>();
+  for (const lv of approvedLeavesList) {
+    for (let d = lv.from_date; d <= lv.to_date && d <= monthEndDate; d = addDaysToDateStr(d, 1)) {
+      if (d >= monthStart) leaveDates.add(d);
+    }
+  }
+  for (const d of leaveDates) {
+    if (!attendanceByDate.has(d) && d <= today) attendanceByDate.set(d, { status: "Leave" });
+  }
+  const pendingLeaveDates = new Set<string>();
+  for (const lv of pendingLeaveRequests) {
+    for (let d = lv.from_date; d <= lv.to_date && d <= monthEndDate; d = addDaysToDateStr(d, 1)) {
+      if (d >= monthStart && d <= today) pendingLeaveDates.add(d);
+    }
+  }
   const days = categorizeMonth({
     year,
     month,
@@ -357,19 +380,8 @@ export default async function AttendancePage({
     todayStr: today,
     joinDate: emp?.date_of_joining ?? null,
     leaveDate: emp?.date_of_leaving ?? null,
+    pendingLeaveDates,
   });
-  // Approved leave days of this month, filled in BEFORE categorizing, so a
-  // leave day with no attendance row shows as Leave instead of Absent. A real
-  // attendance row (someone who punched in on leave) still wins.
-  const leaveDates = new Set<string>();
-  for (const lv of approvedLeaves ?? []) {
-    for (let d = lv.from_date; d <= lv.to_date && d <= monthEndDate; d = addDaysToDateStr(d, 1)) {
-      if (d >= monthStart) leaveDates.add(d);
-    }
-  }
-  for (const d of leaveDates) {
-    if (!attendanceByDate.has(d) && d <= today) attendanceByDate.set(d, { status: "Leave" });
-  }
 
   const summary = summarizeCategories(days);
   const holidayNameByDate = new Map((holidays ?? []).map((h) => [h.holiday_date, h.name]));
@@ -381,7 +393,8 @@ export default async function AttendancePage({
   //   weekly off / holiday → no report UNLESS the employee actually punched
   //   in today, which is exactly "Sunday ko login kiya to report dal sakta
   //   hai"; otherwise the day is marked Week Off / Holiday.
-  const todaysLeave = (approvedLeaves ?? []).find((l) => l.from_date <= today && l.to_date >= today) ?? null;
+  const todaysLeave = approvedLeavesList.find((l) => l.from_date <= today && l.to_date >= today) ?? null;
+  const todaysPendingLeave = pendingLeaveRequests.find((l) => l.from_date <= today && l.to_date >= today) ?? null;
   const punchedToday = !!todayRow?.punch_in;
   const todayIsHoliday = holidayDates.has(today);
   const todayIsWeeklyOff = weeklyOffDays.includes(istDayOfWeek(today));
@@ -393,7 +406,7 @@ export default async function AttendancePage({
   const todayStatusLabel = todaysLeave
     ? "On approved leave"
     : todayRow?.status ??
-      (todayIsHoliday ? "Holiday" : todayIsWeeklyOff ? "Weekly off" : "Not punched in yet");
+      (todayIsHoliday ? "Holiday" : todayIsWeeklyOff ? "Weekly off" : todaysPendingLeave ? "Leave Pending" : "Not punched in yet");
 
   // Kept scoped to TODAY only for every stat below (Today's Work total,
   // Incomplete Work, My Recent Reports) — unaffected by the backdate
@@ -438,7 +451,22 @@ export default async function AttendancePage({
   const todaysExpectedMinutes =
     todaysPunchInMinutes == null ? EXPECTED_WORK_MINUTES : expectedWorkMinutesFromPunchIn(todaysPunchInMinutes);
   const todaysExpectedStartLabel = todaysPunchInMinutes == null ? OFFICE_START_LABEL : formatISTTime(todayRow?.punch_in ?? null);
-  const todaysWorkHours = compareToExpected(todaysGradedMinutes, todaysExpectedMinutes);
+  // Centralized day status: approved leave / weekly off / holiday / pending
+  // leave never produce a short-hour penalty.
+  const todayDayStatus = computeDayStatus({
+    date: today,
+    todayStr: today,
+    weeklyOffDays,
+    holidayName: todayIsHoliday ? holidayNameByDate.get(today) ?? "" : null,
+    isApprovedLeave: !!todaysLeave,
+    isPendingLeave: !!todaysPendingLeave,
+    attendanceStatus: todayRow?.status ?? null,
+    workedMinutes: todaysGradedMinutes,
+    expectedMinutes: todaysExpectedMinutes,
+  });
+  const todayIsOffType = ["on_leave", "weekly_off", "holiday", "leave_pending"].includes(todayDayStatus.key);
+  const effectiveTodayExpected = todayIsOffType ? 0 : todaysExpectedMinutes;
+  const todaysWorkHours = compareToExpected(todaysGradedMinutes, effectiveTodayExpected);
 
   // 2026-09-01 — "Today's Work -> Carry Forward": Incomplete Work is
   // exactly the subset of today's (never-submitted, since Submit requires
@@ -475,9 +503,17 @@ export default async function AttendancePage({
   // month that saw a session, grouped per day into minutes ->
   // compareToExpected verdict (see monthWorkedByDay above), never the typed
   // "Time Consumed" on a report.
-  const monthVerdicts: WorkHoursVerdict[] = Array.from(monthWorkedByDay.entries()).map(([date, day]) =>
-    compareToExpected(Math.round(day.workedSeconds / 60), expectedWorkMinutesForPunchIn(monthPunchInByDate.get(date) ?? null)).verdict
-  );
+  const monthVerdicts: WorkHoursVerdict[] = Array.from(monthWorkedByDay.entries())
+    .filter(([date, day]) => {
+      if (day.workedSeconds <= 0) return false;
+      if (weeklyOffDays.includes(istDayOfWeek(date))) return false;
+      if (holidayDates.has(date)) return false;
+      if (leaveDates.has(date)) return false;
+      return true;
+    })
+    .map(([date, day]) =>
+      compareToExpected(Math.round(day.workedSeconds / 60), expectedWorkMinutesForPunchIn(monthPunchInByDate.get(date) ?? null)).verdict
+    );
   const workingDaysThisMonth = summary.Present + summary.Late + summary["Half Day"];
 
   // Order value/growth — order-entry/sales staff only (see score.ts header
@@ -777,6 +813,9 @@ export default async function AttendancePage({
                 {cat}: {summary[cat]}
               </span>
             ))}
+            <span className="rounded-full bg-sky-50 px-2.5 py-1 font-medium text-sky-700">
+              Leave Pending: {pendingLeaveRequests.length}
+            </span>
           </div>
         </div>
       </div>
@@ -838,42 +877,53 @@ export default async function AttendancePage({
         </div>
         <span
           className={`ml-auto rounded-full px-3 py-1 text-xs font-semibold ${
-            todaysWorkHours.verdict === "anomaly"
-              ? "bg-red-600 text-white"
-              : todaysWorkHours.verdict === "short"
-                ? "bg-red-100 text-red-700"
-                : todaysWorkHours.verdict === "on-track"
-                  ? "bg-amber-100 text-amber-700"
-                  : "bg-green-100 text-green-700"
+            todayIsOffType
+              ? "bg-sky-100 text-sky-700"
+              : todaysWorkHours.verdict === "anomaly"
+                ? "bg-red-600 text-white"
+                : todaysWorkHours.verdict === "short"
+                  ? "bg-red-100 text-red-700"
+                  : todaysWorkHours.verdict === "on-track"
+                    ? "bg-amber-100 text-amber-700"
+                    : "bg-green-100 text-green-700"
           }`}
         >
-          {todaysWorkHours.verdict === "anomaly"
-            ? `🚨 ${formatHM(todaysGradedMinutes)} — looks wrong, check entries`
-            : todaysWorkHours.verdict === "short"
-              ? `⚠ ${formatHM(Math.abs(todaysWorkHours.deltaMinutes))} short`
-              : todaysWorkHours.verdict === "on-track"
-                ? "On track"
-                : `+${formatHM(todaysWorkHours.deltaMinutes)} ahead`}
+          {todayIsOffType
+            ? `${todayDayStatus.label}${todaysGradedMinutes > 0 ? ` · ${formatHM(todaysGradedMinutes)} worked` : ""}`
+            : todaysWorkHours.verdict === "anomaly"
+              ? `🚨 ${formatHM(todaysGradedMinutes)} — looks wrong, check entries`
+              : todaysWorkHours.verdict === "short"
+                ? `⚠ ${formatHM(Math.abs(todaysWorkHours.deltaMinutes))} short`
+                : todaysWorkHours.verdict === "on-track"
+                  ? "On Track"
+                  : `+${formatHM(todaysWorkHours.deltaMinutes)} ahead`}
         </span>
         <div className="mt-1 flex w-full flex-wrap items-center gap-x-6 gap-y-1 border-t border-slate-100 pt-3 text-xs text-slate-600">
           <span>
-            Expected working time: <strong>{formatHM(todaysExpectedMinutes)}</strong> (from {todaysExpectedStartLabel} punch in to {OFFICE_END_LABEL}, minus lunch &amp; tea)
+            Expected working time: <strong>{formatHM(effectiveTodayExpected)}</strong>{" "}
+            {todayIsOffType
+              ? `(${todayDayStatus.label} — no expected hours)`
+              : `(from ${todaysExpectedStartLabel} punch in to ${OFFICE_END_LABEL}, minus lunch & tea)`}
           </span>
-          <span>
-            {todaysWorkHours.deltaMinutes >= 0 ? "Overtime" : "Shortfall"}:{" "}
-            <strong>{formatHM(Math.abs(todaysWorkHours.deltaMinutes))}</strong> (official vs expected)
-          </span>
-          <span className="text-slate-500">
-            Task vs session gap: <strong>{formatHM(Math.abs(todaysTaskTimeMinutes - todaysConsumedMinutes))}</strong>
-            {todaysTaskTimeMinutes > todaysConsumedMinutes
-              ? " — more reported than actual time at work, check entries"
-              : todaysTaskTimeMinutes < todaysConsumedMinutes
-                ? " — less reported than actual time at work, finish those reports"
-                : " — matches"}
-          </span>
+          {!todayIsOffType && (
+            <span>
+              {todaysWorkHours.deltaMinutes >= 0 ? "Overtime" : "Shortfall"}:{" "}
+              <strong>{formatHM(Math.abs(todaysWorkHours.deltaMinutes))}</strong> (official vs expected)
+            </span>
+          )}
+          {!todayIsOffType && (
+            <span className="text-slate-500">
+              Task vs session gap: <strong>{formatHM(Math.abs(todaysTaskTimeMinutes - todaysConsumedMinutes))}</strong>
+              {todaysTaskTimeMinutes > todaysConsumedMinutes
+                ? " — more reported than actual time at work, check entries"
+                : todaysTaskTimeMinutes < todaysConsumedMinutes
+                  ? " — less reported than actual time at work, finish those reports"
+                  : " — matches"}
+            </span>
+          )}
         </div>
       </div>
-      {todaysWorkHours.verdict === "anomaly" && (
+      {!todayIsOffType && todaysWorkHours.verdict === "anomaly" && (
         <div className="-mt-3 mb-6 rounded-xl border border-red-300 bg-red-50 px-4 py-2 text-xs text-red-800">
           🚨 Today&apos;s worked time ({formatHM(todaysGradedMinutes)}) is more than {formatHM(ANOMALY_THRESHOLD_MINUTES)} — that&apos;s past a normal
           full day. This usually means a session or a break was left running — please check today&apos;s Punch/Break entries below. A tab

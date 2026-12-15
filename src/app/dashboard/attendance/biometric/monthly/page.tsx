@@ -5,6 +5,7 @@ import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth } from "@/lib/attendance/payroll";
+import { expandApprovedLeaveDates, type ApprovedLeaveRange } from "@/lib/attendance/leave-dates";
 import { ExportBar } from "@/components/export-bar";
 
 export const dynamic = "force-dynamic";
@@ -91,10 +92,16 @@ export default async function BiometricMonthlyPage({
         .gte("attendance_date", monthStart)
         .lte("attendance_date", monthEnd)
     : { data: [] };
-  const [{ data: companyHolidays }, { data: globalHolidays }] = await Promise.all([
+  const [{ data: companyHolidays }, { data: globalHolidays }, { data: pendingLeaves }] = await Promise.all([
     supabase.from("holidays").select("holiday_date").eq("company_id", companyId).gte("holiday_date", monthStart).lte("holiday_date", monthEnd),
     supabase.from("holidays").select("holiday_date").is("company_id", null).gte("holiday_date", monthStart).lte("holiday_date", monthEnd),
+    supabase.from("leave_requests").select("employee_id, from_date, to_date").eq("company_id", companyId).eq("status", "Pending").lte("from_date", monthEnd).gte("to_date", monthStart),
   ]);
+  const pendingLeaveDatesByEmployee = expandApprovedLeaveDates(
+    (pendingLeaves ?? []) as ApprovedLeaveRange[],
+    monthStart,
+    monthEnd
+  );
   const holidayDates = new Set([...(companyHolidays ?? []), ...(globalHolidays ?? [])].map((h) => h.holiday_date));
   const weeklyOffDays = (companies ?? []).find((c) => c.id === companyId)?.weekly_off_days ?? [];
   const departmentName = new Map((departments ?? []).map((d) => [d.id, d.name]));
@@ -116,6 +123,7 @@ export default async function BiometricMonthlyPage({
       todayStr: today,
       joinDate: emp.date_of_joining,
       leaveDate: emp.date_of_leaving ?? null,
+      pendingLeaveDates: pendingLeaveDatesByEmployee.get(emp.id) ?? new Set<string>(),
     });
     const workingDays = categorized.filter((d) => d.category !== "Week Off" && d.category !== "Holiday" && d.category !== "Future").length;
     const present = categorized.filter((d) => d.category === "Present" || d.category === "Late" || d.category === "Half Day").length;

@@ -348,6 +348,8 @@ export async function submitLeaveRequest(_prev: LeaveActionState, formData: Form
 
   revalidatePath("/dashboard/leave");
   revalidatePath("/dashboard/leave/admin");
+  revalidatePath("/dashboard/attendance");
+  revalidatePath("/dashboard/attendance/admin");
   return {
     error: null,
     success: true,
@@ -562,7 +564,13 @@ export async function decideLeaveRequest(_prev: LeaveActionState, formData: Form
       }
     }
     revalidatePath("/dashboard/attendance/admin");
+    revalidatePath("/dashboard/attendance");
     revalidatePath("/dashboard/salary");
+  } else {
+    // Rejected leave applies normal attendance rules — every attendance screen
+    // must drop any Leave Pending state for these dates.
+    revalidatePath("/dashboard/attendance/admin");
+    revalidatePath("/dashboard/attendance");
   }
 
   revalidatePath("/dashboard/leave");
@@ -916,6 +924,7 @@ export async function cancelLeaveRequest(_prev: LeaveActionState, formData: Form
 
   revalidatePath("/dashboard/leave");
   revalidatePath("/dashboard/leave/admin");
+  revalidatePath("/dashboard/attendance");
   revalidatePath("/dashboard/attendance/admin");
   revalidatePath("/dashboard/salary");
   return { error: null, success: true, message: "Leave request cancelled." };
@@ -971,6 +980,7 @@ export async function markLeaveHalfDay(_prev: LeaveActionState, formData: FormDa
 
   revalidatePath("/dashboard/leave");
   revalidatePath("/dashboard/leave/admin");
+  revalidatePath("/dashboard/attendance");
   revalidatePath("/dashboard/attendance/admin");
   revalidatePath("/dashboard/salary");
   return { error: null, success: true, message: `${date} converted to half day.` };
@@ -1032,6 +1042,7 @@ export async function shortenLeaveRequest(_prev: LeaveActionState, formData: For
 
   revalidatePath("/dashboard/leave");
   revalidatePath("/dashboard/leave/admin");
+  revalidatePath("/dashboard/attendance");
   revalidatePath("/dashboard/attendance/admin");
   revalidatePath("/dashboard/salary");
   return { error: null, success: true, message: `Leave shortened — now ends ${newToDate}.` };

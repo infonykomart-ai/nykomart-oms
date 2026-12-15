@@ -17,6 +17,7 @@ const NO_DAYS = {
   Late: 0,
   "Half Day": 0,
   Leave: 0,
+  "Leave Pending": 0,
   Absent: 0,
   Future: 0,
 } as const;

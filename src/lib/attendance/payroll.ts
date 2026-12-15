@@ -7,7 +7,7 @@
 // every non-punched working day.
 import { datesInMonth, istDayOfWeek } from "./ist-date";
 
-export type DayCategory = "Holiday" | "Week Off" | "Present" | "Late" | "Half Day" | "Leave" | "Absent" | "Future";
+export type DayCategory = "Holiday" | "Week Off" | "Present" | "Late" | "Half Day" | "Leave" | "Leave Pending" | "Absent" | "Future";
 
 export type DayResult = {
   date: string;
@@ -39,6 +39,7 @@ export function categorizeMonth({
   todayStr,
   joinDate,
   leaveDate,
+  pendingLeaveDates,
 }: {
   year: number;
   month: number; // 1-12
@@ -48,6 +49,9 @@ export function categorizeMonth({
   todayStr: string; // "YYYY-MM-DD" IST today — days after this are "Future", not Absent
   joinDate?: string | null; // date_of_joining — days before this are excluded entirely (not counted either way)
   leaveDate?: string | null; // date_of_leaving — days after this are excluded entirely, not counted as Absent
+  /** 2026-12-15 — pending leave dates (no attendance row) show Leave Pending,
+   * never Absent. Actual attendance and weekly off/holiday still win. */
+  pendingLeaveDates?: Set<string>;
 }): DayResult[] {
   const results: DayResult[] = [];
   for (const date of datesInMonth(year, month)) {
@@ -85,6 +89,10 @@ export function categorizeMonth({
       results.push({ date, category: "Week Off" });
       continue;
     }
+    if (pendingLeaveDates?.has(date)) {
+      results.push({ date, category: "Leave Pending" });
+      continue;
+    }
     // A working day, in the past or today, with no attendance row at all.
     results.push({ date, category: "Absent" });
   }
@@ -99,6 +107,7 @@ export function summarizeCategories(days: DayResult[]): Record<DayCategory, numb
     Late: 0,
     "Half Day": 0,
     Leave: 0,
+    "Leave Pending": 0,
     Absent: 0,
     Future: 0,
   };

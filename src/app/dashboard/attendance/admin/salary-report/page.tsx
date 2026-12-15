@@ -17,6 +17,7 @@ import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, daysInMonth } from "@/lib/attendance/ist-date";
 import { categorizeMonth, computeMonthlyPayroll } from "@/lib/attendance/payroll";
+import { expandApprovedLeaveDates, type ApprovedLeaveRange } from "@/lib/attendance/leave-dates";
 import { computeCtcBreakdown } from "@/lib/attendance/statutory";
 import type { ReportColumnDef, ReportRow } from "@/lib/attendance/monthly-report";
 import { ReportResults } from "../report-results";
@@ -73,6 +74,7 @@ export default async function SalaryReportPage({
     { data: holidays },
     { data: salaryPayments },
     { data: departments },
+    { data: pendingLeaves },
   ] = await Promise.all([
     tolerateMissingColumnRead((withLeaving) =>
       supabase
@@ -108,6 +110,7 @@ export default async function SalaryReportPage({
       .eq("pay_month", monthStart),
     // 2026-10-02b — resolve department_id -> name for the Department column.
     supabase.from("departments").select("id, name").eq("company_id", selectedCompanyId),
+    supabase.from("leave_requests").select("employee_id, from_date, to_date").eq("company_id", selectedCompanyId).eq("status", "Pending").lte("from_date", monthEnd).gte("to_date", monthStart),
   ]);
   const departmentName = new Map((departments ?? []).map((d) => [d.id, d.name]));
 
@@ -134,6 +137,11 @@ export default async function SalaryReportPage({
 
   const companyName = selectedCompany?.name ?? "—";
   const daysThisMonth = daysInMonth(year, monthNum);
+  const pendingLeaveDatesByEmployee = expandApprovedLeaveDates(
+    (pendingLeaves ?? []) as ApprovedLeaveRange[],
+    monthStart,
+    monthEnd
+  );
 
   const rows: ReportRow[] = (teamEmployees ?? []).map((e) => {
     const salary = salaryAsOf.get(e.id);
@@ -146,6 +154,7 @@ export default async function SalaryReportPage({
       todayStr: today,
       joinDate: e.date_of_joining,
       leaveDate: e.date_of_leaving ?? null,
+      pendingLeaveDates: pendingLeaveDatesByEmployee.get(e.id) ?? new Set<string>(),
     });
     const paid = paidByEmployee.get(e.id);
     // One shared calculation for every salary surface (see

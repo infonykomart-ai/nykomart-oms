@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import type { EmployeeRow } from "@/lib/db/employee-row";
 import { todayIST, daysInMonth } from "@/lib/attendance/ist-date";
+import { expandApprovedLeaveDates, type ApprovedLeaveRange } from "@/lib/attendance/leave-dates";
 import { buildMonthlyReport, REPORT_TYPES, type ReportKey, type ReportEmployee, type AttendanceRow } from "@/lib/attendance/monthly-report";
 import { MonthlyReportFilters } from "./monthly-report-filters";
 // 2026-10-01 — the results renderer moved to a shared component used by
@@ -110,7 +111,7 @@ export default async function MonthlyReportPage({
   const monthEnd = `${month}-${String(daysInMonth(year, monthNum)).padStart(2, "0")}`;
 
   const employeeIdsForQuery = reportEmployees.map((e) => e.id);
-  const [{ data: attendanceRaw }, { data: companyHolidaysRaw }, { data: globalHolidaysRaw }] = await Promise.all([
+  const [{ data: attendanceRaw }, { data: companyHolidaysRaw }, { data: globalHolidaysRaw }, { data: approvedLeavesRaw }] = await Promise.all([
     employeeIdsForQuery.length
       ? supabase
           .from("attendance")
@@ -123,6 +124,17 @@ export default async function MonthlyReportPage({
       ? supabase.from("holidays").select("company_id, holiday_date").in("company_id", effectiveCompanyIds).gte("holiday_date", monthStart).lte("holiday_date", monthEnd)
       : Promise.resolve({ data: [] as { company_id: string | null; holiday_date: string }[] }),
     supabase.from("holidays").select("holiday_date").is("company_id", null).gte("holiday_date", monthStart).lte("holiday_date", monthEnd),
+    // 2026-12-15 — approved leave without an attendance row must read Leave,
+    // not Absent, in every monthly report type.
+    effectiveCompanyIds.length
+      ? supabase
+          .from("leave_requests")
+          .select("employee_id, from_date, to_date, status")
+          .in("company_id", effectiveCompanyIds)
+          .in("status", ["Approved", "Pending"])
+          .lte("from_date", monthEnd)
+          .gte("to_date", monthStart)
+      : Promise.resolve({ data: [] as { employee_id: string; from_date: string; to_date: string; status: string }[] }),
   ]);
 
   const globalHolidayDates = new Set((globalHolidaysRaw ?? []).map((h) => h.holiday_date));
@@ -142,6 +154,16 @@ export default async function MonthlyReportPage({
     holidayDatesByCompany,
     weeklyOffDaysByCompany,
     todayStr: today,
+    approvedLeaveDatesByEmployee: expandApprovedLeaveDates(
+      ((approvedLeavesRaw ?? []) as (ApprovedLeaveRange & { status: string })[]).filter((r) => r.status === "Approved"),
+      monthStart,
+      monthEnd
+    ),
+    pendingLeaveDatesByEmployee: expandApprovedLeaveDates(
+      ((approvedLeavesRaw ?? []) as (ApprovedLeaveRange & { status: string })[]).filter((r) => r.status === "Pending"),
+      monthStart,
+      monthEnd
+    ),
   });
 
   return (

@@ -205,16 +205,18 @@ export async function loadRangeReport({
       : Promise.resolve({ data: [] as RangeLeaveRequest[] }),
     // 2026-12-12 — "LEAVE PAR HONE PAR VO BHI MARK SHOW HOYE": approved leave
     // days for EVERY report, not just the Leave report. Without them the day
-    // engine sees no attendance row and calls the day Absent.
+    // engine sees no attendance row and calls the day Absent. 2026-12-15 —
+    // pending leave is read too (Leave Pending, never Absent); rejected leave
+    // is deliberately left out so normal attendance rules apply.
     effectiveCompanyIds.length
       ? supabase
           .from("leave_requests")
-          .select("employee_id, from_date, to_date")
+          .select("employee_id, from_date, to_date, status")
           .in("company_id", effectiveCompanyIds)
-          .eq("status", "Approved")
+          .in("status", ["Approved", "Pending"])
           .lte("from_date", endDate)
           .gte("to_date", startDate)
-      : Promise.resolve({ data: [] as { employee_id: string; from_date: string; to_date: string }[] }),
+      : Promise.resolve({ data: [] as { employee_id: string; from_date: string; to_date: string; status: string }[] }),
   ]);
 
   const base = {
@@ -236,7 +238,12 @@ export async function loadRangeReport({
   // 2026-12-12 — one shared helper expands the approved leave ranges (only
   // the in-range dates), the shape buildRangeReport wants.
   const approvedLeaveDatesByEmployee = expandApprovedLeaveDates(
-    (approvedLeavesRaw ?? []) as ApprovedLeaveRange[],
+    ((approvedLeavesRaw ?? []) as (ApprovedLeaveRange & { status: string })[]).filter((r) => r.status === "Approved"),
+    startDate,
+    endDate
+  );
+  const pendingLeaveDatesByEmployee = expandApprovedLeaveDates(
+    ((approvedLeavesRaw ?? []) as (ApprovedLeaveRange & { status: string })[]).filter((r) => r.status === "Pending"),
     startDate,
     endDate
   );
@@ -256,6 +263,7 @@ export async function loadRangeReport({
     leaveTypeNamesById: new Map((leaveTypesRaw ?? []).map((t) => [t.id, t.name])),
     leaveRequestsByEmployee: groupLeaveRequests(leaveRequestsRaw ?? []),
     approvedLeaveDatesByEmployee,
+    pendingLeaveDatesByEmployee,
   });
 
   return { error: null, columns, rows, ...base };

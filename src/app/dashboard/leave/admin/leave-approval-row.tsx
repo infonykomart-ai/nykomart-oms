@@ -54,6 +54,7 @@ export function LeaveApprovalRow({
   events,
   today,
   leaveTypeName,
+  attendanceNote,
   employees,
   stores,
   coverage,
@@ -80,6 +81,8 @@ export function LeaveApprovalRow({
   // 2026-09-11 (Payroll Phase 2): null = untyped request, governed by the
   // original flat allowed_leaves_per_month pool exactly as before.
   leaveTypeName?: string | null;
+  /** Centralized status-engine preview of what this request means for attendance. */
+  attendanceNote?: string | null;
   employees: { id: string; name: string }[];
   stores: { id: string; name: string }[];
   coverage: CoverageRow[];
@@ -132,6 +135,7 @@ export function LeaveApprovalRow({
             )}
           </p>
           <p className="mt-1 text-xs text-slate-600">{reason}</p>
+          {attendanceNote && <p className="mt-1 text-[11px] font-medium text-sky-700">{attendanceNote}</p>}
           {status === "Pending" && approverName && (
             <p className="mt-1 text-xs text-teal-700">📨 Routed to {approverName} for approval</p>
           )}

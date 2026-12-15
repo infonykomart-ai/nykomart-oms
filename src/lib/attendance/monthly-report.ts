@@ -16,6 +16,7 @@
 // Early In/Out, Overtime, Mis Punch) additionally read the raw attendance
 // row for that date.
 import { categorizeMonth, type DayCategory } from "./payroll";
+import { dayCategoryLabel } from "./day-status";
 import { expectedWorkMinutesForPunchIn } from "./work-hours";
 
 export type ReportKey =
@@ -129,6 +130,8 @@ export function buildMonthlyReport({
   holidayDatesByCompany,
   weeklyOffDaysByCompany,
   todayStr,
+  approvedLeaveDatesByEmployee = new Map<string, Set<string>>(),
+  pendingLeaveDatesByEmployee = new Map<string, Set<string>>(),
 }: {
   reportKey: ReportKey;
   year: number;
@@ -138,6 +141,10 @@ export function buildMonthlyReport({
   holidayDatesByCompany: Map<string, Set<string>>;
   weeklyOffDaysByCompany: Map<string, number[]>;
   todayStr: string;
+  /** 2026-12-15 — approved leave days are Leave even with no attendance row. */
+  approvedLeaveDatesByEmployee?: Map<string, Set<string>>;
+  /** 2026-12-15 — pending leave days show Leave Pending, never Absent. */
+  pendingLeaveDatesByEmployee?: Map<string, Set<string>>;
 }): { columns: ReportColumnDef[]; rows: ReportRow[] } {
   // employee_id -> date -> attendance row, for O(1) lookups per employee/date.
   const byEmployeeDate = new Map<string, Map<string, AttendanceRow>>();
@@ -161,20 +168,26 @@ export function buildMonthlyReport({
       for (let i = rowStart; i < rows.length; i++) rows[i].department = emp.department;
     };
     const attByDate = byEmployeeDate.get(emp.id) ?? new Map<string, AttendanceRow>();
+    const leaveDates = approvedLeaveDatesByEmployee.get(emp.id) ?? new Set<string>();
     const categorized = categorizeMonth({
       year,
       month,
       weeklyOffDays: weeklyOffDaysByCompany.get(emp.company_id) ?? [],
       holidayDates: holidayDatesByCompany.get(emp.company_id) ?? new Set(),
-      attendanceByDate: new Map(Array.from(attByDate.entries()).map(([d, r]) => [d, { status: r.status }])),
-      todayStr,
-      joinDate: emp.date_of_joining,
-      leaveDate: emp.date_of_leaving ?? null,
-    });
+      attendanceByDate: (() => {
+        const byDate = new Map(Array.from(attByDate.entries()).map(([d, r]) => [d, { status: r.status }]));
+        for (const d of leaveDates) if (!byDate.has(d)) byDate.set(d, { status: "Leave" });
+        return byDate;
+      })(),
+              todayStr,
+        joinDate: emp.date_of_joining,
+        leaveDate: emp.date_of_leaving ?? null,
+        pendingLeaveDates: pendingLeaveDatesByEmployee.get(emp.id) ?? new Set<string>(),
+      });
 
     if (reportKey === "summary") {
       const counts: Record<DayCategory, number> = {
-        Holiday: 0, "Week Off": 0, Present: 0, Late: 0, "Half Day": 0, Leave: 0, Absent: 0, Future: 0,
+        Holiday: 0, "Week Off": 0, Present: 0, Late: 0, "Half Day": 0, Leave: 0, "Leave Pending": 0, Absent: 0, Future: 0,
       };
       for (const d of categorized) counts[d.category]++;
       rows.push({
@@ -185,6 +198,7 @@ export function buildMonthlyReport({
         late: counts.Late,
         half_day: counts["Half Day"],
         leave: counts.Leave,
+        leave_pending: counts["Leave Pending"],
         absent: counts.Absent,
         holiday: counts.Holiday,
         week_off: counts["Week Off"],
@@ -200,13 +214,13 @@ export function buildMonthlyReport({
       if (reportKey === "datewise") {
         rows.push({
           date: fmtDate(d.date), day: weekdayLabel(d.date), employee: emp.name, company: emp.company_name,
-          status: d.category, punch_in: istTimeLabel(att?.punch_in ?? null), punch_out: istTimeLabel(att?.punch_out ?? null),
+          status: dayCategoryLabel(d.category, d.date), punch_in: istTimeLabel(att?.punch_in ?? null), punch_out: istTimeLabel(att?.punch_out ?? null),
           work_hours: att?.work_hours ?? null,
         });
       } else if (reportKey === "inout") {
         if (d.category === "Holiday" || d.category === "Week Off" || d.category === "Future") continue;
         rows.push({
-          date: fmtDate(d.date), employee: emp.name, company: emp.company_name, status: d.category,
+          date: fmtDate(d.date), employee: emp.name, company: emp.company_name, status: dayCategoryLabel(d.category, d.date),
           punch_in: istTimeLabel(att?.punch_in ?? null), punch_out: istTimeLabel(att?.punch_out ?? null),
           work_hours: att?.work_hours ?? null,
         });
@@ -254,7 +268,7 @@ export function buildMonthlyReport({
       return [
         { key: "employee", label: "Employee" }, { key: "employee_code", label: "Code" }, { key: "department", label: "Department" }, { key: "company", label: "Company" },
         { key: "present", label: "Present" }, { key: "late", label: "Late" }, { key: "half_day", label: "Half Day" },
-        { key: "leave", label: "Leave" }, { key: "absent", label: "Absent" }, { key: "holiday", label: "Holiday" },
+        { key: "leave", label: "Leave" }, { key: "leave_pending", label: "Leave Pending" }, { key: "absent", label: "Absent" }, { key: "holiday", label: "Holiday" },
         { key: "week_off", label: "Week Off" }, { key: "total_days", label: "Total Days" },
       ];
     case "datewise":

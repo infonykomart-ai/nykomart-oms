@@ -7,6 +7,7 @@ import { tolerateMissingColumnRead } from "@/lib/db/missing-column";
 import type { EmployeeRow } from "@/lib/db/employee-row";
 import { daysInMonth, todayIST } from "@/lib/attendance/ist-date";
 import { categorizeMonth, computeMonthlyPayroll } from "@/lib/attendance/payroll";
+import { expandApprovedLeaveDates, type ApprovedLeaveRange } from "@/lib/attendance/leave-dates";
 import { computeCtcBreakdown } from "@/lib/attendance/statutory";
 
 export type SimpleActionState = { error: string | null; success: boolean };
@@ -480,7 +481,7 @@ export async function submitSalaryPayment(_prev: FinanceActionState, formData: F
   // isn't a security boundary.
   if (!admin.companyIds.includes(emp.company_id)) return { error: "Employee not found.", success: false };
 
-  const [{ data: company }, { data: salaryRows }, { data: attendanceRows }, { data: holidays }] = await Promise.all([
+  const [{ data: company }, { data: salaryRows }, { data: attendanceRows }, { data: holidays }, { data: pendingLeaves }] = await Promise.all([
     supabase.from("companies").select("weekly_off_days").eq("id", emp.company_id).single(),
     supabase
       .from("employee_salary")
@@ -498,6 +499,7 @@ export async function submitSalaryPayment(_prev: FinanceActionState, formData: F
       .gte("attendance_date", monthStart)
       .lte("attendance_date", monthEnd),
     supabase.from("holidays").select("holiday_date").or(`company_id.eq.${emp.company_id},company_id.is.null`).gte("holiday_date", monthStart).lte("holiday_date", monthEnd),
+    supabase.from("leave_requests").select("employee_id, from_date, to_date").eq("employee_id", employeeId).eq("status", "Pending").lte("from_date", monthEnd).gte("to_date", monthStart),
   ]);
 
   const salary = salaryRows?.[0];
@@ -522,6 +524,9 @@ export async function submitSalaryPayment(_prev: FinanceActionState, formData: F
     todayStr: today,
     joinDate: emp.date_of_joining,
     leaveDate: emp.date_of_leaving ?? null,
+    pendingLeaveDates:
+      expandApprovedLeaveDates((pendingLeaves ?? []) as ApprovedLeaveRange[], monthStart, monthEnd).get(employeeId) ??
+      new Set<string>(),
   });
   // 2026-10-17 — THE authoritative month calculation, identical to the
   // Salary page's preview (computeMonthlyPayroll): base salary +
