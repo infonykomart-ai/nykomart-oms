@@ -37,7 +37,9 @@
                                Text="Sign in with your OMS account to register this computer. Tracking starts only after you accept the consent notice." />
 
                     <TextBlock Text="OMS Server URL" Foreground="#334155" />
-                    <TextBox x:Name="ServerUrlBox" Margin="0,4,0,12" Height="32" Padding="6,4" Text="https://" />
+                    <TextBox x:Name="ServerUrlBox" Margin="0,4,0,12" Height="32" Padding="6,4" Text="https://www.nykoinfotech.com" />
+                    <TextBlock Margin="0,-8,0,12" Foreground="#64748B" FontSize="11" TextWrapping="Wrap"
+                               Text="Office server: https://www.nykoinfotech.com — do not change this for normal office use." />
 
                     <TextBlock Text="Email" Foreground="#334155" />
                     <TextBox x:Name="EmailBox" Margin="0,4,0,12" Height="32" Padding="6,4" />

@@ -4,7 +4,10 @@ import Link from "next/link";
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { todayIST } from "@/lib/attendance/ist-date";
-import { buildDesktopTrackerDownloadLinks } from "@/lib/desktop-tracker/download-links";
+import {
+  buildDesktopTrackerDownloadLinks,
+  DESKTOP_TRACKER_OFFICE_SERVER_URL,
+} from "@/lib/desktop-tracker/download-links";
 import {
   assignApprovedFolder,
   removeFolderMapping,
@@ -227,8 +230,9 @@ export default async function WorkTrackerAdminPage({
           <div className="rounded-lg bg-slate-50 p-3">
             <div className="font-semibold text-slate-800">2. Install the tracker</div>
             <p className="mt-1">
-              Run <span className="font-mono">{downloadLinks.installerFilename}</span>, open NYKOMART Work Tracker, sign in with the OMS
-              email and password, accept the privacy consent, then turn on “Start with Windows” in Sync &amp; Settings.
+              Run <span className="font-mono">{downloadLinks.installerFilename}</span>, open NYKOMART Work Tracker, keep the OMS Server URL as{" "}
+              <span className="font-mono">{DESKTOP_TRACKER_OFFICE_SERVER_URL}</span>, sign in with the OMS email and password, choose computer type{" "}
+              <span className="font-semibold">office</span> for a single office PC, accept the privacy consent, then turn on “Start with Windows” in Sync &amp; Settings.
             </p>
           </div>
         </div>
