@@ -62,7 +62,7 @@ public sealed record InstalledApplication(string Name, string Executable);
 
 public sealed record InstalledApplicationsSyncResponse(bool Ok, int ApprovedCount, int AddedCount = 0, int ReactivatedCount = 0);
 
-public sealed record FolderRequestResult(bool Ok, string Path, string DisplayName);
+public sealed record FolderRequestResult(bool Ok, string Path, string DisplayName, string Status = "approved");
 
 public sealed record FolderRequestInfo(
     string Id,

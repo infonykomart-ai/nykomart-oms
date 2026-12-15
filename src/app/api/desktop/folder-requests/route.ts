@@ -27,6 +27,7 @@ export async function POST(request: Request) {
       ok: true,
       path: result.path,
       displayName: result.displayName,
+      status: result.status,
     });
   } catch (error) {
     console.error("[desktop] folder auto-approve failed", error);

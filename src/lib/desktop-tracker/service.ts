@@ -146,6 +146,23 @@ function folderDisplayNameForPath(path: string): string {
   return normalizeWindowsPath(path).split("\\").filter(Boolean).pop()?.slice(0, 120) || "Approved Folder";
 }
 
+async function findFolderMappingByPath(
+  supabase: ReturnType<typeof createServiceRoleClientUnchecked>,
+  employeeId: string,
+  path: string
+) {
+  const { data, error } = await supabase
+    .from("desktop_folder_mappings")
+    .select("id, folder_display_name, approval_status")
+    .eq("employee_id", employeeId)
+    .ilike("approved_path", path)
+    .order("updated_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data;
+}
+
 async function ensureApprovedFolderMapping(
   supabase: ReturnType<typeof createServiceRoleClientUnchecked>,
   device: AuthenticatedDevice,
@@ -154,17 +171,19 @@ async function ensureApprovedFolderMapping(
 ) {
   const now = new Date().toISOString();
   const displayName = folderDisplayNameForPath(path);
-  const { data: existing, error: existingError } = await supabase
-    .from("desktop_folder_mappings")
-    .select("id, folder_display_name")
-    .eq("employee_id", device.employeeId)
-    .ilike("approved_path", path)
-    .order("updated_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (existingError) throw new Error(existingError.message);
+  const existing = await findFolderMappingByPath(supabase, device.employeeId, path);
 
   if (existing) {
+    // A folder an admin removed must never become approved again from the
+    // device sync/auto-approve path. Only an admin review or an admin direct
+    // assignment can approve it again.
+    if (existing.approval_status !== "approved") {
+      return {
+        displayName: existing.folder_display_name || displayName,
+        created: false,
+        blockedAsRemoved: true,
+      };
+    }
     const { error } = await supabase
       .from("desktop_folder_mappings")
       .update({
@@ -175,7 +194,7 @@ async function ensureApprovedFolderMapping(
       })
       .eq("id", existing.id);
     if (error) throw new Error(error.message);
-    return { displayName: existing.folder_display_name || displayName, created: false };
+    return { displayName: existing.folder_display_name || displayName, created: false, blockedAsRemoved: false };
   }
 
   const { error } = await supabase.from("desktop_folder_mappings").insert({
@@ -187,20 +206,60 @@ async function ensureApprovedFolderMapping(
     approval_status: "approved",
   });
   if (error && error.code !== "23505") throw new Error(error.message);
-  return { displayName, created: true };
+  return { displayName, created: true, blockedAsRemoved: false };
 }
 
+export type FolderRequestSubmitResult =
+  | { ok: true; path: string; displayName: string; status: "approved" | "pending" }
+  | { ok: false; error: string };
+
 /**
- * Employee requests a work folder from the desktop app. Safe work folders are
- * auto-approved immediately (no admin step); paths blocked by validation stay
- * rejected with a clear message.
+ * Employee requests a work folder from the desktop app. Safe NEW work folders
+ * are auto-approved immediately (no admin step). If the same path was removed
+ * by an admin, the request stays pending for admin review. Unsafe paths stay
+ * blocked with a clear message.
  */
-export async function autoApproveFolderRequest(device: AuthenticatedDevice, rawPath: string) {
+export async function submitFolderRequest(
+  device: AuthenticatedDevice,
+  rawPath: string
+): Promise<FolderRequestSubmitResult> {
   const check = validateApprovedFolderPath(rawPath);
   if (!check.ok) return check;
   const supabase = createServiceRoleClientUnchecked();
   const now = new Date().toISOString();
+
+  const existing = await findFolderMappingByPath(supabase, device.employeeId, check.path);
+  if (existing?.approval_status === "removed") {
+    const { error } = await supabase.from("desktop_folder_requests").insert({
+      company_id: device.companyId,
+      employee_id: device.employeeId,
+      device_id: device.deviceId,
+      requested_path: check.path,
+      status: "pending",
+      review_note: "Removed folder requested again. Waiting for admin review.",
+    });
+    if (error) throw new Error(error.message);
+    return {
+      ok: true,
+      path: check.path,
+      displayName: existing.folder_display_name || folderDisplayNameForPath(check.path),
+      status: "pending",
+    };
+  }
+
   const mapping = await ensureApprovedFolderMapping(supabase, device, check.path);
+  if (mapping.blockedAsRemoved) {
+    const { error } = await supabase.from("desktop_folder_requests").insert({
+      company_id: device.companyId,
+      employee_id: device.employeeId,
+      device_id: device.deviceId,
+      requested_path: check.path,
+      status: "pending",
+      review_note: "Removed folder requested again. Waiting for admin review.",
+    });
+    if (error) throw new Error(error.message);
+    return { ok: true, path: check.path, displayName: mapping.displayName, status: "pending" };
+  }
   const { error } = await supabase.from("desktop_folder_requests").insert({
     company_id: device.companyId,
     employee_id: device.employeeId,
@@ -211,7 +270,12 @@ export async function autoApproveFolderRequest(device: AuthenticatedDevice, rawP
     review_note: "Auto-approved safe work folder from desktop app",
   });
   if (error) throw new Error(error.message);
-  return { ok: true as const, path: check.path, displayName: mapping.displayName };
+  return { ok: true, path: check.path, displayName: mapping.displayName, status: "approved" };
+}
+
+/** Backward-compatible name used by the folder-requests route. */
+export async function autoApproveFolderRequest(device: AuthenticatedDevice, rawPath: string) {
+  return submitFolderRequest(device, rawPath);
 }
 
 export async function autoApprovePendingFolderRequests(device: AuthenticatedDevice) {
@@ -229,6 +293,15 @@ export async function autoApprovePendingFolderRequests(device: AuthenticatedDevi
   for (const req of pending) {
     const check = validateApprovedFolderPath(req.requested_path);
     if (!check.ok) continue;
+    try {
+      const existing = await findFolderMappingByPath(supabase, device.employeeId, check.path);
+      // Admin-removed folders wait for a manual admin review forever. Do not
+      // auto-approve them from the pending queue.
+      if (existing?.approval_status === "removed") continue;
+    } catch (mappingError) {
+      console.error("[desktop] removed-folder check failed", mappingError);
+      continue;
+    }
     const { error: updateError } = await supabase
       .from("desktop_folder_requests")
       .update({

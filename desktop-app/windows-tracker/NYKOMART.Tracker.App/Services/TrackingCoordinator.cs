@@ -216,13 +216,16 @@ public sealed class TrackingCoordinator : IDisposable
         }
     }
 
-    /// <summary>Adds a work folder from this PC. Safe paths are auto-approved by OMS.</summary>
+    /// <summary>Adds a work folder from this PC. New safe paths are auto-approved;
+    /// a previously removed path waits for admin review.</summary>
     public async Task<FolderRequestResult> RequestWorkFolderAsync(string path, CancellationToken ct = default)
     {
         if (Session is null) throw new InvalidOperationException("Sign in first.");
         var result = await _api.RequestFolderAsync(path, ct);
         try { Config = await _api.GetConfigAsync(ct); } catch { /* next refresh loads it */ }
-        SyncStatusText = $"Folder auto-approved: {result.DisplayName}";
+        SyncStatusText = result.Status == "pending"
+            ? $"Folder sent for admin review: {result.DisplayName}"
+            : $"Folder auto-approved: {result.DisplayName}";
         Notify();
         return result;
     }
