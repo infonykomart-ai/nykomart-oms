@@ -12,6 +12,7 @@ public partial class App : System.Windows.Application
     private TrackingCoordinator? _coordinator;
     private MainWindow? _mainWindow;
     private System.Windows.Forms.NotifyIcon? _tray;
+    private UpdateService? _updateService;
     private bool _exiting;
 
     public TrackingCoordinator Coordinator => _coordinator!;
@@ -36,6 +37,14 @@ public partial class App : System.Windows.Application
         _coordinator.StateChanged += () => UpdateTrayText();
         _mainWindow.Show();
         UpdateTrayText();
+
+        TrackerAppLifetime.ExitRequested = ExitApplication;
+        _updateService = new UpdateService();
+        _updateService.StatusChanged += message =>
+            _mainWindow?.Dispatcher.BeginInvoke(new Action(() => _mainWindow.ShowUpdateStatus(message)));
+        _updateService.UpdateAvailable += (manifest, required) =>
+            _mainWindow?.Dispatcher.BeginInvoke(new Action(() => _mainWindow.OnUpdateAvailable(manifest, required)));
+        _updateService.Start();
     }
 
     public async void ExitApplication()
@@ -56,6 +65,7 @@ public partial class App : System.Windows.Application
             _tray.Visible = false;
             _tray.Dispose();
         }
+        try { _updateService?.Stop(); } catch { /* ignore */ }
         _coordinator?.Dispose();
         Shutdown();
     }
@@ -72,7 +82,7 @@ public partial class App : System.Windows.Application
     {
         _tray = new System.Windows.Forms.NotifyIcon
         {
-            Icon = System.Drawing.SystemIcons.Application,
+            Icon = LoadAppIcon() ?? System.Drawing.SystemIcons.Application,
             Visible = true,
             Text = "NYKOMART Work Tracker",
         };
@@ -95,6 +105,25 @@ public partial class App : System.Windows.Application
         menu.Items.Add("Exit", null, (_, _) => ExitApplication());
         _tray.ContextMenuStrip = menu;
         _tray.DoubleClick += (_, _) => ShowMainWindow();
+    }
+
+    public UpdateService UpdateServiceForWindow(MainWindow window) => _updateService ?? new UpdateService();
+
+    /// <summary>Loads the embedded NYKO MART icon for the tray. Falls back to the standard Windows icon.</summary>
+    private static System.Drawing.Icon? LoadAppIcon()
+    {
+        try
+        {
+            var uri = new Uri("pack://application:,,,/Assets/app.ico", UriKind.Absolute);
+            var streamInfo = System.Windows.Application.GetResourceStream(uri);
+            if (streamInfo is null) return null;
+            using var stream = streamInfo.Stream;
+            return new System.Drawing.Icon(stream);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private void UpdateTrayText()

@@ -233,8 +233,14 @@ export function computeActiveMinutesForDay(params: {
 // ---------------------------------------------------------------------------
 
 /**
- * Lines appended to the employee's daily report remarks when they explicitly
- * submit through the existing submit_employee_daily_report RPC.
+ * Lines appended to the employee's daily report remarks when they submit
+ * through the existing submit_employee_daily_report RPC. The existing
+ * employee formula/report is not changed by the desktop tracker; these are
+ * only additional readable lines in the same remarks.
+ *
+ * 2026-12-15 — readable report: draft status "draft" is also included so an
+ * employee does not have to Accept every line before submitting. A line the
+ * employee explicitly Excluded is never added. Edited text always wins.
  */
 export function buildDesktopSummaryLines(
   drafts: {
@@ -246,7 +252,7 @@ export function buildDesktopSummaryLines(
   }[]
 ): string[] {
   return drafts
-    .filter((d) => d.status === "accepted" || d.status === "edited")
+    .filter((d) => d.status !== "excluded")
     .map((d) => {
       const text = (d.employee_description || d.generated_description || d.title).replace(/\s+/g, " ").trim();
       const mins = d.suggested_duration_minutes > 0 ? ` (about ${d.suggested_duration_minutes} min desktop time)` : "";
@@ -258,9 +264,64 @@ export type DraftSourceEvent = ValidatedDesktopEvent & {
   id: string; // stored desktop_activity_events.id
   folderDisplayName?: string | null;
   projectId?: string | null;
+  deviceId?: string | null;
+  deviceName?: string | null;
 };
 
-function shortList(items: string[], max = 5): string {
+function formatReadableDuration(totalSeconds: number): string {
+  const seconds = Math.max(0, Math.round(totalSeconds));
+  if (seconds < 60) return `${seconds} second${seconds === 1 ? "" : "s"}`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m > 0 ? `${h} hour${h === 1 ? "" : "s"} ${m} minute${m === 1 ? "" : "s"}` : `${h} hour${h === 1 ? "" : "s"}`;
+}
+
+function countEventsByType(list: DraftSourceEvent[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const ev of list) counts.set(ev.eventType, (counts.get(ev.eventType) ?? 0) + 1);
+  return counts;
+}
+
+function readableCountText(list: DraftSourceEvent[]): string {
+  return Array.from(countEventsByType(list).entries())
+    .map(([type, n]) => {
+      const label = type.replace(/^file_/, "").replaceAll("_", " ");
+      return `${label}: ${n}`;
+    })
+    .join(", ");
+}
+
+function readableTimeRange(list: DraftSourceEvent[]): string | null {
+  const times = list.map((e) => new Date(e.eventAt).getTime()).filter(Number.isFinite).sort((a, b) => a - b);
+  if (!times.length) return null;
+  const fmt = (ms: number) => new Date(ms).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
+  return times.length === 1 ? fmt(times[0]) : `${fmt(times[0])}–${fmt(times[times.length - 1])}`;
+}
+
+function perDeviceText(list: DraftSourceEvent[], secondsByDevice?: Map<string, number>): string {
+  const byDevice = new Map<string, DraftSourceEvent[]>();
+  for (const ev of list) {
+    const key = ev.deviceName || ev.deviceId || "";
+    const bucket = byDevice.get(key) ?? [];
+    bucket.push(ev);
+    byDevice.set(key, bucket);
+  }
+  if (byDevice.size <= 1) return "";
+  const parts = Array.from(byDevice.entries()).map(([name, evs]) => {
+    const devKey = evs[0]?.deviceId || name;
+    const seconds = secondsByDevice?.get(devKey) ?? evs.reduce((sum, ev) => {
+      const d = ev.metadata.duration_seconds;
+      return sum + (typeof d === "number" ? d : 0);
+    }, 0);
+    const timeText = seconds > 0 ? ` — ${formatReadableDuration(seconds)}` : "";
+    return `${name || "Another PC"}: ${evs.length} activity${timeText}`;
+  });
+  return ` Devices: ${parts.join("; ")}.`;
+}
+
+function shortList(items: string[], max = 8): string {
   const unique = Array.from(new Set(items)).slice(0, max);
   return unique.join(", ") + (new Set(items).size > max ? ` +${new Set(items).size - max} more` : "");
 }
@@ -305,15 +366,13 @@ export function buildDraftGroups(params: {
     const mapped = key !== "unmapped";
     const folderName = mapped ? first.folderDisplayName || "Approved Folder" : "General Desktop Activity";
     const files = list.map((e) => e.fileName).filter((n): n is string => !!n);
-    const counts = new Map<string, number>();
-    for (const ev of list) counts.set(ev.eventType, (counts.get(ev.eventType) ?? 0) + 1);
-    const countText = Array.from(counts.entries())
-      .map(([type, n]) => `${type.replace("file_", "").replace("_", " ")}: ${n}`)
-      .join(", ");
+    const countText = readableCountText(list);
+    const range = readableTimeRange(list);
+    const deviceText = perDeviceText(list);
+    const fileText = files.length ? ` Files worked on: ${shortList(files)}.` : "";
     const description = mapped
-      ? `${list.length} file activity event(s) in "${folderName}" (${countText}).` +
-        (files.length ? ` Files: ${shortList(files)}.` : "")
-      : `Desktop activity outside a mapped folder (${countText})` + (files.length ? `. Files: ${shortList(files)}.` : ".") ;
+      ? `Worked in folder "${folderName}" — ${list.length} file activity (${countText})${range ? `, ${range}` : ""}.${fileText}${deviceText}`
+      : `Desktop file activity outside a mapped folder — ${countText}${range ? `, ${range}` : ""}.${fileText}${deviceText}`;
     pending.push({
       group: {
         key: `folder:${key}`,
@@ -335,16 +394,24 @@ export function buildDraftGroups(params: {
       const d = ev.metadata.duration_seconds;
       return sum + (typeof d === "number" ? d : 0);
     }, 0);
-    const minutes = Math.round(seconds / 60);
+    const byDeviceSeconds = new Map<string, number>();
+    for (const ev of list) {
+      if (!ev.deviceId) continue;
+      const d = ev.metadata.duration_seconds;
+      byDeviceSeconds.set(ev.deviceId, (byDeviceSeconds.get(ev.deviceId) ?? 0) + (typeof d === "number" ? d : 0));
+    }
+    const range = readableTimeRange(list);
+    const deviceText = perDeviceText(list, byDeviceSeconds);
+    const durationText = seconds > 0
+      ? `Time consumed: ${formatReadableDuration(seconds)} (${list.length} session${list.length === 1 ? "" : "s"})${range ? `, ${range}` : ""}.`
+      : `Time consumed: not reported by the device (${list.length} session${list.length === 1 ? "" : "s"})${range ? `, ${range}` : ""}.`;
     pending.push({
       group: {
         key: `app:${exe}`,
         title: `Application work — ${appName}`,
         folderMappingId: null,
         projectId: null,
-        generatedDescription:
-          `Used ${appName} in ${list.length} active session(s)` +
-          (minutes > 0 ? ` for about ${minutes} minute(s).` : ". Duration was not reported by the device."),
+        generatedDescription: `Used ${appName}. ${durationText}${deviceText}`,
         sourceEventIds: list.map((e) => e.id),
         unmapped: true,
       },

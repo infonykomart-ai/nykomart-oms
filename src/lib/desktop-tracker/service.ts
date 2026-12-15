@@ -682,7 +682,7 @@ export async function regenerateDrafts(employeeId: string, companyId: string, da
   const [{ data: events }, { data: intervals }, { data: devices }, { data: folders }] = await Promise.all([
     supabase
       .from("desktop_activity_events")
-      .select("id, event_uuid, event_type, event_at, folder_mapping_id, file_name, file_extension, application_name, executable_name, metadata")
+      .select("id, event_uuid, event_type, event_at, folder_mapping_id, file_name, file_extension, application_name, executable_name, metadata, device_id")
       .eq("employee_id", employeeId)
       .gte("event_at", startIso)
       .lt("event_at", endIso),
@@ -692,7 +692,7 @@ export async function regenerateDrafts(employeeId: string, companyId: string, da
       .eq("employee_id", employeeId)
       .lt("start_at", endIso)
       .or(`end_at.is.null,end_at.gte.${startIso}`),
-    supabase.from("desktop_devices").select("id, last_heartbeat_at").eq("employee_id", employeeId),
+    supabase.from("desktop_devices").select("id, device_name, last_heartbeat_at").eq("employee_id", employeeId),
     supabase
       .from("desktop_folder_mappings")
       .select("id, folder_display_name, project_id")
@@ -715,6 +715,7 @@ export async function regenerateDrafts(employeeId: string, companyId: string, da
   });
 
   const folderById = new Map((folders ?? []).map((f) => [f.id, f]));
+  const deviceById = new Map((devices ?? []).map((d) => [d.id, d]));
   const sourceEvents: DraftSourceEvent[] = (events ?? []).map((e) => {
     const f = e.folder_mapping_id ? folderById.get(e.folder_mapping_id) : null;
     return {
@@ -728,6 +729,8 @@ export async function regenerateDrafts(employeeId: string, companyId: string, da
       applicationName: e.application_name,
       executableName: e.executable_name,
       metadata: (e.metadata ?? {}) as Record<string, string | number | boolean>,
+      deviceId: e.device_id ?? null,
+      deviceName: e.device_id ? deviceById.get(e.device_id)?.device_name ?? null : null,
       folderDisplayName: f?.folder_display_name ?? null,
       projectId: f?.project_id ?? null,
     };

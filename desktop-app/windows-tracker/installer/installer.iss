@@ -7,8 +7,17 @@
 #define MyAppVersion "1.0.0"
 #define MyAppPublisher "NYKO MART"
 #define MyAppExeName "NYKOMART.Tracker.exe"
+; Pass the app version at build time so the installer hides the update
+; auto-check button when the installed build is already current:
+;   ISCC.exe /DMyAppVersion=1.0.1 installer.iss
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
 
 [Setup]
+; Small icon shown in the installer wizard and in Windows "Apps" settings.
+SetupIconFile=..\NYKOMART.Tracker.App\Assets\app.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
 AppId={{8D3A9F3B-6B7C-4C2E-9B2D-2B7A7E1F5C11}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}

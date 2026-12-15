@@ -8,6 +8,7 @@ export const DESKTOP_TRACKER_CERT_FILENAME = "NYKOMART-Work-Tracker-Test-Signing
 export const DESKTOP_TRACKER_CERT_THUMBPRINT = "2CC165AB7014C692E2554BDCE7A785C3B38D8B6E";
 export const DESKTOP_TRACKER_BUCKET = "desktop-tracker";
 export const DESKTOP_TRACKER_OFFICE_SERVER_URL = "https://www.nykoinfotech.com";
+export const DESKTOP_TRACKER_UPDATE_MANIFEST_FILENAME = "latest.json";
 
 export type DesktopTrackerDownloadLinks = {
   installerUrl: string | null;

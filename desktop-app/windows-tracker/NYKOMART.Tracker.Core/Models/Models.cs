@@ -143,3 +143,19 @@ public sealed record TodayActivityResponse(
     List<WorkDraft> Drafts);
 
 public sealed record ApiError(string Message, int StatusCode);
+
+/// <summary>
+/// Small JSON file (latest.json) the app checks for updates. Written by the
+/// release upload script next to the signed installer.
+/// </summary>
+public sealed record UpdateManifest(
+    string LatestVersion,
+    string? MinRequiredVersion,
+    string DownloadUrl,
+    string Sha256,
+    string? ReleaseNotes = null,
+    bool Mandatory = false)
+{
+    public Version Latest { get; init; } = new(0, 0, 0, 0);
+    public Version? MinRequired { get; init; }
+}

@@ -87,6 +87,36 @@ public class ActivityRulesTests
     }
 
     [Fact]
+    public void Update_rules_compare_versions_and_require_minimum()
+    {
+        Assert.True(UpdateRules.IsNewerVersion(new Version(1, 0, 0), new Version(1, 0, 1)));
+        Assert.False(UpdateRules.IsNewerVersion(new Version(1, 0, 1), new Version(1, 0, 1)));
+        Assert.False(UpdateRules.IsNewerVersion(new Version(1, 0, 2), new Version(1, 0, 1)));
+
+        var latest = UpdateRules.Build("1.1.0", "1.0.5", "https://example.invalid/setup.exe", new string('a', 64));
+        Assert.Equal(new Version(1, 1, 0), latest.Latest);
+        Assert.True(UpdateRules.IsUpdateRequired(new Version(1, 0, 0), latest.Latest, latest.MinRequired, latest.Mandatory));
+        Assert.False(UpdateRules.IsUpdateRequired(new Version(1, 0, 9), latest.Latest, latest.MinRequired, latest.Mandatory));
+        Assert.False(UpdateRules.IsUpdateRequired(new Version(1, 1, 0), latest.Latest, latest.MinRequired, latest.Mandatory));
+
+        var optional = UpdateRules.Build("1.1.0", null, "https://example.invalid/setup.exe", new string('b', 64));
+        Assert.False(UpdateRules.IsUpdateRequired(new Version(1, 0, 0), optional.Latest, optional.MinRequired, optional.Mandatory));
+    }
+
+    [Fact]
+    public void Update_rules_parse_versions_and_check_sha256_text()
+    {
+        Assert.Equal(new Version(1, 0, 1), UpdateRules.ParseVersion("v1.0.1"));
+        Assert.Equal(new Version(0, 0, 0, 0), UpdateRules.ParseVersion("not-a-version"));
+        Assert.Equal(new Version(0, 0, 0, 0), UpdateRules.ParseVersion(null));
+        Assert.True(UpdateRules.IsSha256Hex(new string('a', 64)));
+        Assert.True(UpdateRules.IsSha256Hex(new string('A', 64)));
+        Assert.False(UpdateRules.IsSha256Hex("abc"));
+        Assert.False(UpdateRules.IsSha256Hex(new string('g', 64)));
+        Assert.False(UpdateRules.IsSha256Hex(null));
+    }
+
+    [Fact]
     public void Sync_response_contract_reads_rejected_interval_uuids()
     {
         const string json = """

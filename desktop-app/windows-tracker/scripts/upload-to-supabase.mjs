@@ -35,7 +35,16 @@ const certPath = env.TRACKER_CERT_PATH
   ? resolve(env.TRACKER_CERT_PATH)
   : join(repoRoot, "public", "downloads", CERT_FILE);
 
-for (const [label, p] of [["installer", installerPath], ["certificate", certPath]]) {
+// Versioned installer name: NYKOMART-Work-Tracker-Setup-<version>.exe
+// Falls back to 1.0.0 when TRACKER_VERSION is not set.
+const version = env.TRACKER_VERSION || "1.0.0";
+const versionedInstaller = `NYKOMART-Work-Tracker-Setup-${version}.exe`;
+const versionedPath = join(trackerRoot, "installer", "output", versionedInstaller);
+
+const effectiveInstallerPath = existsSync(versionedPath) ? versionedPath : installerPath;
+const effectiveInstallerName = existsSync(versionedPath) ? versionedInstaller : INSTALLER_FILE;
+
+for (const [label, p] of [["installer", effectiveInstallerPath], ["certificate", certPath]]) {
   if (!existsSync(p)) {
     console.error(`${label} not found: ${p}`);
     process.exit(1);
@@ -77,5 +86,5 @@ async function upload(filePath, objectName, contentType) {
   console.log(`URL ${data.publicUrl}`);
 }
 
-await upload(installerPath, INSTALLER_FILE, "application/octet-stream");
+await upload(effectiveInstallerPath, effectiveInstallerName, "application/octet-stream");
 await upload(certPath, CERT_FILE, "application/pkix-cert");

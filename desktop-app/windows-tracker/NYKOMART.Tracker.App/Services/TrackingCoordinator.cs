@@ -56,7 +56,7 @@ public sealed class TrackingCoordinator : IDisposable
     public string? LastError { get; private set; }
     public bool RemoteBlocked { get; private set; }
     public int PendingCount => _queue.PendingEventCount + _queue.PendingIntervalCount;
-    public string AppVersion => "1.0.0";
+    public string AppVersion => UpdateService.CurrentVersionText;
 
     public IReadOnlyList<string> RecentActivity
     {

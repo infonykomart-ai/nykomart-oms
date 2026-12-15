@@ -1,3 +1,10 @@
+param(
+  [string]$Version = "1.0.0",
+  [string]$MinRequiredVersion = "",
+  [string]$ReleaseNotes = "",
+  [switch]$MandatoryUpdate
+)
+
 $ErrorActionPreference = "Stop"
 
 $thumbprint = "2CC165AB7014C692E2554BDCE7A785C3B38D8B6E"
@@ -9,7 +16,7 @@ $solution = Join-Path $root "NYKOMART.Tracker.sln"
 $publishDir = Join-Path $root "installer\publish"
 $installerIss = Join-Path $root "installer\installer.iss"
 $outputDir = Join-Path $root "installer\output"
-$installerPath = Join-Path $outputDir "NYKOMART-Work-Tracker-Setup-1.0.0.exe"
+$installerPath = Join-Path $outputDir "NYKOMART-Work-Tracker-Setup-$Version.exe"
 
 if (-not (Test-Path $dotnet)) { throw "dotnet.exe not found: $dotnet" }
 if (-not (Test-Path $iscc)) { throw "ISCC.exe not found: $iscc" }
@@ -35,6 +42,9 @@ Invoke-Checked $dotnet @(
   "-p:PublishReadyToRun=true",
   "-p:DebugType=none",
   "-p:SatelliteResourceLanguages=en",
+  "-p:Version=$Version",
+  "-p:FileVersion=$Version.0",
+  "-p:AssemblyVersion=$Version.0",
   "-o", $publishDir
 ) "dotnet publish"
 
@@ -42,6 +52,22 @@ Invoke-Checked $dotnet @(
 Get-ChildItem $publishDir -Directory | Where-Object { $_.Name -ne "en" } | ForEach-Object {
   Remove-Item -Recurse -Force $_.FullName
 }
+
+# Supabase Storage rejects objects over 50 MB, so keep the installer lean:
+# design-time WinForms assemblies and XML docs are never needed at runtime.
+$dropNames = @(
+  "System.Windows.Forms.Design.dll",
+  "System.Windows.Forms.Design.Editors.dll",
+  "System.Windows.Forms.Primitives.dll",
+  "Microsoft.DiaSymReader.Native.amd64.dll",
+  "System.Design.dll",
+  "System.Drawing.Design.dll"
+)
+foreach ($name in $dropNames) {
+  $p = Join-Path $publishDir $name
+  if (Test-Path $p) { Remove-Item -Force $p }
+}
+Get-ChildItem $publishDir -Filter "*.xml" -File | ForEach-Object { Remove-Item -Force $_.FullName }
 
 $publishedExe = Join-Path $publishDir "NYKOMART.Tracker.exe"
 if (-not (Test-Path $publishedExe)) { throw "Published exe not found: $publishedExe" }
@@ -66,7 +92,7 @@ function Sign-Artifact([string]$Path) {
 
 Sign-Artifact $publishedExe
 
-Invoke-Checked $iscc @($installerIss) "Inno Setup compile"
+Invoke-Checked $iscc @("/DMyAppVersion=$Version", $installerIss) "Inno Setup compile"
 
 if (-not (Test-Path $installerPath)) { throw "Installer not found: $installerPath" }
 Sign-Artifact $installerPath
@@ -74,3 +100,12 @@ Sign-Artifact $installerPath
 $check = Get-AuthenticodeSignature -FilePath $installerPath
 $item = Get-Item $installerPath
 Write-Host "INSTALLER_READY Path=$installerPath SizeBytes=$($item.Length) Status=$($check.Status) Signer=$($check.SignerCertificate.Subject)"
+
+# Upload step is separate (needs Supabase keys). Next commands:
+#   node --env-file=.env.local desktop-app/windows-tracker/scripts/upload-to-supabase.mjs
+#   node --env-file=.env.local desktop-app/windows-tracker/scripts/upload-update-manifest.mjs --version $Version
+$hash = (Get-FileHash $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+Write-Host "SHA256 $hash"
+Write-Host "NEXT_UPLOAD_VERSION $Version"
+if ($MinRequiredVersion) { Write-Host "NEXT_MIN_REQUIRED $MinRequiredVersion" }
+if ($MandatoryUpdate) { Write-Host "NEXT_MANDATORY true" }

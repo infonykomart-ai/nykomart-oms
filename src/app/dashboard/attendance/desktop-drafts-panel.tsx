@@ -1,6 +1,8 @@
 // 2026-12-15 — Windows Work Tracker drafts for today. These are suggestions
-// built from desktop activity (metadata only). The employee edits, accepts or
-// excludes them before submitting the daily report; nothing is auto-submitted.
+// built from desktop activity (metadata only). They are added automatically
+// to the daily report when the employee presses Submit report below, in the
+// same existing remarks — the employee only needs to Edit or Exclude a line
+// that is wrong. Nothing is submitted by itself.
 import { updateMyDesktopDraft } from "./desktop-draft-actions";
 
 export type DesktopDraftRow = {
@@ -27,8 +29,8 @@ export function DesktopDraftsPanel({ drafts }: { drafts: DesktopDraftRow[] }) {
         <div>
           <div className="text-sm font-semibold text-slate-800">Desktop work drafts (Windows Work Tracker)</div>
           <p className="mt-0.5 text-xs text-slate-500">
-            Suggested from approved folder and application activity. Desktop observations — edit or exclude anything wrong.
-            Accepted drafts are added to your report note when you press Submit report below.
+            Suggested from approved folder and application activity, with time consumed and the PC name when another computer was used.
+            These lines are added automatically to your report when you press Submit report below — open / exclude only a line that is wrong.
           </p>
         </div>
       </div>

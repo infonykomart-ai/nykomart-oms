@@ -35,8 +35,11 @@ export async function submitMyDailyReport(
     return { error: "Reports older than 31 days are closed. Ask an admin for a correction.", success: false, message: "" };
   }
 
-  // 2026-12-15 — accepted/edited Windows Work Tracker drafts are appended to
-  // the employee's own remarks ONLY when the employee explicitly submits.
+  // 2026-12-15 — Windows Work Tracker lines are appended to the employee's
+  // own remarks ONLY when the employee submits with the existing Submit
+  // button. The existing submit_employee_daily_report RPC/formula is not
+  // changed; draft lines are included automatically and only a line the
+  // employee explicitly excluded is left out (see getDraftReportLines).
   const desktopLines = await getDraftReportLines(employee.id, date).catch(() => []);
   const desktopNote = desktopLines.length
     ? `Desktop work tracker:\n${desktopLines.join("\n")}`

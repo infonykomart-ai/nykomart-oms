@@ -276,14 +276,32 @@ test("active time unions overlapping devices and never counts after last heartbe
   assert.equal(noHb, 0);
 });
 
-test("daily report summary lines include only accepted/edited drafts", () => {
+test("daily report summary lines include drafts, accepted and edited (never excluded)", () => {
   const lines = buildDesktopSummaryLines([
     { title: "Work in Orders", employee_description: "Updated dispatch sheet", generated_description: "gen", suggested_duration_minutes: 25, status: "edited" },
     { title: "Work in Designs", employee_description: "ignored", generated_description: "gen", suggested_duration_minutes: 10, status: "excluded" },
     { title: "Draft only", employee_description: "not accepted yet", generated_description: "gen", suggested_duration_minutes: 5, status: "draft" },
     { title: "Application work — Excel", employee_description: null, generated_description: "Used Excel for 12 minute(s).", suggested_duration_minutes: 12, status: "accepted" },
   ]);
-  assert.equal(lines.length, 2);
+  assert.equal(lines.length, 3);
   assert.match(lines[0], /^\- Work in Orders: Updated dispatch sheet \(about 25 min desktop time\)$/);
-  assert.match(lines[1], /Application work — Excel: Used Excel/);
+  assert.match(lines[1], /Draft only: not accepted yet/);
+  assert.match(lines[2], /Application work — Excel: Used Excel/);
+});
+
+test("readable app and folder lines include time consumed, file names and per-PC time", () => {
+  const events: DraftSourceEvent[] = [
+    { id: UUID_A, eventUuid: UUID_A, eventType: "app_active", eventAt: "2026-12-15T04:45:00.000Z", folderMappingId: null, fileName: null, fileExtension: null, applicationName: "Google Chrome", executableName: "chrome.exe", metadata: { duration_seconds: 120 }, deviceId: "dev-A", deviceName: "Office PC" },
+    { id: UUID_B, eventUuid: UUID_B, eventType: "app_active", eventAt: "2026-12-15T05:45:00.000Z", folderMappingId: null, fileName: null, fileExtension: null, applicationName: "Google Chrome", executableName: "chrome.exe", metadata: { duration_seconds: 180 }, deviceId: "dev-B", deviceName: "Home Laptop" },
+    { id: UUID_C, eventUuid: UUID_C, eventType: "file_modified", eventAt: "2026-12-15T04:30:00.000Z", folderMappingId: FOLDER_ID, fileName: "SKU-123-orders.xlsx", fileExtension: "xlsx", applicationName: null, executableName: null, metadata: {}, folderDisplayName: "Orders", projectId: null, deviceId: "dev-A", deviceName: "Office PC" },
+  ];
+  const groups = buildDraftGroups({ events, activeMinutes: 10 });
+  const chrome = groups.find((g) => g.title.includes("Google Chrome"));
+  assert.ok(chrome);
+  assert.match(chrome!.generatedDescription, /Used Google Chrome\. Time consumed: 5 minutes \(2 sessions\)/);
+  assert.match(chrome!.generatedDescription, /Devices: Office PC: 1 activity — 2 minutes; Home Laptop: 1 activity — 3 minutes\./);
+  const orders = groups.find((g) => g.title === "Work in Orders");
+  assert.ok(orders);
+  assert.match(orders!.generatedDescription, /Worked in folder "Orders"/);
+  assert.match(orders!.generatedDescription, /Files worked on: SKU-123-orders\.xlsx\./);
 });

@@ -18,6 +18,8 @@ public partial class MainWindow : Window
     private readonly TrackingCoordinator _coordinator;
     private readonly SessionStore _store;
     private readonly StartupManager _startupManager = new();
+    private UpdateManifest? _pendingUpdate;
+    private bool _pendingUpdateRequired;
     private StoredSession? _session;
     private bool _busy;
 
@@ -222,6 +224,77 @@ public partial class MainWindow : Window
     private static SolidColorBrush Brush(string hex)
     {
         return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+    }
+
+    // ---- Auto-update UI ----
+    public void ShowUpdateStatus(string message)
+    {
+        UpdateStatusText.Text = message;
+        UpdateStatusText2.Text = message;
+    }
+
+    public void OnUpdateAvailable(UpdateManifest manifest, bool required)
+    {
+        _pendingUpdate = manifest;
+        _pendingUpdateRequired = required;
+        var title = required
+            ? $"Update required — version {manifest.LatestVersion}"
+            : $"New update available — version {manifest.LatestVersion}";
+        var notes = string.IsNullOrWhiteSpace(manifest.ReleaseNotes)
+            ? (required ? "This update is required. Please update now." : "A newer version is ready. Update when you are ready.")
+            : manifest.ReleaseNotes;
+        UpdateTitleText.Text = title;
+        UpdateNotesText.Text = notes;
+        UpdateTitleText2.Text = title;
+        UpdateNotesText2.Text = notes;
+        UpdateBox.Visibility = Visibility.Visible;
+        UpdateBox2.Visibility = Visibility.Visible;
+        UpdateLaterButton.Visibility = required ? Visibility.Collapsed : Visibility.Visible;
+        UpdateLaterButton2.Visibility = required ? Visibility.Collapsed : Visibility.Visible;
+        ShowUpdateStatus(required
+            ? $"Update {manifest.LatestVersion} is required."
+            : $"Update {manifest.LatestVersion} is available.");
+    }
+
+    private void HideUpdateBox()
+    {
+        UpdateBox.Visibility = Visibility.Collapsed;
+        UpdateBox2.Visibility = Visibility.Collapsed;
+        if (!_pendingUpdateRequired) _pendingUpdate = null;
+    }
+
+    private async void UpdateNowButton_Click(object sender, RoutedEventArgs e)
+    {
+        var manifest = _pendingUpdate;
+        if (manifest is null) return;
+        if (_busy) return;
+        try
+        {
+            _busy = true;
+            UpdateNowButton.IsEnabled = false;
+            UpdateNowButton2.IsEnabled = false;
+            ShowUpdateStatus($"Downloading update {manifest.LatestVersion}…");
+            var service = ((App)System.Windows.Application.Current).UpdateServiceForWindow(this);
+            bool started = await service.DownloadAndInstallAsync(manifest, ShowUpdateStatus);
+            if (!started) ShowUpdateStatus("Update could not be installed. Please try again later.");
+        }
+        catch (Exception ex)
+        {
+            ShowUpdateStatus("Update failed: " + ex.Message);
+        }
+        finally
+        {
+            _busy = false;
+            UpdateNowButton.IsEnabled = true;
+            UpdateNowButton2.IsEnabled = true;
+        }
+    }
+
+    private void UpdateLaterButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pendingUpdateRequired) return;
+        HideUpdateBox();
+        ShowUpdateStatus("Update postponed. You can update later from Settings.");
     }
 
     private async Task PromptConsentAsync()

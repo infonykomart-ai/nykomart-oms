@@ -11,11 +11,19 @@
     <AssemblyName>NYKOMART.Tracker</AssemblyName>
     <RootNamespace>NYKOMART.Tracker.App</RootNamespace>
     <Version>1.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Product>NYKOMART Work Tracker</Product>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\NYKOMART.Tracker.Core\NYKOMART.Tracker.Core.csproj" />
     <ProjectReference Include="..\NYKOMART.Tracker.Windows\NYKOMART.Tracker.Windows.csproj" />
     <ProjectReference Include="..\NYKOMART.Tracker.Sync\NYKOMART.Tracker.Sync.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+    <Resource Include="Assets\logo.png" />
   </ItemGroup>
 </Project>
