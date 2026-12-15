@@ -18,6 +18,7 @@ import { resolveTelegramBotUsername } from "@/lib/attendance/telegram-notify";
 import { formatISTShort } from "@/lib/format-ist";
 import { todayIST } from "@/lib/attendance/ist-date";
 import { activeStoreGrants, type StoreAccessGrant } from "./store-access-expiry";
+import { employeeCompanyIds, storesForCompanies } from "./store-access-companies";
 import Link from "next/link";
 
 // 2026-09-29 — FedEx-style upgrade: the bare "Employees" h1 row became a
@@ -377,7 +378,10 @@ export default async function EmployeesAdminPage() {
                         details={toEmployeeDetails(e)}
                         roleId={e.role_id}
                         roles={roles ?? []}
-                        stores={stores ?? []}
+                        stores={storesForCompanies(
+                          stores ?? [],
+                          employeeCompanyIds(e.company_id, companyAccessByEmployee.get(e.id) ?? [])
+                        )}
                         currentAccess={storeAccessByEmployee.get(e.id) ?? []}
                         today={today}
                         companies={companies ?? []}

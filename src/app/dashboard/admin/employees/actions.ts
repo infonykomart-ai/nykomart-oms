@@ -23,6 +23,7 @@ import { randomUUID } from "node:crypto";
 import { sendTestTelegram } from "@/lib/attendance/telegram-notify";
 import { todayIST } from "@/lib/attendance/ist-date";
 import { buildStoreGrants, type StoreAccessGrant } from "./store-access-expiry";
+import { employeeCompanyIds, invalidStoreIds } from "./store-access-companies";
 
 export type EmployeeFormState = {
   error: string | null;
@@ -203,6 +204,8 @@ export async function createEmployee(_prev: EmployeeFormState, formData: FormDat
   const dateOfJoining = str(formData, "date_of_joining") || null;
   const extraCompanyIds = formData.getAll("company_access").map(String).filter(Boolean);
   const storeAccessIds = formData.getAll("store_access").map(String).filter(Boolean);
+  const companyIds = employeeCompanyIds(homeCompanyId, extraCompanyIds);
+  const storeIds = Array.from(new Set(storeAccessIds));
 
   if (!name || !email || !password || !homeCompanyId || !roleId) {
     return { error: "Name, email, password, company, and role are all required.", success: null };
@@ -224,6 +227,14 @@ export async function createEmployee(_prev: EmployeeFormState, formData: FormDat
       .eq("company_id", homeCompanyId)
       .maybeSingle();
     if (!dept) return { error: "Selected department doesn't belong to the home company.", success: null };
+  }
+  // 2026-12-15 — ticked stores must belong to the selected companies.
+  if (storeIds.length > 0) {
+    const { data: storeRows, error: storeError } = await supabase.from("stores").select("id, company_id").in("id", storeIds);
+    if (storeError) return { error: `Could not check the selected stores: ${storeError.message}`, success: null };
+    if (invalidStoreIds(storeIds, storeRows ?? [], companyIds).length > 0) {
+      return { error: "Ticked stores must belong to the selected companies.", success: null };
+    }
   }
 
   const { data: authUser, error: authError } = await supabase.auth.admin.createUser({
@@ -263,7 +274,6 @@ export async function createEmployee(_prev: EmployeeFormState, formData: FormDat
     return { error: `Employee record could not be saved: ${empError?.message ?? "unknown error"}`, success: null };
   }
 
-  const companyIds = Array.from(new Set([homeCompanyId, ...extraCompanyIds]));
   if (companyIds.length > 0) {
     await supabase
       .from("employee_company_access")
@@ -274,7 +284,6 @@ export async function createEmployee(_prev: EmployeeFormState, formData: FormDat
   // actually assigned to work on. Optional (a role without ad_spend_entry
   // just never uses this), and separate from ad_spend_report_all logins
   // (Finance/MD/Admin/Higher Authority) which see every store regardless.
-  const storeIds = Array.from(new Set(storeAccessIds));
   if (storeIds.length > 0) {
     await supabase
       .from("employee_store_access")
@@ -767,6 +776,33 @@ export async function updateEmployeeStoreAccess(_prev: SimpleActionState, formDa
     return { error: "Choose either a new expiry date or remove expiry — not both.", success: false };
   }
   const validUntil = validUntilRaw || null;
+
+  // 2026-12-15 — ticked stores must belong to this employee's reachable
+  // companies (home company + employee_company_access).
+  const { data: employeeRow } = await supabase
+    .from("employees")
+    .select("company_id")
+    .eq("id", employeeId)
+    .maybeSingle();
+  if (!employeeRow) return { error: "Employee not found.", success: false };
+  const { data: companyRows } = await supabase
+    .from("employee_company_access")
+    .select("company_id")
+    .eq("employee_id", employeeId);
+  const companyIds = employeeCompanyIds(
+    employeeRow.company_id,
+    (companyRows ?? []).map((row) => row.company_id)
+  );
+  if (storeIds.length > 0) {
+    const { data: storeRows, error: storeError } = await supabase
+      .from("stores")
+      .select("id, company_id")
+      .in("id", storeIds);
+    if (storeError) return { error: `Could not check the selected stores: ${storeError.message}`, success: false };
+    if (invalidStoreIds(storeIds, storeRows ?? [], companyIds).length > 0) {
+      return { error: "Ticked stores must belong to this employee's companies.", success: false };
+    }
+  }
 
   // Snapshot the current grants (including expiry) so a blank save keeps an
   // existing temporary expiry and the audit log can show what changed.

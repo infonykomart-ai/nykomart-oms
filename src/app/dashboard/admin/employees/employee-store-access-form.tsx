@@ -73,7 +73,7 @@ export function EmployeeStoreAccessForm({
             </label>
           );
         })}
-        {stores.length === 0 && <p className="text-xs text-slate-400">No stores set up yet.</p>}
+        {stores.length === 0 && <p className="text-xs text-slate-400">No stores in this employee&apos;s companies yet.</p>}
       </div>
 
       {/* 2026-11-21 (round 2) — temporary access: a date here ends the grant
