@@ -30,16 +30,46 @@ export async function POST(request: Request) {
     { auth: { autoRefreshToken: false, persistSession: false } }
   );
   const { data: signIn, error: signInError } = await authClient.auth.signInWithPassword({ email, password });
-  if (signInError || !signIn.user) return jsonError("Invalid email or password.", 401);
+  if (signInError || !signIn.user) {
+    // Log the real reason (wrong password, unconfirmed email, rate limit...)
+    // but never echo it to the client: that body text can leak whether the
+    // account exists. The client only ever sees "Invalid email or password."
+    console.error("[desktop] register sign-in failed", {
+      email,
+      message: signInError?.message ?? "no user returned",
+      code: signInError?.code ?? null,
+      status: signInError?.status ?? null,
+    });
+    return jsonError("Invalid email or password.", 401);
+  }
 
   const supabase = createServiceRoleClientUnchecked();
-  const { data: employee } = await supabase
+  const { data: employee, error: employeeError } = await supabase
     .from("employees")
     .select("id, name, company_id, active")
     .eq("auth_user_id", signIn.user.id)
     .maybeSingle();
 
+  if (employeeError) {
+    console.error("[desktop] register employee lookup failed", {
+      authUserId: signIn.user.id,
+      message: employeeError.message,
+      code: employeeError.code ?? null,
+      details: employeeError.details ?? null,
+      hint: employeeError.hint ?? null,
+    });
+    return jsonError("Could not register this device.", 500);
+  }
+
   if (!employee || employee.active === false) {
+    // No DB error. The login is valid but no active employee record is
+    // linked to it, so say that in the log instead of hiding it.
+    console.error("[desktop] register no active employee", {
+      authUserId: signIn.user.id,
+      email,
+      employeeFound: Boolean(employee),
+      employeeActive: employee ? employee.active : null,
+    });
     return jsonError("No active employee record for this account.", 403);
   }
 
@@ -61,13 +91,36 @@ export async function POST(request: Request) {
     .single();
 
   if (insertError || !device) {
-    return jsonError("Could not register this device.", 500);
+    // This is the "Could not register this device." the app shows. Log the
+    // real Supabase error so the cause (missing table, foreign key, check
+    // constraint, ...) is visible in Vercel logs. Never log the token.
+    console.error("[desktop] register device insert failed", {
+      employeeId: employee.id,
+      companyId: employee.company_id,
+      deviceType,
+      message: insertError?.message ?? "no device returned",
+      code: insertError?.code ?? null,
+      details: insertError?.details ?? null,
+      hint: insertError?.hint ?? null,
+    });
+    return jsonError("Could not register this device." + (insertError?.code ? ` (${insertError.code})` : ""), 500);
   }
 
-  await supabase.from("desktop_agent_sync_state").upsert(
+  const { error: syncStateError } = await supabase.from("desktop_agent_sync_state").upsert(
     { device_id: device.id, sync_status: "never", pending_event_count: 0 },
     { onConflict: "device_id" }
   );
+  if (syncStateError) {
+    // Device row exists, so registration still succeeds. Log it so a missing
+    // sync-state table shows up instead of failing silently forever.
+    console.error("[desktop] register sync-state upsert failed", {
+      deviceId: device.id,
+      message: syncStateError.message,
+      code: syncStateError.code ?? null,
+      details: syncStateError.details ?? null,
+      hint: syncStateError.hint ?? null,
+    });
+  }
 
   return NextResponse.json({
     ok: true,
