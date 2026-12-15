@@ -9,12 +9,13 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { EmployeeStoreAccessForm } from "./employee-store-access-form";
+import type { StoreAccessGrant } from "./store-access-expiry";
 
 export type LockedOutEmployee = {
   id: string;
   name: string;
-  /** Stores currently ticked for this login. */
-  storeIds: string[];
+  /** All current store grants for this login, including expired ones. */
+  access: StoreAccessGrant[];
   /** Companies this login can act in (home company + granted companies). */
   companyIds: string[];
 };
@@ -22,9 +23,11 @@ export type LockedOutEmployee = {
 export function LockoutWarning({
   employees,
   stores,
+  today,
 }: {
   employees: LockedOutEmployee[];
   stores: { id: string; name: string; company_id: string }[];
+  today: string;
 }) {
   const router = useRouter();
   const [openId, setOpenId] = useState<string | null>(null);
@@ -79,7 +82,8 @@ export function LockoutWarning({
                 key={open.id}
                 employeeId={open.id}
                 stores={openStores}
-                currentStoreIds={open.storeIds}
+                currentAccess={open.access}
+                today={today}
                 onDone={() => {
                   setOpenId(null);
                   // Re-run the page so the banner/badge update from the DB.

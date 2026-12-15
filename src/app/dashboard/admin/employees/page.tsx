@@ -16,6 +16,8 @@ import { EmployeeTelegramCell } from "./employee-telegram-cell";
 // telegram-notify.ts.
 import { resolveTelegramBotUsername } from "@/lib/attendance/telegram-notify";
 import { formatISTShort } from "@/lib/format-ist";
+import { todayIST } from "@/lib/attendance/ist-date";
+import { activeStoreGrants, type StoreAccessGrant } from "./store-access-expiry";
 import Link from "next/link";
 
 // 2026-09-29 — FedEx-style upgrade: the bare "Employees" h1 row became a
@@ -37,7 +39,7 @@ export default async function EmployeesAdminPage() {
   // salary page), so read it via the service-role client.
   const finSupabase = createServiceRoleClient();
 
-  const [{ data: employees }, { data: roles }, { data: roleCaps }, { data: companies }, { data: companyAccess }, { data: stores }, { data: storeAccess }, { data: advances }, { data: documentsRaw }, { data: departments }, { data: storeAccessLog }] =
+  const [{ data: employees }, { data: roles }, { data: roleCaps }, { data: companies }, { data: companyAccess }, { data: stores }, storeAccess, { data: advances }, { data: documentsRaw }, { data: departments }, { data: storeAccessLog }] =
     await Promise.all([
       // 2026-12-09 — explicit list, never `*`: this row is handed to a client
       // component, and `*` would ship password_hash (and auth ids) to the
@@ -63,7 +65,16 @@ export default async function EmployeesAdminPage() {
       supabase.from("employee_company_access").select("employee_id, company_id"),
       // 2026-08-08: store-scoped Ad Spend — see employee-store-access-form.tsx.
       supabase.from("stores").select("id, name, company_id").order("name"),
-      supabase.from("employee_store_access").select("employee_id, store_id"),
+      // 2026-12-15 — read valid_until too, so expired temporary grants are not
+      // shown as active ticks or allowed to hide the no-store warning.
+      (async () => {
+        const res = await supabase
+          .from("employee_store_access")
+          .select("employee_id, store_id, valid_until");
+        if (!res.error) return res.data ?? [];
+        const fallback = await supabase.from("employee_store_access").select("employee_id, store_id");
+        return (fallback.data ?? []).map((r) => ({ ...r, valid_until: null as string | null }));
+      })(),
       finSupabase.from("employee_advances").select("employee_id, outstanding_amount").gt("outstanding_amount", 0),
       // 2026-09-11 (Payroll Phase 3) — see employee-documents-panel.tsx.
       finSupabase
@@ -106,11 +117,21 @@ export default async function EmployeesAdminPage() {
     list.push(row.company_id);
     companyAccessByEmployee.set(row.employee_id, list);
   }
-  const storeIdsByEmployee = new Map<string, string[]>();
+  const today = todayIST();
+  const storeAccessByEmployee = new Map<string, StoreAccessGrant[]>();
   for (const row of storeAccess ?? []) {
-    const list = storeIdsByEmployee.get(row.employee_id) ?? [];
-    list.push(row.store_id);
-    storeIdsByEmployee.set(row.employee_id, list);
+    const list = storeAccessByEmployee.get(row.employee_id) ?? [];
+    list.push({ store_id: row.store_id, valid_until: row.valid_until });
+    storeAccessByEmployee.set(row.employee_id, list);
+  }
+  // Expired grants stay in the map so the Store Access panel can show the
+  // old expiry, but only grants valid today count as active access here.
+  const activeStoreIdsByEmployee = new Map<string, string[]>();
+  for (const [employeeId, grants] of storeAccessByEmployee) {
+    activeStoreIdsByEmployee.set(
+      employeeId,
+      activeStoreGrants(grants, today).map((grant) => grant.store_id)
+    );
   }
 
   // 2026-11-21 — "STRICT RULE SE KOI LOCK OUT NA HO": Store Ad Spend now
@@ -137,7 +158,7 @@ export default async function EmployeesAdminPage() {
       storeWarnings({
         active: e.active,
         capabilities: capsByRole.get(e.role_id) ?? new Set<string>(),
-        storeIds: storeIdsByEmployee.get(e.id) ?? [],
+        storeIds: activeStoreIdsByEmployee.get(e.id) ?? [],
         companyIds: [e.company_id, ...(companyAccessByEmployee.get(e.id) ?? [])],
         storeCompanyId,
       }),
@@ -152,7 +173,7 @@ export default async function EmployeesAdminPage() {
   const lockedOutProps = lockedOutEmployees.map((e) => ({
     id: e.id,
     name: e.name,
-    storeIds: storeIdsByEmployee.get(e.id) ?? [],
+    access: storeAccessByEmployee.get(e.id) ?? [],
     companyIds: [e.company_id, ...(companyAccessByEmployee.get(e.id) ?? [])],
   }));
 
@@ -223,7 +244,7 @@ export default async function EmployeesAdminPage() {
           and fixable from the banner itself (assign stores inline). The id is
           the anchor the Ad Spend empty-module messages link to. */}
       <div id="store-access" className="scroll-mt-24">
-        <LockoutWarning employees={lockedOutProps} stores={stores ?? []} />
+        <LockoutWarning employees={lockedOutProps} stores={stores ?? []} today={today} />
         <MetaStoreWarning employees={metaWarningEmployees.map((e) => ({ id: e.id, name: e.name }))} />
         {(storeAccessLog ?? []).length > 0 && (
           <details className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
@@ -357,7 +378,8 @@ export default async function EmployeesAdminPage() {
                         roleId={e.role_id}
                         roles={roles ?? []}
                         stores={stores ?? []}
-                        currentStoreIds={storeIdsByEmployee.get(e.id) ?? []}
+                        currentAccess={storeAccessByEmployee.get(e.id) ?? []}
+                        today={today}
                         companies={companies ?? []}
                         companyAccess={companyAccessByEmployee.get(e.id) ?? []}
                         reportsToOptions={employeeOptions.filter((o) => o.id !== e.id)}

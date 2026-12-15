@@ -4,6 +4,7 @@ import { useActionState, useEffect, useState, useTransition } from "react";
 import { changeEmployeeRole, deleteEmployee, setEmployeeActive, resetEmployeePassword, type SimpleActionState } from "./actions";
 import { EmployeeDetailsForm, type EmployeeDetails } from "./employee-details-form";
 import { EmployeeStoreAccessForm } from "./employee-store-access-form";
+import type { StoreAccessGrant } from "./store-access-expiry";
 import { EmployeeDocumentsPanel, type EmployeeDocumentRow } from "./employee-documents-panel";
 
 const initialResetState: SimpleActionState = { error: null, success: false };
@@ -16,7 +17,8 @@ export function EmployeeRowActions({
   roleId,
   roles,
   stores,
-  currentStoreIds,
+  currentAccess,
+  today,
   companies,
   companyAccess,
   reportsToOptions,
@@ -32,7 +34,8 @@ export function EmployeeRowActions({
   roleId: string;
   roles: { id: string; name: string }[];
   stores: { id: string; name: string; company_id: string }[];
-  currentStoreIds: string[];
+  currentAccess: StoreAccessGrant[];
+  today: string;
   // 2026-10-13 — "puri trah se edit": ALL companies (home-company select
   // must render an inactive current company too) + this employee's
   // current employee_company_access rows for the checkboxes.
@@ -178,7 +181,8 @@ export function EmployeeRowActions({
         <EmployeeStoreAccessForm
           employeeId={employeeId}
           stores={stores}
-          currentStoreIds={currentStoreIds}
+          currentAccess={currentAccess}
+          today={today}
           onDone={() => setStoreAccessOpen(false)}
         />
       )}

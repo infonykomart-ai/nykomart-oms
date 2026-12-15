@@ -2,6 +2,7 @@
 
 import { useActionState, useEffect } from "react";
 import { updateEmployeeStoreAccess, type SimpleActionState } from "./actions";
+import { isStoreGrantActive, type StoreAccessGrant } from "./store-access-expiry";
 
 const initialState: SimpleActionState = { error: null, success: false };
 
@@ -15,15 +16,18 @@ const initialState: SimpleActionState = { error: null, success: false };
 export function EmployeeStoreAccessForm({
   employeeId,
   stores,
-  currentStoreIds,
+  currentAccess,
+  today,
   onDone,
 }: {
   employeeId: string;
   stores: { id: string; name: string; company_id: string }[];
-  currentStoreIds: string[];
+  currentAccess: StoreAccessGrant[];
+  today: string;
   onDone: () => void;
 }) {
   const [state, formAction, pending] = useActionState(updateEmployeeStoreAccess, initialState);
+  const grantByStore = new Map(currentAccess.map((grant) => [grant.store_id, grant]));
 
   useEffect(() => {
     if (state.success) {
@@ -45,36 +49,52 @@ export function EmployeeStoreAccessForm({
       </p>
 
       <div className="flex flex-wrap gap-2">
-        {stores.map((s) => (
-          <label key={s.id} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700">
-            <input
-              type="checkbox"
-              name="store_access"
-              value={s.id}
-              defaultChecked={currentStoreIds.includes(s.id)}
-              className="rounded border-slate-300"
-            />
-            {s.name}
-          </label>
-        ))}
+        {stores.map((s) => {
+          const grant = grantByStore.get(s.id);
+          const active = grant ? isStoreGrantActive(grant, today) : false;
+          return (
+            <label key={s.id} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                name="store_access"
+                value={s.id}
+                defaultChecked={active}
+                className="rounded border-slate-300"
+              />
+              <span className="flex flex-col">
+                <span>{s.name}</span>
+                {grant && !grant.valid_until && <span className="text-[10px] text-slate-400">Permanent</span>}
+                {grant?.valid_until && (
+                  <span className={`text-[10px] font-medium ${active ? "text-amber-700" : "text-rose-600"}`}>
+                    {active ? "Expires" : "Expired"} {grant.valid_until}
+                  </span>
+                )}
+              </span>
+            </label>
+          );
+        })}
         {stores.length === 0 && <p className="text-xs text-slate-400">No stores set up yet.</p>}
       </div>
 
       {/* 2026-11-21 (round 2) — temporary access: a date here ends the grant
-          automatically after that day, so leave coverage no longer needs a
-          manual cleanup. Blank keeps it permanent. */}
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="text-xs font-medium text-slate-500">
-          Access expires on (optional)
+          automatically after that day. 2026-12-15 — blank now keeps each
+          existing store's expiry instead of wiping it on save. */}
+      <div className="space-y-2">
+        <label className="block text-xs font-medium text-slate-500">
+          New access expiry (optional)
           <input
             type="date"
             name="valid_until"
             className="mt-1 block rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800"
           />
         </label>
-        <p className="max-w-sm text-[11px] text-slate-400">
-          Blank = permanent. Setting a date replaces any existing expiry for these stores; after that day the login stops
-          seeing them without any manual change.
+        <label className="flex items-center gap-2 text-xs text-slate-600">
+          <input type="checkbox" name="clear_expiry" value="1" className="rounded border-slate-300" />
+          Remove expiry from ticked stores (make them permanent)
+        </label>
+        <p className="max-w-md text-[11px] text-slate-400">
+          Blank = keep each ticked store&apos;s current expiry. A new date applies to all ticked stores. After the
+          expiry day the login stops seeing that store without any manual change.
         </p>
       </div>
 

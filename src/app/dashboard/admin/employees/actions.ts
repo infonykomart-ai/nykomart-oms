@@ -21,6 +21,8 @@ import { randomUUID } from "node:crypto";
 // notifications moved WhatsApp → Telegram this same day (user choice:
 // "WhatsApp: Band — sirf Telegram").
 import { sendTestTelegram } from "@/lib/attendance/telegram-notify";
+import { todayIST } from "@/lib/attendance/ist-date";
+import { buildStoreGrants, type StoreAccessGrant } from "./store-access-expiry";
 
 export type EmployeeFormState = {
   error: string | null;
@@ -753,36 +755,64 @@ export async function updateEmployeeStoreAccess(_prev: SimpleActionState, formDa
   const employeeId = str(formData, "employee_id");
   if (!employeeId) return { error: "Employee missing.", success: false };
   const storeIds = Array.from(new Set(formData.getAll("store_access").map(String).filter(Boolean)));
-  // 2026-11-21 (round 2) — optional temporary grant. Blank = permanent.
+  // 2026-11-21 (round 2) — optional temporary grant.
+  // 2026-12-15 — blank no longer wipes an existing expiry on save; see
+  // buildStoreGrants in store-access-expiry.ts for the exact rules.
   const validUntilRaw = str(formData, "valid_until");
+  const clearExpiry = str(formData, "clear_expiry") === "1";
   if (validUntilRaw && !/^\d{4}-\d{2}-\d{2}$/.test(validUntilRaw)) {
     return { error: "Access expiry must be a valid date (YYYY-MM-DD) or blank.", success: false };
   }
+  if (validUntilRaw && clearExpiry) {
+    return { error: "Choose either a new expiry date or remove expiry — not both.", success: false };
+  }
   const validUntil = validUntilRaw || null;
 
-  // Snapshot the current grant so the audit log can show exactly what changed.
-  const { data: before } = await supabase.from("employee_store_access").select("store_id").eq("employee_id", employeeId);
-  const beforeIds = new Set((before ?? []).map((r) => r.store_id));
+  // Snapshot the current grants (including expiry) so a blank save keeps an
+  // existing temporary expiry and the audit log can show what changed.
+  let before: StoreAccessGrant[] = [];
+  const beforeRes = await supabase
+    .from("employee_store_access")
+    .select("store_id, valid_until")
+    .eq("employee_id", employeeId);
+  if (!beforeRes.error) {
+    before = beforeRes.data ?? [];
+  } else {
+    const fallback = await supabase.from("employee_store_access").select("store_id").eq("employee_id", employeeId);
+    before = (fallback.data ?? []).map((r) => ({ store_id: r.store_id, valid_until: null }));
+  }
+  const beforeIds = new Set(before.map((r) => r.store_id));
 
   const { error: delError } = await supabase.from("employee_store_access").delete().eq("employee_id", employeeId);
   if (delError) return { error: delError.message, success: false };
 
-  if (storeIds.length > 0) {
-    const rows = storeIds.map((store_id) => ({ employee_id: employeeId, store_id, valid_until: validUntil }));
+  const grants = buildStoreGrants({
+    existing: before,
+    storeIds,
+    newExpiry: validUntil,
+    clearExpiry,
+    today: todayIST(),
+  });
+  if (grants.length > 0) {
+    const rows = grants.map((grant) => ({
+      employee_id: employeeId,
+      store_id: grant.store_id,
+      valid_until: grant.valid_until,
+    }));
     let { error: insError } = await supabase.from("employee_store_access").insert(rows);
     if (insError) {
       // Before the round-2 migration the column does not exist yet; the
       // grant itself must still save.
       ({ error: insError } = await supabase
         .from("employee_store_access")
-        .insert(storeIds.map((store_id) => ({ employee_id: employeeId, store_id }))));
+        .insert(grants.map((grant) => ({ employee_id: employeeId, store_id: grant.store_id }))));
     }
     if (insError) return { error: insError.message, success: false };
   }
 
   // Audit trail — best-effort: the assignment above already succeeded, so a
   // missing log table (pre-migration) must not turn this into an error.
-  const afterIds = new Set(storeIds);
+  const afterIds = new Set(grants.map((grant) => grant.store_id));
   const logRows: { employee_id: string; store_id: string; actor_employee_id: string; action: string }[] = [];
   for (const store_id of afterIds) if (!beforeIds.has(store_id)) logRows.push({ employee_id: employeeId, store_id, actor_employee_id: actor.id, action: "granted" });
   for (const store_id of beforeIds) if (!afterIds.has(store_id)) logRows.push({ employee_id: employeeId, store_id, actor_employee_id: actor.id, action: "revoked" });
