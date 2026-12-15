@@ -1,0 +1,672 @@
+// Server-side desktop tracker service. All writes go through the service-role
+// client AFTER the API route verifies the device credential / OMS capability.
+import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
+import { addDaysToDateStr, todayIST } from "@/lib/attendance/ist-date";
+import type { AuthenticatedDevice } from "./types";
+import {
+  buildDesktopSummaryLines,
+  buildDraftGroups,
+  computeActiveMinutesForDay,
+  isUuid,
+  validateDesktopEvent,
+  type DraftSourceEvent,
+  type StoredInterval,
+} from "./validation";
+export { buildDesktopSummaryLines } from "./validation";
+import { MAX_BATCH_EVENTS, MAX_BATCH_INTERVALS, type DesktopIntervalInput } from "./types";
+
+const DEFAULTS = {
+  idle_threshold_seconds: 300,
+  heartbeat_seconds: 60,
+  foreground_check_seconds: 15,
+  sync_interval_seconds: 60,
+  pause_allowed: true,
+  active: true,
+};
+
+export function istDayBounds(date: string): { startMs: number; endMs: number } {
+  const startMs = new Date(`${date}T00:00:00+05:30`).getTime();
+  return { startMs, endMs: startMs + 86_400_000 };
+}
+
+function istDateOfNow(): string {
+  return todayIST();
+}
+
+export async function getTrackerSettings(companyId: string) {
+  const supabase = createServiceRoleClientUnchecked();
+  const { data } = await supabase
+    .from("desktop_tracker_settings")
+    .select("idle_threshold_seconds, heartbeat_seconds, foreground_check_seconds, sync_interval_seconds, pause_allowed, active")
+    .eq("company_id", companyId)
+    .maybeSingle();
+  return data ?? DEFAULTS;
+}
+
+export async function getConfigForDevice(device: AuthenticatedDevice) {
+  const supabase = createServiceRoleClientUnchecked();
+  const [settings, { data: folders }, { data: apps }, { data: consents }, { data: requests }, { data: syncState }] =
+    await Promise.all([
+      getTrackerSettings(device.companyId),
+      supabase
+        .from("desktop_folder_mappings")
+        .select("id, folder_display_name, approved_path, project_id, device_id, approval_status, created_at")
+        .eq("employee_id", device.employeeId)
+        .eq("approval_status", "approved")
+        .order("folder_display_name"),
+      supabase
+        .from("desktop_approved_applications")
+        .select("id, application_name, executable_name, active")
+        .eq("company_id", device.companyId)
+        .eq("active", true)
+        .order("application_name"),
+      supabase
+        .from("desktop_tracking_consents")
+        .select("id, consent_version, consent_status, consented_at, revoked_at")
+        .eq("device_id", device.deviceId)
+        .order("created_at", { ascending: false })
+        .limit(5),
+      supabase
+        .from("desktop_folder_requests")
+        .select("id, requested_path, reason, status, review_note, created_at, reviewed_at")
+        .eq("employee_id", device.employeeId)
+        .order("created_at", { ascending: false })
+        .limit(20),
+      supabase
+        .from("desktop_agent_sync_state")
+        .select("last_synced_at, sync_status, pending_event_count, updated_at")
+        .eq("device_id", device.deviceId)
+        .maybeSingle(),
+    ]);
+
+  // Only folders for this employee/device are returned; other employees'
+  // paths are never exposed.
+  const foldersForDevice = (folders ?? []).filter((f) => !f.device_id || f.device_id === device.deviceId);
+  const latestConsent = (consents ?? [])[0] ?? null;
+  const consentGranted = latestConsent?.consent_status === "granted";
+
+  return {
+    employee: { id: device.employeeId, name: device.employeeName, companyId: device.companyId },
+    device: {
+      id: device.deviceId,
+      name: device.deviceName,
+      type: device.deviceType,
+      status: device.status,
+      trackingState: device.trackingState,
+      appVersion: null,
+    },
+    consent: {
+      granted: consentGranted,
+      version: latestConsent?.consent_version ?? "2026-12-15",
+      consentedAt: latestConsent?.consented_at ?? null,
+      history: consents ?? [],
+    },
+    policy: {
+      idleThresholdSeconds: settings.idle_threshold_seconds,
+      heartbeatSeconds: settings.heartbeat_seconds,
+      foregroundCheckSeconds: settings.foreground_check_seconds,
+      syncIntervalSeconds: settings.sync_interval_seconds,
+      pauseAllowed: settings.pause_allowed,
+      active: settings.active,
+    },
+    folders: foldersForDevice.map((f) => ({
+      id: f.id,
+      displayName: f.folder_display_name,
+      path: f.approved_path,
+      projectId: f.project_id,
+      deviceId: f.device_id,
+    })),
+    applications: (apps ?? []).map((a) => ({
+      id: a.id,
+      name: a.application_name,
+      executable: a.executable_name,
+    })),
+    folderRequests: (requests ?? []).map((r) => ({
+      id: r.id,
+      requestedPath: r.requested_path,
+      reason: r.reason,
+      status: r.status,
+      reviewNote: r.review_note,
+    })),
+    syncState: syncState ?? null,
+  };
+}
+
+export async function recordConsent(device: AuthenticatedDevice, consentVersion: string) {
+  const supabase = createServiceRoleClientUnchecked();
+  const now = new Date().toISOString();
+  const { error: consentError } = await supabase.from("desktop_tracking_consents").insert({
+    employee_id: device.employeeId,
+    device_id: device.deviceId,
+    consent_version: consentVersion.slice(0, 40) || "2026-12-15",
+    consent_status: "granted",
+    consented_at: now,
+  });
+  if (consentError) throw new Error(consentError.message);
+
+  const { error } = await supabase
+    .from("desktop_devices")
+    .update({ status: "active", consent_at: now, updated_at: now })
+    .eq("id", device.deviceId);
+  if (error) throw new Error(error.message);
+}
+
+export async function recordPauseState(device: AuthenticatedDevice, state: "active" | "paused" | "stopped") {
+  const supabase = createServiceRoleClientUnchecked();
+  const now = new Date().toISOString();
+  const { error } = await supabase
+    .from("desktop_devices")
+    .update({ tracking_state: state, updated_at: now })
+    .eq("id", device.deviceId);
+  if (error) throw new Error(error.message);
+
+  if (state === "paused") {
+    const { error: ivError } = await supabase.from("desktop_work_intervals").insert({
+      interval_uuid: crypto.randomUUID(),
+      company_id: device.companyId,
+      employee_id: device.employeeId,
+      device_id: device.deviceId,
+      interval_type: "paused",
+      start_at: now,
+      end_at: null,
+      source: "desktop_agent",
+    });
+    if (ivError) throw new Error(ivError.message);
+  } else {
+    // Close any open paused interval when tracking resumes or stops.
+    const { error: ivError } = await supabase
+      .from("desktop_work_intervals")
+      .update({ end_at: now })
+      .eq("device_id", device.deviceId)
+      .eq("interval_type", "paused")
+      .is("end_at", null);
+    if (ivError) throw new Error(ivError.message);
+  }
+}
+
+export async function recordHeartbeat(device: AuthenticatedDevice) {
+  const supabase = createServiceRoleClientUnchecked();
+  const now = new Date().toISOString();
+  const previous = device.lastHeartbeatAt;
+
+  // A crashed agent can leave an open interval. Close it at the LAST valid
+  // heartbeat, so silence is never credited as work.
+  if (previous) {
+    await supabase
+      .from("desktop_work_intervals")
+      .update({ end_at: previous })
+      .eq("device_id", device.deviceId)
+      .in("interval_type", ["active", "idle"])
+      .is("end_at", null)
+      .lt("start_at", previous);
+  }
+
+  const { error } = await supabase
+    .from("desktop_devices")
+    .update({ last_heartbeat_at: now, updated_at: now })
+    .eq("id", device.deviceId);
+  if (error) throw new Error(error.message);
+
+  await supabase.from("desktop_agent_sync_state").upsert(
+    { device_id: device.deviceId, sync_status: "ok", updated_at: now },
+    { onConflict: "device_id" }
+  );
+  return now;
+}
+
+async function loadApprovedFolders(employeeId: string) {
+  const supabase = createServiceRoleClientUnchecked();
+  const { data } = await supabase
+    .from("desktop_folder_mappings")
+    .select("id, employee_id, device_id, folder_display_name, project_id, approval_status")
+    .eq("employee_id", employeeId);
+  const map = new Map(
+    (data ?? []).map((f) => [
+      f.id,
+      {
+        mappingId: f.id,
+        employeeId: f.employee_id,
+        deviceId: f.device_id,
+        folderDisplayName: f.folder_display_name,
+        projectId: f.project_id,
+        approvalStatus: f.approval_status,
+      },
+    ])
+  );
+  return { rows: data ?? [], map };
+}
+
+export type IngestResult = {
+  acceptedEventUuids: string[];
+  rejected: { eventUuid: string; error: string }[];
+  affectedDates: string[];
+};
+
+export async function ingestEvents(
+  device: AuthenticatedDevice,
+  inputs: unknown[],
+  options: { skipDraftRebuild?: boolean } = {}
+): Promise<IngestResult> {
+  const result: IngestResult = { acceptedEventUuids: [], rejected: [], affectedDates: [] };
+  if (inputs.length > MAX_BATCH_EVENTS) {
+    return {
+      acceptedEventUuids: [],
+      rejected: inputs.slice(MAX_BATCH_EVENTS).map((v) => ({
+        eventUuid: String((v as Record<string, unknown>)?.eventUuid ?? ""),
+        error: `Batch limit is ${MAX_BATCH_EVENTS} events.`,
+      })),
+      affectedDates: [],
+    };
+  }
+  const supabase = createServiceRoleClientUnchecked();
+  const { map: folders, rows: folderRows } = await loadApprovedFolders(device.employeeId);
+  const now = new Date();
+
+  const valid = [];
+  for (const input of inputs) {
+    const check = validateDesktopEvent(input, {
+      folders,
+      employeeId: device.employeeId,
+      deviceId: device.deviceId,
+      now,
+    });
+    if (!check.ok) {
+      const uuid = String((input as Record<string, unknown>)?.eventUuid ?? "");
+      result.rejected.push({ eventUuid: uuid, error: check.error });
+      continue;
+    }
+    valid.push(check.value);
+  }
+  if (valid.length === 0) return result;
+
+  // Deduplicate by event_uuid. Existing rows count as accepted so the agent
+  // can safely remove them from its local queue (idempotent retries).
+  const uuids = valid.map((v) => v.eventUuid);
+  const { data: existing } = await supabase
+    .from("desktop_activity_events")
+    .select("event_uuid")
+    .in("event_uuid", uuids);
+  const existingSet = new Set((existing ?? []).map((e) => e.event_uuid));
+
+  const fresh = valid.filter((v) => !existingSet.has(v.eventUuid));
+  for (const e of existingSet) result.acceptedEventUuids.push(e);
+
+  const folderById = new Map(folderRows.map((f) => [f.id, f]));
+  const insertRows = fresh.map((v) => ({
+    event_uuid: v.eventUuid,
+    company_id: device.companyId,
+    employee_id: device.employeeId,
+    device_id: device.deviceId,
+    event_type: v.eventType,
+    application_name: v.applicationName,
+    executable_name: v.executableName,
+    folder_mapping_id: v.folderMappingId,
+    file_name: v.fileName,
+    file_extension: v.fileExtension,
+    event_at: v.eventAt,
+    metadata: v.metadata,
+  }));
+
+  if (insertRows.length > 0) {
+    const { data: inserted, error } = await supabase
+      .from("desktop_activity_events")
+      .insert(insertRows)
+      .select("event_uuid, event_at, folder_mapping_id");
+    if (error) throw new Error(error.message);
+    for (const row of inserted ?? []) {
+      result.acceptedEventUuids.push(row.event_uuid);
+      const f = row.folder_mapping_id ? folderById.get(row.folder_mapping_id) : null;
+      const date = istDateOfEvent(row.event_at);
+      if (!result.affectedDates.includes(date)) result.affectedDates.push(date);
+      // Keep folder/project mapping referenced so drafts can use it.
+      void f;
+    }
+  }
+
+  if (!options.skipDraftRebuild && result.affectedDates.length > 0) {
+    for (const date of result.affectedDates.filter((d) => d <= istDateOfNow())) {
+      await regenerateDrafts(device.employeeId, device.companyId, date);
+    }
+  }
+  return result;
+}
+
+export function istDateOfEvent(iso: string): string {
+  // IST = UTC + 05:30
+  const ist = new Date(new Date(iso).getTime() + 5.5 * 3_600_000);
+  return ist.toISOString().slice(0, 10);
+}
+
+export type IntervalIngestResult = {
+  acceptedIntervalUuids: string[];
+  rejected: { intervalUuid: string; error: string }[];
+};
+
+export async function ingestIntervals(
+  device: AuthenticatedDevice,
+  inputs: unknown
+): Promise<IntervalIngestResult> {
+  const out: IntervalIngestResult = { acceptedIntervalUuids: [], rejected: [] };
+  if (!Array.isArray(inputs)) return out;
+  if (inputs.length > MAX_BATCH_INTERVALS) {
+    out.rejected.push({ intervalUuid: "", error: `Batch limit is ${MAX_BATCH_INTERVALS} intervals.` });
+    return out;
+  }
+  const supabase = createServiceRoleClientUnchecked();
+  const now = Date.now();
+  const valid: (DesktopIntervalInput & { intervalUuid: string; startIso: string; endIso: string | null })[] = [];
+
+  for (const raw of inputs) {
+    const item = (raw ?? {}) as Record<string, unknown>;
+    const uuid = String(item.intervalUuid ?? "");
+    const type = String(item.intervalType ?? "");
+    const start = new Date(String(item.startAt ?? ""));
+    const endRaw = item.endAt != null && item.endAt !== "" ? new Date(String(item.endAt)) : null;
+    if (!isUuid(uuid)) {
+      out.rejected.push({ intervalUuid: uuid, error: "intervalUuid must be a UUID." });
+      continue;
+    }
+    if (!["active", "idle", "paused"].includes(type)) {
+      out.rejected.push({ intervalUuid: uuid, error: "Unknown intervalType." });
+      continue;
+    }
+    if (Number.isNaN(start.getTime()) || (endRaw && Number.isNaN(endRaw.getTime()))) {
+      out.rejected.push({ intervalUuid: uuid, error: "Invalid interval time." });
+      continue;
+    }
+    const startMs = start.getTime();
+    const endMs = endRaw ? endRaw.getTime() : null;
+    if (endMs != null && endMs < startMs) {
+      out.rejected.push({ intervalUuid: uuid, error: "endAt is before startAt." });
+      continue;
+    }
+    if (startMs > now + 5 * 60_000 || (endMs != null && endMs > now + 5 * 60_000)) {
+      out.rejected.push({ intervalUuid: uuid, error: "Interval time is in the future." });
+      continue;
+    }
+    if (endMs != null && endMs - startMs > 86_400_000) {
+      out.rejected.push({ intervalUuid: uuid, error: "Interval is longer than 24 hours." });
+      continue;
+    }
+    valid.push({
+      intervalUuid: uuid,
+      intervalType: type,
+      startAt: start.toISOString(),
+      endAt: endRaw ? endRaw.toISOString() : null,
+      source: typeof item.source === "string" ? item.source.slice(0, 60) : "desktop_agent",
+      startIso: start.toISOString(),
+      endIso: endRaw ? endRaw.toISOString() : null,
+    });
+  }
+  if (valid.length === 0) return out;
+
+  const rows = valid.map((v) => ({
+    interval_uuid: v.intervalUuid,
+    company_id: device.companyId,
+    employee_id: device.employeeId,
+    device_id: device.deviceId,
+    interval_type: v.intervalType,
+    start_at: v.startIso,
+    end_at: v.endIso,
+    source: v.source ?? "desktop_agent",
+  }));
+  const { error } = await supabase.from("desktop_work_intervals").upsert(rows, {
+    onConflict: "interval_uuid",
+    ignoreDuplicates: true,
+  });
+  if (error) throw new Error(error.message);
+  out.acceptedIntervalUuids = valid.map((v) => v.intervalUuid);
+  return out;
+}
+
+/**
+ * Rebuild generated drafts for one employee/date from stored events and
+ * active intervals. Employee edits (employee_description/status) are never
+ * overwritten. Draft rows with no remaining source events are removed only
+ * when the employee has not touched them.
+ */
+export async function regenerateDrafts(employeeId: string, companyId: string, date: string) {
+  const supabase = createServiceRoleClientUnchecked();
+  const { startMs, endMs } = istDayBounds(date);
+  const startIso = new Date(startMs).toISOString();
+  const endIso = new Date(endMs).toISOString();
+
+  const [{ data: events }, { data: intervals }, { data: devices }, { data: folders }] = await Promise.all([
+    supabase
+      .from("desktop_activity_events")
+      .select("id, event_uuid, event_type, event_at, folder_mapping_id, file_name, file_extension, application_name, executable_name, metadata")
+      .eq("employee_id", employeeId)
+      .gte("event_at", startIso)
+      .lt("event_at", endIso),
+    supabase
+      .from("desktop_work_intervals")
+      .select("device_id, interval_type, start_at, end_at")
+      .eq("employee_id", employeeId)
+      .lt("start_at", endIso)
+      .or(`end_at.is.null,end_at.gte.${startIso}`),
+    supabase.from("desktop_devices").select("id, last_heartbeat_at").eq("employee_id", employeeId),
+    supabase
+      .from("desktop_folder_mappings")
+      .select("id, folder_display_name, project_id")
+      .eq("employee_id", employeeId),
+  ]);
+
+  const heartbeatByDevice = new Map<string, string | null>(
+    (devices ?? []).map((d) => [d.id, d.last_heartbeat_at])
+  );
+  const activeMinutes = computeActiveMinutesForDay({
+    intervals: (intervals ?? []).map((iv) => ({
+      deviceId: iv.device_id,
+      intervalType: iv.interval_type as StoredInterval["intervalType"],
+      startAt: iv.start_at,
+      endAt: iv.end_at,
+    })),
+    dayStartMs: startMs,
+    dayEndMs: endMs,
+    heartbeatByDevice,
+  });
+
+  const folderById = new Map((folders ?? []).map((f) => [f.id, f]));
+  const sourceEvents: DraftSourceEvent[] = (events ?? []).map((e) => {
+    const f = e.folder_mapping_id ? folderById.get(e.folder_mapping_id) : null;
+    return {
+      id: e.id,
+      eventUuid: e.event_uuid,
+      eventType: e.event_type,
+      eventAt: e.event_at,
+      folderMappingId: e.folder_mapping_id,
+      fileName: e.file_name,
+      fileExtension: e.file_extension,
+      applicationName: e.application_name,
+      executableName: e.executable_name,
+      metadata: (e.metadata ?? {}) as Record<string, string | number | boolean>,
+      folderDisplayName: f?.folder_display_name ?? null,
+      projectId: f?.project_id ?? null,
+    };
+  });
+
+  const groups = buildDraftGroups({ events: sourceEvents, activeMinutes });
+  const { data: existingDrafts } = await supabase
+    .from("employee_desktop_work_drafts")
+    .select("id, title, folder_mapping_id, status, employee_description, generated_description, suggested_duration_minutes, source_event_ids")
+    .eq("employee_id", employeeId)
+    .eq("report_date", date);
+
+  const existing = existingDrafts ?? [];
+  const keepIds = new Set<string>();
+
+  for (const g of groups) {
+    const match = existing.find(
+      (d) =>
+        d.title === g.title &&
+        (d.folder_mapping_id ?? null) === (g.folderMappingId ?? null)
+    );
+    if (match) {
+      keepIds.add(match.id);
+      // Never overwrite what the employee wrote or decided.
+      const touched = match.status !== "draft" || !!match.employee_description;
+      await supabase
+        .from("employee_desktop_work_drafts")
+        .update({
+          generated_description: g.generatedDescription,
+          employee_description: touched ? match.employee_description : null,
+          suggested_duration_minutes: g.suggestedDurationMinutes,
+          source_event_ids: g.sourceEventIds,
+          project_id: g.projectId,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", match.id);
+    } else {
+      const { data: inserted } = await supabase
+        .from("employee_desktop_work_drafts")
+        .insert({
+          company_id: companyId,
+          employee_id: employeeId,
+          report_date: date,
+          project_id: g.projectId,
+          folder_mapping_id: g.folderMappingId,
+          title: g.title,
+          generated_description: g.generatedDescription,
+          employee_description: null,
+          suggested_duration_minutes: g.suggestedDurationMinutes,
+          source_event_ids: g.sourceEventIds,
+          status: "draft",
+        })
+        .select("id")
+        .single();
+      if (inserted) keepIds.add(inserted.id);
+    }
+  }
+
+  // Remove untouched drafts whose activity no longer exists (for example an
+  // event rejected later). Accepted/edited/excluded rows stay as audit trail.
+  const stale = existing.filter((d) => !keepIds.has(d.id) && d.status === "draft" && !d.employee_description);
+  if (stale.length > 0) {
+    await supabase.from("employee_desktop_work_drafts").delete().in("id", stale.map((d) => d.id));
+  }
+  // If an untouched generated draft now has no matching group, exclude it
+  // instead of deleting employee-visible history when it was already edited.
+  const staleTouched = existing.filter(
+    (d) => !keepIds.has(d.id) && d.status === "draft" && !!d.employee_description
+  );
+  if (staleTouched.length > 0) {
+    await supabase
+      .from("employee_desktop_work_drafts")
+      .update({ status: "excluded", updated_at: new Date().toISOString() })
+      .in("id", staleTouched.map((d) => d.id));
+  }
+}
+
+export async function markSyncState(
+  deviceId: string,
+  params: { pendingCount: number; status: "ok" | "error" | "offline"; lastEventUuid?: string | null; error?: string | null }
+) {
+  const supabase = createServiceRoleClientUnchecked();
+  const now = new Date().toISOString();
+  await supabase.from("desktop_agent_sync_state").upsert(
+    {
+      device_id: deviceId,
+      last_synced_at: params.status === "ok" ? now : undefined,
+      last_event_uuid: params.lastEventUuid ?? undefined,
+      pending_event_count: Math.max(0, params.pendingCount),
+      sync_status: params.status,
+      last_error: params.error ? params.error.slice(0, 500) : null,
+      updated_at: now,
+    },
+    { onConflict: "device_id" }
+  );
+}
+
+export async function getDraftsForEmployee(employeeId: string, fromDate: string, toDate: string) {
+  const supabase = createServiceRoleClientUnchecked();
+  const { data } = await supabase
+    .from("employee_desktop_work_drafts")
+    .select("id, report_date, title, generated_description, employee_description, suggested_duration_minutes, status, folder_mapping_id, project_id, created_at, updated_at")
+    .eq("employee_id", employeeId)
+    .gte("report_date", fromDate)
+    .lte("report_date", toDate)
+    .order("report_date", { ascending: false })
+    .order("created_at", { ascending: true });
+  return data ?? [];
+}
+
+/** Public JSON shape (camelCase) for desktop APIs. */
+export function mapDraftForApi(d: {
+  id: string;
+  report_date: string;
+  title: string;
+  generated_description: string;
+  employee_description: string | null;
+  suggested_duration_minutes: number;
+  status: string;
+  folder_mapping_id?: string | null;
+  project_id?: string | null;
+}) {
+  return {
+    id: d.id,
+    reportDate: d.report_date,
+    title: d.title,
+    generatedDescription: d.generated_description,
+    employeeDescription: d.employee_description ?? d.generated_description,
+    suggestedDurationMinutes: d.suggested_duration_minutes,
+    status: d.status,
+    folderMappingId: d.folder_mapping_id ?? null,
+    projectId: d.project_id ?? null,
+  };
+}
+
+export async function getDraftForEmployeeById(employeeId: string, draftId: string) {
+  const supabase = createServiceRoleClientUnchecked();
+  const { data } = await supabase
+    .from("employee_desktop_work_drafts")
+    .select("id, report_date, title, generated_description, employee_description, suggested_duration_minutes, status, folder_mapping_id, project_id")
+    .eq("id", draftId)
+    .eq("employee_id", employeeId)
+    .maybeSingle();
+  return data ? mapDraftForApi(data) : null;
+}
+
+export async function updateDraftForEmployee(params: {
+  draftId: string;
+  employeeId: string;
+  action: "save" | "accept" | "exclude" | "restore";
+  description?: string | null;
+}) {
+  const supabase = createServiceRoleClientUnchecked();
+  const { data: draft } = await supabase
+    .from("employee_desktop_work_drafts")
+    .select("id, employee_id, generated_description, employee_description, status")
+    .eq("id", params.draftId)
+    .maybeSingle();
+  if (!draft) return { ok: false as const, error: "Draft not found." };
+  if (draft.employee_id !== params.employeeId) return { ok: false as const, error: "Not your draft." };
+
+  const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  const clean = (params.description ?? "").trim().slice(0, 2000);
+  if (params.action === "save") {
+    patch.employee_description = clean || draft.generated_description;
+    patch.status = clean && clean !== draft.generated_description ? "edited" : "accepted";
+  } else if (params.action === "accept") {
+    patch.employee_description = clean || draft.employee_description || draft.generated_description;
+    patch.status = patch.employee_description !== draft.generated_description ? "edited" : "accepted";
+  } else if (params.action === "exclude") {
+    patch.status = "excluded";
+  } else if (params.action === "restore") {
+    patch.status = "draft";
+    patch.employee_description = draft.generated_description;
+  }
+
+  const { error } = await supabase.from("employee_desktop_work_drafts").update(patch).eq("id", params.draftId);
+  if (error) return { ok: false as const, error: error.message };
+  return { ok: true as const };
+}
+
+export async function getDraftReportLines(employeeId: string, date: string): Promise<string[]> {
+  const drafts = await getDraftsForEmployee(employeeId, date, date);
+  return buildDesktopSummaryLines(drafts);
+}
+
+
+export function yesterdayIST(): string {
+  return addDaysToDateStr(todayIST(), -1);
+}

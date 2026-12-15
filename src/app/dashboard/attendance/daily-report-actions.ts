@@ -7,6 +7,7 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { addDaysToDateStr, todayIST } from "@/lib/attendance/ist-date";
+import { getDraftReportLines } from "@/lib/desktop-tracker/service";
 
 export type SubmitDailyReportState = {
   error: string | null;
@@ -34,12 +35,20 @@ export async function submitMyDailyReport(
     return { error: "Reports older than 31 days are closed. Ask an admin for a correction.", success: false, message: "" };
   }
 
+  // 2026-12-15 — accepted/edited Windows Work Tracker drafts are appended to
+  // the employee's own remarks ONLY when the employee explicitly submits.
+  const desktopLines = await getDraftReportLines(employee.id, date).catch(() => []);
+  const desktopNote = desktopLines.length
+    ? `Desktop work tracker:\n${desktopLines.join("\n")}`
+    : "";
+  const combinedRemarks = [remarks, desktopNote].filter(Boolean).join("\n\n").slice(0, 2000);
+
   const supabase = createServiceRoleClientUnchecked();
   const { error } = await supabase.rpc("submit_employee_daily_report", {
     p_employee_id: employee.id,
     p_company_id: employee.currentCompanyId,
     p_report_date: date,
-    p_remarks: remarks || null,
+    p_remarks: combinedRemarks || null,
   });
 
   if (error) {

@@ -1,0 +1,369 @@
+// Pure validation, grouping and time rules for the desktop tracker.
+// Kept free of server/database imports so unit tests can run anywhere.
+import {
+  ALLOWED_METADATA_KEYS,
+  EVENT_TYPES,
+  FILE_EVENT_TYPES,
+  MAX_EVENT_AGE_DAYS,
+  MAX_EVENT_FUTURE_SKEW_MS,
+  type ApprovedFolderContext,
+  type DesktopEventType,
+  type DraftGroup,
+  type ValidatedDesktopEvent,
+} from "./types";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const ALLOWED_EXT = /^[a-z0-9]{1,16}$/i;
+const FORBIDDEN_NAME_RE = /[\\/]/;
+
+export function isUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_RE.test(value);
+}
+
+// Windows system/private locations the desktop agent must never scan, even
+// if an administrator types one by mistake. Kept intentionally conservative
+// and matched case-insensitively on the normalised path.
+const BLOCKED_PATH_FRAGMENTS = [
+  "\\windows",
+  "\\program files",
+  "\\program files (x86)",
+  "\\programdata",
+  "\\appdata",
+  "\\$recycle.bin",
+  "\\system volume information",
+  "\\users\\default",
+];
+
+export function normalizeWindowsPath(input: string): string {
+  let p = input.trim().replace(/\//g, "\\").replace(/\\+/g, "\\");
+  p = p.replace(/\\+$/, "");
+  return p;
+}
+
+export function validateApprovedFolderPath(input: string): { ok: true; path: string } | { ok: false; error: string } {
+  // A drive root (C:\ or D:/ or C:) is too broad to approve.
+  if (/^[A-Za-z]:[\\/]?$/.test(input.trim())) {
+    return { ok: false, error: "A whole drive cannot be approved. Choose a work folder." };
+  }
+  const path = normalizeWindowsPath(input);
+  if (!/^[A-Za-z]:\\/.test(path)) {
+    return { ok: false, error: "Folder path must be an absolute Windows path (for example D:\\Work\\Orders)." };
+  }
+  const lower = path.toLowerCase();
+  if (BLOCKED_PATH_FRAGMENTS.some((frag) => lower === frag.slice(1) || lower.includes(frag))) {
+    return { ok: false, error: "System, AppData, Program Files and browser profile folders cannot be tracked." };
+  }
+  if (lower.includes("\\browser") || lower.includes("\\chrome") || lower.includes("\\edge") || lower.includes("\\firefox")) {
+    return { ok: false, error: "Browser profile folders cannot be tracked." };
+  }
+  return { ok: true, path: path.slice(0, 500) };
+}
+
+function cleanText(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().replace(/\s+/g, " ");
+  if (!trimmed) return null;
+  return trimmed.slice(0, max);
+}
+
+function cleanFileName(value: unknown): string | null {
+  const name = cleanText(value, 255);
+  if (!name) return null;
+  // Store a base file name only. A full path could expose a personal/private
+  // directory outside the approved folder scope.
+  if (FORBIDDEN_NAME_RE.test(name) || name === "." || name === "..") return null;
+  return name;
+}
+
+function cleanMetadata(value: unknown): Record<string, string | number | boolean> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, string | number | boolean> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!ALLOWED_METADATA_KEYS.has(key)) continue;
+    if (typeof raw === "string") out[key] = raw.slice(0, 160);
+    else if (typeof raw === "number" && Number.isFinite(raw)) out[key] = raw;
+    else if (typeof raw === "boolean") out[key] = raw;
+  }
+  if (typeof out.duration_seconds === "number") {
+    out.duration_seconds = Math.max(0, Math.min(86_400, Math.round(out.duration_seconds)));
+  }
+  return out;
+}
+
+export type EventValidationResult =
+  | { ok: true; value: ValidatedDesktopEvent }
+  | { ok: false; error: string };
+
+export function validateDesktopEvent(
+  input: unknown,
+  ctx: {
+    folders: Map<string, ApprovedFolderContext>;
+    employeeId: string;
+    deviceId: string;
+    now?: Date;
+  }
+): EventValidationResult {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { ok: false, error: "Event must be an object." };
+  }
+  const raw = input as Record<string, unknown>;
+  if (!isUuid(raw.eventUuid)) return { ok: false, error: "eventUuid must be a UUID." };
+  const eventType = String(raw.eventType ?? "");
+  if (!EVENT_TYPES.includes(eventType as DesktopEventType)) {
+    return { ok: false, error: "Unknown eventType." };
+  }
+  const eventAtRaw = String(raw.eventAt ?? "");
+  const eventDate = new Date(eventAtRaw);
+  if (Number.isNaN(eventDate.getTime())) return { ok: false, error: "Invalid eventAt." };
+  const now = ctx.now ?? new Date();
+  if (eventDate.getTime() > now.getTime() + MAX_EVENT_FUTURE_SKEW_MS) {
+    return { ok: false, error: "eventAt is in the future." };
+  }
+  if (eventDate.getTime() < now.getTime() - MAX_EVENT_AGE_DAYS * 86_400_000) {
+    return { ok: false, error: "Event is too old." };
+  }
+
+  let folderMappingId: string | null = null;
+  if (raw.folderMappingId != null && raw.folderMappingId !== "") {
+    if (!isUuid(raw.folderMappingId)) return { ok: false, error: "Invalid folderMappingId." };
+    const folder = ctx.folders.get(raw.folderMappingId);
+    if (!folder || folder.approvalStatus !== "approved") {
+      return { ok: false, error: "Folder is not approved for this employee." };
+    }
+    if (folder.employeeId !== ctx.employeeId) {
+      return { ok: false, error: "Folder belongs to another employee." };
+    }
+    if (folder.deviceId && folder.deviceId !== ctx.deviceId) {
+      return { ok: false, error: "Folder is assigned to another device." };
+    }
+    folderMappingId = folder.mappingId;
+    if (FILE_EVENT_TYPES.has(eventType)) {
+      // File metadata events are accepted only for an approved folder.
+      const fileName = cleanFileName(raw.fileName);
+      if (!fileName) return { ok: false, error: "fileName must be a base file name." };
+    }
+  } else if (FILE_EVENT_TYPES.has(eventType)) {
+    return { ok: false, error: "File activity requires an approved folder mapping." };
+  }
+
+  const extRaw = cleanText(raw.fileExtension, 16);
+  const fileExtension = extRaw && ALLOWED_EXT.test(extRaw) ? extRaw.toLowerCase() : null;
+
+  return {
+    ok: true,
+    value: {
+      eventUuid: raw.eventUuid,
+      eventType: eventType as DesktopEventType,
+      eventAt: eventDate.toISOString(),
+      folderMappingId,
+      fileName: cleanFileName(raw.fileName),
+      fileExtension,
+      applicationName: cleanText(raw.applicationName, 120),
+      executableName: cleanText(raw.executableName, 160)?.toLowerCase() ?? null,
+      metadata: cleanMetadata(raw.metadata),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Time reconciliation
+// ---------------------------------------------------------------------------
+
+export type StoredInterval = {
+  id?: string;
+  deviceId: string;
+  intervalType: "active" | "idle" | "paused";
+  startAt: string;
+  endAt: string | null;
+};
+
+type Range = { start: number; end: number };
+
+export function mergeRanges(ranges: Range[]): Range[] {
+  const valid = ranges
+    .filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start)
+    .sort((a, b) => a.start - b.start);
+  const out: Range[] = [];
+  for (const r of valid) {
+    const last = out[out.length - 1];
+    if (last && r.start <= last.end) last.end = Math.max(last.end, r.end);
+    else out.push({ ...r });
+  }
+  return out;
+}
+
+/**
+ * Active minutes for one employee on a day, unioned across all computers so
+ * two devices cannot double-count the same minute. Open intervals are clipped
+ * to the device's last valid heartbeat and never extended past it.
+ */
+export function computeActiveMinutesForDay(params: {
+  intervals: StoredInterval[];
+  dayStartMs: number;
+  dayEndMs: number;
+  heartbeatByDevice: Map<string, string | null>;
+}): number {
+  const dayStart = params.dayStartMs;
+  const dayEnd = params.dayEndMs;
+  const ranges: Range[] = [];
+  for (const iv of params.intervals) {
+    if (iv.intervalType !== "active") continue;
+    const start = new Date(iv.startAt).getTime();
+    if (Number.isNaN(start)) continue;
+    let end: number;
+    if (iv.endAt) {
+      end = new Date(iv.endAt).getTime();
+      if (Number.isNaN(end)) continue;
+    } else {
+      const hb = params.heartbeatByDevice.get(iv.deviceId);
+      if (!hb) continue;
+      end = new Date(hb).getTime();
+      if (Number.isNaN(end)) continue;
+    }
+    const s = Math.max(start, dayStart);
+    const e = Math.min(end, dayEnd);
+    if (e > s) ranges.push({ start: s, end: e });
+  }
+  const totalMs = mergeRanges(ranges).reduce((sum, r) => sum + (r.end - r.start), 0);
+  return Math.round(totalMs / 60_000);
+}
+
+// ---------------------------------------------------------------------------
+// Draft grouping
+// ---------------------------------------------------------------------------
+
+/**
+ * Lines appended to the employee's daily report remarks when they explicitly
+ * submit through the existing submit_employee_daily_report RPC.
+ */
+export function buildDesktopSummaryLines(
+  drafts: {
+    title: string;
+    employee_description: string | null;
+    generated_description: string;
+    suggested_duration_minutes: number;
+    status: string;
+  }[]
+): string[] {
+  return drafts
+    .filter((d) => d.status === "accepted" || d.status === "edited")
+    .map((d) => {
+      const text = (d.employee_description || d.generated_description || d.title).replace(/\s+/g, " ").trim();
+      const mins = d.suggested_duration_minutes > 0 ? ` (about ${d.suggested_duration_minutes} min desktop time)` : "";
+      return `- ${d.title}: ${text}${mins}`;
+    });
+}
+
+export type DraftSourceEvent = ValidatedDesktopEvent & {
+  id: string; // stored desktop_activity_events.id
+  folderDisplayName?: string | null;
+  projectId?: string | null;
+};
+
+function shortList(items: string[], max = 5): string {
+  const unique = Array.from(new Set(items)).slice(0, max);
+  return unique.join(", ") + (new Set(items).size > max ? ` +${new Set(items).size - max} more` : "");
+}
+
+export function buildDraftGroups(params: {
+  events: DraftSourceEvent[];
+  activeMinutes: number;
+}): DraftGroup[] {
+  const folderGroups = new Map<string, DraftSourceEvent[]>();
+  const appGroups = new Map<string, DraftSourceEvent[]>();
+  const other: DraftSourceEvent[] = [];
+
+  for (const ev of params.events) {
+    if (FILE_EVENT_TYPES.has(ev.eventType)) {
+      const key = ev.folderMappingId ?? "unmapped";
+      const bucket = folderGroups.get(key) ?? [];
+      bucket.push(ev);
+      folderGroups.set(key, bucket);
+    } else if (ev.eventType === "app_active") {
+      const key = ev.executableName || ev.applicationName || "unknown-app";
+      const bucket = appGroups.get(key) ?? [];
+      bucket.push(ev);
+      appGroups.set(key, bucket);
+    } else if (ev.eventType === "folder_activity") {
+      const key = ev.folderMappingId ?? "unmapped";
+      const bucket = folderGroups.get(key) ?? [];
+      bucket.push(ev);
+      folderGroups.set(key, bucket);
+    } else {
+      other.push(ev);
+    }
+  }
+
+  type Pending = {
+    group: Omit<DraftGroup, "suggestedDurationMinutes">;
+    weight: number;
+  };
+  const pending: Pending[] = [];
+
+  for (const [key, list] of folderGroups) {
+    const first = list[0];
+    const mapped = key !== "unmapped";
+    const folderName = mapped ? first.folderDisplayName || "Approved Folder" : "General Desktop Activity";
+    const files = list.map((e) => e.fileName).filter((n): n is string => !!n);
+    const counts = new Map<string, number>();
+    for (const ev of list) counts.set(ev.eventType, (counts.get(ev.eventType) ?? 0) + 1);
+    const countText = Array.from(counts.entries())
+      .map(([type, n]) => `${type.replace("file_", "").replace("_", " ")}: ${n}`)
+      .join(", ");
+    const description = mapped
+      ? `${list.length} file activity event(s) in "${folderName}" (${countText}).` +
+        (files.length ? ` Files: ${shortList(files)}.` : "")
+      : `Desktop activity outside a mapped folder (${countText})` + (files.length ? `. Files: ${shortList(files)}.` : ".") ;
+    pending.push({
+      group: {
+        key: `folder:${key}`,
+        title: mapped ? `Work in ${folderName}` : "General Desktop Activity",
+        folderMappingId: mapped ? key : null,
+        projectId: first.projectId ?? null,
+        generatedDescription: description,
+        sourceEventIds: list.map((e) => e.id),
+        unmapped: !mapped,
+      },
+      weight: list.length,
+    });
+  }
+
+  for (const [exe, list] of appGroups) {
+    const first = list[0];
+    const appName = first.applicationName || exe;
+    const seconds = list.reduce((sum, ev) => {
+      const d = ev.metadata.duration_seconds;
+      return sum + (typeof d === "number" ? d : 0);
+    }, 0);
+    const minutes = Math.round(seconds / 60);
+    pending.push({
+      group: {
+        key: `app:${exe}`,
+        title: `Application work — ${appName}`,
+        folderMappingId: null,
+        projectId: null,
+        generatedDescription:
+          `Used ${appName} in ${list.length} active session(s)` +
+          (minutes > 0 ? ` for about ${minutes} minute(s).` : ". Duration was not reported by the device."),
+        sourceEventIds: list.map((e) => e.id),
+        unmapped: true,
+      },
+      weight: Math.max(1, seconds / 60),
+    });
+  }
+
+  // Events like idle/pause transitions are evidence, not report items. Keep
+  // them out of drafts; work intervals carry the active time instead.
+
+  // Distribute the day's union active minutes proportionally by activity
+  // weight. This is a suggestion only; verified_duration_minutes stays null.
+  const totalWeight = pending.reduce((sum, p) => sum + p.weight, 0);
+  const result: DraftGroup[] = pending.map((p) => ({
+    ...p.group,
+    suggestedDurationMinutes:
+      totalWeight > 0 ? Math.round((params.activeMinutes * p.weight) / totalWeight) : 0,
+  }));
+  // Stable order: folder items first, then applications.
+  result.sort((a, b) => a.key.localeCompare(b.key));
+  return result;
+}

@@ -1,0 +1,108 @@
+using System.Text.Json;
+using NYKOMART.Tracker.Core.Models;
+using NYKOMART.Tracker.Core.Rules;
+using Xunit;
+
+namespace NYKOMART.Tracker.Tests;
+
+public class ActivityRulesTests
+{
+    [Fact]
+    public void PathPolicy_normalizes_and_blocks_system_folders()
+    {
+        Assert.Equal(@"D:\Work\Orders", PathPolicy.Normalize("D:/Work/Orders/"));
+        Assert.True(PathPolicy.IsSafeApprovedFolder(@"D:\Work\Orders"));
+        Assert.False(PathPolicy.IsSafeApprovedFolder(@"C:\Windows\System32"));
+        Assert.False(PathPolicy.IsSafeApprovedFolder(@"C:\Program Files\App"));
+        Assert.False(PathPolicy.IsSafeApprovedFolder(@"C:\Users\me\AppData\Roaming"));
+        Assert.False(PathPolicy.IsSafeApprovedFolder(@"C:\Users\me\Chrome\Default"));
+        Assert.False(PathPolicy.IsSafeApprovedFolder(@"D:\"));
+        Assert.False(PathPolicy.IsSafeApprovedFolder("relative\\folder"));
+    }
+
+    [Fact]
+    public void PathPolicy_requires_path_inside_approved_folder_boundary()
+    {
+        Assert.True(PathPolicy.IsInsideApprovedFolder(@"D:\Work\Orders\a.xlsx", @"D:\Work\Orders"));
+        Assert.True(PathPolicy.IsInsideApprovedFolder(@"d:\work\orders\sub\b.xlsx", @"D:\Work\Orders"));
+        Assert.False(PathPolicy.IsInsideApprovedFolder(@"D:\Work\Orders2\a.xlsx", @"D:\Work\Orders"));
+        Assert.False(PathPolicy.IsInsideApprovedFolder(@"D:\Work\Other\a.xlsx", @"D:\Work\Orders"));
+    }
+
+    [Fact]
+    public void PathPolicy_matches_only_approved_applications()
+    {
+        var apps = new[]
+        {
+            new ApprovedApplication("1", "Microsoft Excel", "excel.exe"),
+            new ApprovedApplication("2", "Photoshop", "Photoshop"),
+        };
+        Assert.True(PathPolicy.IsApprovedApplication("EXCEL.EXE", apps));
+        Assert.True(PathPolicy.IsApprovedApplication("excel", apps));
+        Assert.True(PathPolicy.IsApprovedApplication("photoshop.exe", apps));
+        Assert.False(PathPolicy.IsApprovedApplication("chrome.exe", apps));
+        Assert.False(PathPolicy.IsApprovedApplication("", apps));
+    }
+
+    [Fact]
+    public void Idle_and_duration_rules_do_not_count_idle_or_negative_time()
+    {
+        Assert.False(ActivityRules.IsIdle(TimeSpan.FromSeconds(299), 300));
+        Assert.True(ActivityRules.IsIdle(TimeSpan.FromSeconds(300), 300));
+        Assert.Equal(0, ActivityRules.DurationSeconds(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddSeconds(-5)));
+        Assert.Equal(90, ActivityRules.DurationSeconds(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddSeconds(90)));
+        Assert.Equal(86_400, ActivityRules.DurationSeconds(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(3)));
+    }
+
+    [Fact]
+    public void Heartbeat_staleness_detects_missing_or_old_heartbeat()
+    {
+        var now = DateTimeOffset.UtcNow;
+        Assert.True(ActivityRules.IsHeartbeatStale(null, now, 60));
+        Assert.False(ActivityRules.IsHeartbeatStale(now.AddSeconds(-120), now, 60));
+        Assert.True(ActivityRules.IsHeartbeatStale(now.AddMinutes(-5), now, 60));
+    }
+
+    [Fact]
+    public void Tracker_config_contract_reads_server_camelCase_json()
+    {
+        const string json = """
+        {
+          "employee": { "id": "e1", "name": "Asha", "companyId": "c1" },
+          "device": { "id": "d1", "name": "PC-1", "type": "office", "status": "active", "trackingState": "active", "appVersion": null },
+          "consent": { "granted": true, "version": "2026-12-15", "consentedAt": "2026-12-15T10:00:00Z" },
+          "policy": { "idleThresholdSeconds": 300, "heartbeatSeconds": 60, "foregroundCheckSeconds": 15, "syncIntervalSeconds": 60, "pauseAllowed": true, "active": true },
+          "folders": [ { "id": "f1", "displayName": "Orders", "path": "D:\\Work\\Orders", "projectId": null, "deviceId": null } ],
+          "applications": [ { "id": "a1", "name": "Microsoft Excel", "executable": "excel.exe" } ],
+          "folderRequests": []
+        }
+        """;
+        var cfg = JsonSerializer.Deserialize<TrackerConfig>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.NotNull(cfg);
+        Assert.Equal("Asha", cfg!.Employee.Name);
+        Assert.True(cfg.Consent.Granted);
+        Assert.Equal(300, cfg.Policy.IdleThresholdSeconds);
+        Assert.Single(cfg.Folders);
+        Assert.Equal("excel.exe", cfg.Applications[0].Executable);
+    }
+
+    [Fact]
+    public void Sync_response_contract_reads_rejected_interval_uuids()
+    {
+        const string json = """
+        {
+          "ok": true,
+          "serverTime": "2026-12-15T10:00:00Z",
+          "acceptedEventUuids": ["e1"],
+          "rejected": [ { "eventUuid": "e2", "error": "Event is too old." } ],
+          "acceptedIntervalUuids": ["i1"],
+          "rejectedIntervals": [ { "intervalUuid": "i2", "error": "endAt is before startAt." } ]
+        }
+        """;
+        var res = JsonSerializer.Deserialize<SyncResponse>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.NotNull(res);
+        Assert.Equal("e1", res!.AcceptedEventUuids[0]);
+        Assert.Equal("e2", res.Rejected[0].EventUuid);
+        Assert.Equal("i2", res.RejectedIntervals![0].IntervalUuid);
+    }
+}

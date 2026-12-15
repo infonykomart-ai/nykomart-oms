@@ -1,0 +1,9 @@
+<Application x:Class="NYKOMART.Tracker.App.App"
+             ShutdownMode="OnExplicitShutdown"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Application.Resources>
+        <SolidColorBrush x:Key="BrandBrush" Color="#0F172A" />
+        <SolidColorBrush x:Key="AccentBrush" Color="#4F46E5" />
+    </Application.Resources>
+</Application>

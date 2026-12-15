@@ -40,6 +40,7 @@ const ENTRIES: Entry[] = [
   { href: "/dashboard/attendance/admin/other-report", label: "🧩 Other" },
   { href: "/dashboard/attendance/admin/gps-approvals", label: "🛰️ GPS Approvals", accent: true },
   { href: "/dashboard/attendance/admin/edit-history", label: "📝 Edit History", accent: true },
+  { href: "/dashboard/attendance/admin/work-tracker", label: "💻 Work Tracker" },
 ];
 
 export function AttendanceAdminNav({ variant = "inline" }: { variant?: "inline" | "strip" }) {

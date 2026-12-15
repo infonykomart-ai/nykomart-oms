@@ -35,6 +35,8 @@ import { AssignTaskForm } from "../tasks/assign-task-form";
 import { TaskList, type TaskRow } from "../tasks/task-list";
 import { AssignedByMeList, type AssignedTaskRow } from "../tasks/assigned-by-me-list";
 import { DailyReportSubmit } from "./daily-report-submit";
+import { DesktopDraftsPanel, type DesktopDraftRow } from "./desktop-drafts-panel";
+import { getDraftsForEmployee } from "@/lib/desktop-tracker/service";
 
 const CATEGORY_BADGE: Record<DayCategory, string> = {
   Present: "bg-green-100 text-green-700",
@@ -86,6 +88,16 @@ export default async function AttendancePage({
   const dwlSupabase = createServiceRoleClient();
   const today = todayIST();
   const [year, month] = today.split("-").map(Number);
+  // 2026-12-15 — today's Windows Work Tracker drafts. Empty when the desktop
+  // tracker migration is not applied yet; a missing table never breaks this page.
+  const desktopDrafts: DesktopDraftRow[] = (await getDraftsForEmployee(employee.id, today, today).catch(() => [])).map((d) => ({
+    id: d.id,
+    title: d.title,
+    generated_description: d.generated_description,
+    employee_description: d.employee_description,
+    suggested_duration_minutes: d.suggested_duration_minutes,
+    status: d.status,
+  }));
 
   // 2026-12-04a (Phase 5) — today's sessions and breaks, read through the
   // unchecked service-role client (neither table is in the generated Database
@@ -789,6 +801,7 @@ export default async function AttendancePage({
             punchedOut={!!todayRow?.punch_out}
             onBreak={!!openBreak}
           />
+          {reportBlocked === null && <DesktopDraftsPanel drafts={desktopDrafts} />}
           {reportBlocked === null ? (
             <DailyReportSubmit
               date={todayIST()}

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>NYKOMART.Tracker</AssemblyName>
+    <RootNamespace>NYKOMART.Tracker.App</RootNamespace>
+    <Version>1.0.0</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NYKOMART.Tracker.Core\NYKOMART.Tracker.Core.csproj" />
+    <ProjectReference Include="..\NYKOMART.Tracker.Windows\NYKOMART.Tracker.Windows.csproj" />
+    <ProjectReference Include="..\NYKOMART.Tracker.Sync\NYKOMART.Tracker.Sync.csproj" />
+  </ItemGroup>
+</Project>
