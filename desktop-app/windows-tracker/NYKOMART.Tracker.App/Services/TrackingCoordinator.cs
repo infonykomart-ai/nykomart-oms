@@ -485,6 +485,17 @@ public sealed class TrackingCoordinator : IDisposable
                         }
                         changed = true;
                     }
+                    else if (approved && fg is not null && _appStart is not null &&
+                             now - _appStart.Value >= TimeSpan.FromSeconds(60))
+                    {
+                        // Send the time spent so far every minute so the OMS
+                        // report shows fresh time even when the same app/site
+                        // stays open for hours.
+                        FlushAppLocked(now);
+                        _currentApp = fg;
+                        _currentAppKey = newKey;
+                        _appStart = now;
+                    }
                 }
                 if (changed) Notify();
             }

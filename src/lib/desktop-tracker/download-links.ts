@@ -2,8 +2,8 @@
 // The installer and public test certificate are uploaded to the public
 // Supabase Storage bucket "desktop-tracker" by
 // desktop-app/windows-tracker/scripts/upload-to-supabase.mjs.
-export const DESKTOP_TRACKER_VERSION = "1.0.1";
-export const DESKTOP_TRACKER_INSTALLER_FILENAME = "NYKOMART-Work-Tracker-Setup-1.0.1.exe";
+export const DESKTOP_TRACKER_VERSION = "1.0.2";
+export const DESKTOP_TRACKER_INSTALLER_FILENAME = "NYKOMART-Work-Tracker-Setup-1.0.2.exe";
 export const DESKTOP_TRACKER_CERT_FILENAME = "NYKOMART-Work-Tracker-Test-Signing.cer";
 export const DESKTOP_TRACKER_CERT_THUMBPRINT = "2CC165AB7014C692E2554BDCE7A785C3B38D8B6E";
 export const DESKTOP_TRACKER_BUCKET = "desktop-tracker";

@@ -5,6 +5,7 @@ import {
   buildDraftGroups,
   computeActiveMinutesForDay,
   normalizeWebsiteDomain,
+  trackerRowBody,
   normalizeWindowsPath,
   validateApprovedFolderPath,
   validateDesktopEvent,
@@ -134,6 +135,43 @@ test("website_domain metadata keeps only a safe host name and drops full URLs", 
   );
   assert.equal(withHost.ok, true);
   if (withHost.ok) assert.equal(withHost.value.metadata.website_domain, "pinterest.com");
+});
+
+test("tracker row body uses latest generated text for accepted drafts and keeps edited text", () => {
+  const accepted = trackerRowBody({
+    status: "accepted",
+    employee_description: "Used Google Chrome. Time consumed: 30 minutes (7 sessions), 10:15 am-11:00 am.",
+    generated_description: "Used Google Chrome. Time consumed: 48 minutes (16 sessions), 10:15 am-11:27 am. Websites: pinterest.com.",
+    title: "Application work — Google Chrome",
+  });
+  assert.match(accepted, /48 minutes/);
+  assert.match(accepted, /Websites: pinterest\.com/);
+
+  const edited = trackerRowBody({
+    status: "edited",
+    employee_description: "Manual note by employee",
+    generated_description: "Used Google Chrome. Time consumed: 48 minutes (16 sessions).",
+    title: "Application work — Google Chrome",
+  });
+  assert.equal(edited, "Manual note by employee");
+
+  // Old auto text saved under status "edited" must still show fresh time.
+  const staleAutoEdited = trackerRowBody({
+    status: "edited",
+    employee_description: "Used Google Chrome. Time consumed: 30 minutes (7 sessions), 10:15 am–11:00 am.",
+    generated_description: "Used Google Chrome. Time consumed: 48 minutes (16 sessions), 10:15 am–11:27 am. Websites: pinterest.com.",
+    title: "Application work — Google Chrome",
+  });
+  assert.match(staleAutoEdited, /48 minutes/);
+  assert.match(staleAutoEdited, /Websites: pinterest\.com/);
+
+  const draft = trackerRowBody({
+    status: "draft",
+    employee_description: null,
+    generated_description: "Used  Excel.   Time consumed: 2 minutes.",
+    title: "Application work — Excel",
+  });
+  assert.equal(draft, "Used Excel. Time consumed: 2 minutes.");
 });
 
 test("browser draft lines list only website domains", () => {

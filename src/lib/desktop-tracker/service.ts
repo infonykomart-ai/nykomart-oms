@@ -7,9 +7,11 @@ import {
   buildDesktopSummaryLines,
   buildDraftGroups,
   computeActiveMinutesForDay,
+  isAutoDraftText,
   isUuid,
   normalizeWindowsPath,
   validateApprovedFolderPath,
+  trackerRowBody,
   validateDesktopEvent,
   type DraftSourceEvent,
   type StoredInterval,
@@ -754,13 +756,24 @@ export async function regenerateDrafts(employeeId: string, companyId: string, da
     );
     if (match) {
       keepIds.add(match.id);
-      // Never overwrite what the employee wrote or decided.
-      const touched = match.status !== "draft" || !!match.employee_description;
+      // Never overwrite what the employee wrote or decided. Accepted drafts,
+      // and old auto-generated text saved as "edited", follow the latest
+      // generated text (fresh time/sessions/websites). A real hand-written
+      // edit or an excluded draft keeps its employee text.
+      const keepEmployeeText =
+        match.status === "excluded" ||
+        (match.status === "edited" && !isAutoDraftText(match.employee_description)) ||
+        (match.status === "draft" && !!match.employee_description);
+      const nextEmployeeDescription = keepEmployeeText
+        ? match.employee_description
+        : match.status === "accepted" || match.status === "edited"
+          ? g.generatedDescription
+          : null;
       await supabase
         .from("employee_desktop_work_drafts")
         .update({
           generated_description: g.generatedDescription,
-          employee_description: touched ? match.employee_description : null,
+          employee_description: nextEmployeeDescription,
           suggested_duration_minutes: g.suggestedDurationMinutes,
           source_event_ids: g.sourceEventIds,
           project_id: g.projectId,
@@ -981,7 +994,7 @@ export async function materializeDesktopDraftsForDate(
 
     for (const d of active) {
       const header = `${TRACKER_LOG_PREFIX} ${d.title}`.slice(0, 200);
-      const body = (d.employee_description || d.generated_description || d.title).replace(/\s+/g, " ").trim();
+      const body = trackerRowBody(d);
       const description = `${header}\n${body}`.slice(0, 4000);
       const category = trackerLogCategory(d.title, body);
       const minutes = Math.max(0, Math.min(24 * 60, Math.round(d.suggested_duration_minutes || 0)));

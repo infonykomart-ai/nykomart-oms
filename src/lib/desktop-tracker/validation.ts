@@ -278,6 +278,37 @@ export function buildDesktopSummaryLines(
     });
 }
 
+/**
+ * Text used for the tracker's draft row in the Daily Work Report.
+ * Accepted drafts (not hand-edited) always use the latest generated text so
+ * Time Consumed and session count stay fresh when the page opens. Edited
+ * drafts keep what the employee wrote. Excluded drafts are filtered out
+ * before this helper is called.
+ */
+export function isAutoDraftText(text: string | null | undefined): boolean {
+  const t = (text ?? "").trim();
+  if (!t) return false;
+  const autoStart = /^(Used |Worked in folder |Desktop file activity outside a mapped folder)/.test(t);
+  const autoBody = /(Time consumed:|file activity \()/.test(t);
+  return autoStart && autoBody;
+}
+
+export function trackerRowBody(d: {
+  status: string;
+  employee_description: string | null;
+  generated_description: string;
+  title: string;
+}): string {
+  // An old auto-generated snapshot saved as the "edited" text is still old
+  // time — refresh it. Only a real hand-written note is kept as-is.
+  const keepEdited =
+    d.status === "edited" && d.employee_description && !isAutoDraftText(d.employee_description);
+  const text = keepEdited
+    ? d.employee_description!
+    : d.generated_description || d.employee_description || d.title;
+  return text.replace(/\s+/g, " ").trim();
+}
+
 export type DraftSourceEvent = ValidatedDesktopEvent & {
   id: string; // stored desktop_activity_events.id
   folderDisplayName?: string | null;

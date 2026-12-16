@@ -36,7 +36,7 @@ import { TaskList, type TaskRow } from "../tasks/task-list";
 import { AssignedByMeList, type AssignedTaskRow } from "../tasks/assigned-by-me-list";
 import { DailyReportSubmit } from "./daily-report-submit";
 import { DesktopDraftsPanel, type DesktopDraftRow } from "./desktop-drafts-panel";
-import { getDraftsForEmployee, materializeDesktopDraftsForDate } from "@/lib/desktop-tracker/service";
+import { getDraftsForEmployee, materializeDesktopDraftsForDate, regenerateDrafts } from "@/lib/desktop-tracker/service";
 
 const CATEGORY_BADGE: Record<DayCategory, string> = {
   Present: "bg-green-100 text-green-700",
@@ -88,6 +88,12 @@ export default async function AttendancePage({
   const dwlSupabase = createServiceRoleClient();
   const today = todayIST();
   const [year, month] = today.split("-").map(Number);
+  // 2026-12-16 — rebuild today's tracker drafts from the latest synced events
+  // BEFORE reading them, so the report rows open with the newest time and
+  // websites instead of waiting for the next tracker sync/refresh.
+  await regenerateDrafts(employee.id, employee.currentCompanyId, today).catch((error) =>
+    console.error("[desktop] page-load draft rebuild failed:", error)
+  );
   // 2026-12-15 — today's Windows Work Tracker drafts. Empty when the desktop
   // tracker migration is not applied yet; a missing table never breaks this page.
   const desktopDrafts: DesktopDraftRow[] = (await getDraftsForEmployee(employee.id, today, today).catch(() => [])).map((d) => ({
