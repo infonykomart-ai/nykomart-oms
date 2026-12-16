@@ -36,7 +36,8 @@ import { TaskList, type TaskRow } from "../tasks/task-list";
 import { AssignedByMeList, type AssignedTaskRow } from "../tasks/assigned-by-me-list";
 import { DailyReportSubmit } from "./daily-report-submit";
 import { DesktopDraftsPanel, type DesktopDraftRow } from "./desktop-drafts-panel";
-import { getDraftsForEmployee, materializeDesktopDraftsForDate, regenerateDrafts } from "@/lib/desktop-tracker/service";
+import { DailyWorkSummaryPanel } from "./daily-work-summary-panel";
+import { getDailyWorkSummary, getDraftsForEmployee, materializeDesktopDraftsForDate, regenerateDrafts } from "@/lib/desktop-tracker/service";
 
 const CATEGORY_BADGE: Record<DayCategory, string> = {
   Present: "bg-green-100 text-green-700",
@@ -258,6 +259,8 @@ export default async function AttendancePage({
   // in the Daily Work Report below (Work Type, Description, Time Consumed
   // auto-filled). Never breaks this page: errors are caught and logged.
   await materializeDesktopDraftsForDate(employee.id, employee.currentCompanyId, today);
+  // 2026-12-16 — full-day total per website and per folder, one line each.
+  const dailyWorkSummary = await getDailyWorkSummary(employee.id, today);
 
   // 2026-12-12 — the Leave Approval page and this page now agree: an approved
   // leave day is a Leave day here (never Absent) and the daily report form is
@@ -811,6 +814,7 @@ export default async function AttendancePage({
             punchedOut={!!todayRow?.punch_out}
             onBreak={!!openBreak}
           />
+          {reportBlocked === null && <DailyWorkSummaryPanel summary={dailyWorkSummary} />}
           {reportBlocked === null && <DesktopDraftsPanel drafts={desktopDrafts} />}
           {reportBlocked === null ? (
             <DailyReportSubmit

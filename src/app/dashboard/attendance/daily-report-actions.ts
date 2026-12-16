@@ -4,10 +4,14 @@
 // The automatic counts stay derived; this action stores ONLY the employee's
 // remarks and the submit state, through the submit_employee_daily_report()
 // RPC (one transaction with the review trail).
-import { requireCapability } from "@/lib/auth/require-capability";
+import { requireCapability, getAuthedEmployee } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { addDaysToDateStr, todayIST } from "@/lib/attendance/ist-date";
-import { submitTrackerDailyLogs } from "@/lib/desktop-tracker/service";
+import {
+  materializeDesktopDraftsForDate,
+  regenerateDrafts,
+  submitTrackerDailyLogs,
+} from "@/lib/desktop-tracker/service";
 
 export type SubmitDailyReportState = {
   error: string | null;
@@ -62,4 +66,105 @@ export async function submitMyDailyReport(
   // Revalidating here made the Submit button wait for the whole attendance page
   // to render again before it could show "submitted".
   return { error: null, success: true, message: `Report for ${date} submitted.` };
+}
+
+export type TodayLeaveReportStatus = {
+  openPunch: boolean;
+  reportSubmitted: boolean;
+  pendingRows: number;
+  activeDrafts: number;
+  /** True when there is report work to submit before Logout / Punch Out. */
+  needsReport: boolean;
+};
+
+/**
+ * Read-only check used by Logout and Punch Out. When today's report is not
+ * submitted yet, the employee first gets a Submit report option (half-day or
+ * evening logout). A failed read never blocks leaving.
+ */
+export async function getTodayReportLeaveStatus(): Promise<TodayLeaveReportStatus> {
+  const empty: TodayLeaveReportStatus = {
+    openPunch: false,
+    reportSubmitted: true,
+    pendingRows: 0,
+    activeDrafts: 0,
+    needsReport: false,
+  };
+  try {
+    const employee = await getAuthedEmployee();
+    const today = todayIST();
+    const supabase = createServiceRoleClientUnchecked();
+    const [punchRes, submissionRes, pendingRes, draftRes] = await Promise.all([
+      supabase
+        .from("attendance")
+        .select("punch_out")
+        .eq("employee_id", employee.id)
+        .eq("attendance_date", today)
+        .maybeSingle(),
+      supabase
+        .from("employee_daily_report_submissions")
+        .select("status")
+        .eq("employee_id", employee.id)
+        .eq("report_date", today)
+        .maybeSingle(),
+      supabase
+        .from("daily_work_logs")
+        .select("id", { count: "exact", head: true })
+        .eq("employee_id", employee.id)
+        .eq("log_date", today)
+        .is("submitted_at", null),
+      supabase
+        .from("employee_desktop_work_drafts")
+        .select("id", { count: "exact", head: true })
+        .eq("employee_id", employee.id)
+        .eq("report_date", today)
+        .neq("status", "excluded"),
+    ]);
+    const status = submissionRes.data?.status ?? null;
+    const reportSubmitted = status === "submitted" || status === "approved";
+    const pendingRows = pendingRes.count ?? 0;
+    const activeDrafts = draftRes.count ?? 0;
+    return {
+      openPunch: !!punchRes.data && !punchRes.data.punch_out,
+      reportSubmitted,
+      pendingRows,
+      activeDrafts,
+      needsReport: !reportSubmitted && (pendingRows > 0 || activeDrafts > 0),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/**
+ * Submits today's report right before Logout or Punch Out. Builds the tracker
+ * rows from the latest synced events first, then uses the same report RPC as
+ * the Submit report button.
+ */
+export async function submitTodayReportForLeave(): Promise<{ error: string | null }> {
+  try {
+    const employee = await requireCapability("attendance_punch");
+    const today = todayIST();
+    const supabase = createServiceRoleClientUnchecked();
+    await regenerateDrafts(employee.id, employee.currentCompanyId, today).catch((error) =>
+      console.error("[desktop] leave draft rebuild failed:", error)
+    );
+    await materializeDesktopDraftsForDate(employee.id, employee.currentCompanyId, today);
+    await submitTrackerDailyLogs(employee.id, today);
+    const { error } = await supabase.rpc("submit_employee_daily_report", {
+      p_employee_id: employee.id,
+      p_company_id: employee.currentCompanyId,
+      p_report_date: today,
+      p_remarks: null,
+    });
+    if (error) {
+      if (/does not exist|schema cache/i.test(error.message)) {
+        return { error: "Daily report submission is not set up yet. Ask an admin to run 2026-12-09a." };
+      }
+      return { error: error.message };
+    }
+    return { error: null };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Could not submit the report." };
+  }
 }

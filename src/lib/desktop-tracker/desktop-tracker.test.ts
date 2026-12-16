@@ -5,6 +5,8 @@ import {
   buildDraftGroups,
   computeActiveMinutesForDay,
   normalizeWebsiteDomain,
+  resolveSupersededBrowserDraft,
+  summarizeDailyWork,
   trackerRowBody,
   normalizeWindowsPath,
   validateApprovedFolderPath,
@@ -174,15 +176,97 @@ test("tracker row body uses latest generated text for accepted drafts and keeps 
   assert.equal(draft, "Used Excel. Time consumed: 2 minutes.");
 });
 
-test("browser draft lines list only website domains", () => {
+test("browser work is one line per website with the full-day total time", () => {
   const events: DraftSourceEvent[] = [
     { id: UUID_A, eventUuid: UUID_A, eventType: "app_active", eventAt: "2026-12-15T04:45:00.000Z", folderMappingId: null, fileName: null, fileExtension: null, applicationName: "Google Chrome", executableName: "chrome.exe", metadata: { duration_seconds: 120, website_domain: "pinterest.com" } },
     { id: UUID_B, eventUuid: UUID_B, eventType: "app_active", eventAt: "2026-12-15T04:50:00.000Z", folderMappingId: null, fileName: null, fileExtension: null, applicationName: "Google Chrome", executableName: "chrome.exe", metadata: { duration_seconds: 60, website_domain: "instagram.com" } },
+    // Same website again after a gap in the day: must add to the same line.
+    { id: UUID_C, eventUuid: UUID_C, eventType: "app_active", eventAt: "2026-12-15T07:30:00.000Z", folderMappingId: null, fileName: null, fileExtension: null, applicationName: "Google Chrome", executableName: "chrome.exe", metadata: { duration_seconds: 180, website_domain: "www.pinterest.com" } },
   ];
-  const groups = buildDraftGroups({ events, activeMinutes: 3 });
-  assert.equal(groups.length, 1);
-  assert.match(groups[0].generatedDescription, /Websites: instagram\.com, pinterest\.com\./);
-  assert.doesNotMatch(groups[0].generatedDescription, /https?:\/\//);
+  const groups = buildDraftGroups({ events, activeMinutes: 6 });
+  assert.equal(groups.length, 2);
+  const pinterest = groups.find((g) => g.title === "Website work — pinterest.com");
+  assert.ok(pinterest);
+  assert.equal(pinterest!.sourceEventIds.length, 2);
+  assert.match(pinterest!.generatedDescription, /Worked on pinterest\.com in Google Chrome\./);
+  assert.match(pinterest!.generatedDescription, /Time consumed: 5 minutes \(2 sessions\)/);
+  const instagram = groups.find((g) => g.title === "Website work — instagram.com");
+  assert.ok(instagram);
+  assert.match(instagram!.generatedDescription, /Time consumed: 1 minute \(1 session\)/);
+  assert.doesNotMatch(pinterest!.generatedDescription, /https?:\/\//);
+});
+
+test("old browser app draft is removed when website rows replace it, hand-written note keeps 0 time", () => {
+  const names = new Set(["Google Chrome", "chrome.exe"]);
+  assert.equal(
+    resolveSupersededBrowserDraft(
+      { title: "Application work — Google Chrome", status: "accepted", employee_description: null },
+      names
+    ),
+    "delete"
+  );
+  assert.equal(
+    resolveSupersededBrowserDraft(
+      {
+        title: "Application work — Google Chrome",
+        status: "edited",
+        employee_description: "Used Google Chrome. Time consumed: 48 minutes (16 sessions).",
+      },
+      names
+    ),
+    "delete"
+  );
+  assert.equal(
+    resolveSupersededBrowserDraft(
+      { title: "Application work — Google Chrome", status: "edited", employee_description: "Checked orders manually" },
+      names
+    ),
+    "zero-time"
+  );
+  assert.equal(
+    resolveSupersededBrowserDraft(
+      { title: "Work in Orders", status: "accepted", employee_description: null },
+      names
+    ),
+    "keep"
+  );
+  assert.equal(
+    resolveSupersededBrowserDraft(
+      { title: "Application work — Microsoft Excel", status: "accepted", employee_description: null },
+      names
+    ),
+    "keep"
+  );
+  assert.equal(
+    resolveSupersededBrowserDraft(
+      { title: "Application work — Google Chrome", status: "excluded", employee_description: null },
+      names
+    ),
+    "keep"
+  );
+});
+
+test("daily summary shows one total per website and one per folder", () => {
+  const summary = summarizeDailyWork({
+    events: [
+      { metadata: { duration_seconds: 120, website_domain: "amazon.in" } },
+      { metadata: { duration_seconds: 600, website_domain: "www.amazon.in" } },
+      { metadata: { duration_seconds: 60, website_domain: "pinterest.com" } },
+      { metadata: { duration_seconds: 60 } },
+    ],
+    drafts: [
+      { title: "Work in Orders", status: "accepted", suggested_duration_minutes: 45 },
+      { title: "Work in Orders", status: "draft", suggested_duration_minutes: 30 },
+      { title: "Work in Designs", status: "excluded", suggested_duration_minutes: 20 },
+    ],
+  });
+  assert.deepEqual(summary.websites, [
+    { domain: "amazon.in", minutes: 12 },
+    { domain: "pinterest.com", minutes: 1 },
+  ]);
+  assert.deepEqual(summary.folders, [
+    { name: "Orders", minutes: 75 },
+  ]);
 });
 
 test("app events are accepted without a folder mapping", () => {
@@ -387,6 +471,7 @@ test("readable app and folder lines include time consumed, file names and per-PC
   assert.ok(chrome);
   assert.match(chrome!.generatedDescription, /Used Google Chrome\. Time consumed: 5 minutes \(2 sessions\)/);
   assert.match(chrome!.generatedDescription, /Devices: Office PC: 1 activity — 2 minutes; Home Laptop: 1 activity — 3 minutes\./);
+
   const orders = groups.find((g) => g.title === "Work in Orders");
   assert.ok(orders);
   assert.match(orders!.generatedDescription, /Worked in folder "Orders"/);

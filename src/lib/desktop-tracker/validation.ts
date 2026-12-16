@@ -309,6 +309,63 @@ export function trackerRowBody(d: {
   return text.replace(/\s+/g, " ").trim();
 }
 
+export function resolveSupersededBrowserDraft(
+  d: { title: string; status: string; employee_description: string | null },
+  browserNames: Set<string>
+): "keep" | "delete" | "zero-time" {
+  if (d.status === "excluded") return "keep";
+  if (!d.title.startsWith("Application work — ")) return "keep";
+  const appName = d.title.slice("Application work — ".length);
+  if (!browserNames.has(appName)) return "keep";
+  // A hand-written note from the employee is kept, but its time moves to the
+  // new per-website rows so the day's time is not counted twice.
+  if (d.status === "edited" && d.employee_description && !isAutoDraftText(d.employee_description)) {
+    return "zero-time";
+  }
+  // Old auto browser row (draft/accepted/auto-edited): the website rows
+  // replace it, so remove it.
+  return "delete";
+}
+
+export type DailyWorkSummary = {
+  websites: { domain: string; minutes: number }[];
+  folders: { name: string; minutes: number }[];
+};
+
+/**
+ * One full-day total per website and one per folder, even when the work was
+ * done in many short sessions with gaps in between.
+ */
+export function summarizeDailyWork(params: {
+  events?: { metadata?: Record<string, string | number | boolean> }[];
+  drafts?: { title: string; status: string; suggested_duration_minutes: number }[];
+}): DailyWorkSummary {
+  const secByDomain = new Map<string, number>();
+  for (const ev of params.events ?? []) {
+    const domain = normalizeWebsiteDomain(ev.metadata?.website_domain);
+    if (!domain) continue;
+    const d = ev.metadata?.duration_seconds;
+    const seconds = typeof d === "number" && Number.isFinite(d) ? d : 0;
+    if (seconds <= 0) continue;
+    secByDomain.set(domain, (secByDomain.get(domain) ?? 0) + seconds);
+  }
+  const websites = Array.from(secByDomain.entries())
+    .map(([domain, seconds]) => ({ domain, minutes: Math.max(1, Math.round(seconds / 60)) }))
+    .sort((a, b) => b.minutes - a.minutes || a.domain.localeCompare(b.domain));
+  const minutesByFolder = new Map<string, number>();
+  for (const d of params.drafts ?? []) {
+    if (d.status === "excluded" || !d.title.startsWith("Work in ")) continue;
+    const name = d.title.slice("Work in ".length);
+    const minutes = Math.max(0, Math.round(d.suggested_duration_minutes || 0));
+    minutesByFolder.set(name, (minutesByFolder.get(name) ?? 0) + minutes);
+  }
+  const folders = Array.from(minutesByFolder.entries())
+    .map(([name, minutes]) => ({ name, minutes }))
+    .filter((f) => f.minutes > 0)
+    .sort((a, b) => b.minutes - a.minutes || a.name.localeCompare(b.name));
+  return { websites, folders };
+}
+
 export type DraftSourceEvent = ValidatedDesktopEvent & {
   id: string; // stored desktop_activity_events.id
   folderDisplayName?: string | null;
@@ -381,6 +438,9 @@ export function buildDraftGroups(params: {
 }): DraftGroup[] {
   const folderGroups = new Map<string, DraftSourceEvent[]>();
   const appGroups = new Map<string, DraftSourceEvent[]>();
+  // Browser time is grouped by website host name, so all visits to the same
+  // site across the whole day become ONE report line with the full day time.
+  const webGroups = new Map<string, DraftSourceEvent[]>();
   const other: DraftSourceEvent[] = [];
 
   for (const ev of params.events) {
@@ -390,10 +450,17 @@ export function buildDraftGroups(params: {
       bucket.push(ev);
       folderGroups.set(key, bucket);
     } else if (ev.eventType === "app_active") {
-      const key = ev.executableName || ev.applicationName || "unknown-app";
-      const bucket = appGroups.get(key) ?? [];
-      bucket.push(ev);
-      appGroups.set(key, bucket);
+      const domain = normalizeWebsiteDomain(ev.metadata.website_domain);
+      if (domain) {
+        const bucket = webGroups.get(domain) ?? [];
+        bucket.push(ev);
+        webGroups.set(domain, bucket);
+      } else {
+        const key = ev.executableName || ev.applicationName || "unknown-app";
+        const bucket = appGroups.get(key) ?? [];
+        bucket.push(ev);
+        appGroups.set(key, bucket);
+      }
     } else if (ev.eventType === "folder_activity") {
       const key = ev.folderMappingId ?? "unmapped";
       const bucket = folderGroups.get(key) ?? [];
@@ -454,21 +521,47 @@ export function buildDraftGroups(params: {
     const durationText = seconds > 0
       ? `Time consumed: ${formatReadableDuration(seconds)} (${list.length} session${list.length === 1 ? "" : "s"})${range ? `, ${range}` : ""}.`
       : `Time consumed: not reported by the device (${list.length} session${list.length === 1 ? "" : "s"})${range ? `, ${range}` : ""}.`;
-    const domains = Array.from(
-      new Set(
-        list
-          .map((ev) => normalizeWebsiteDomain(ev.metadata.website_domain))
-          .filter((d): d is string => !!d)
-      )
-    ).sort().slice(0, 10);
-    const websiteText = domains.length ? ` Websites: ${domains.join(", ")}.` : "";
     pending.push({
       group: {
         key: `app:${exe}`,
         title: `Application work — ${appName}`,
         folderMappingId: null,
         projectId: null,
-        generatedDescription: `Used ${appName}. ${durationText}${deviceText}${websiteText}`,
+        generatedDescription: `Used ${appName}. ${durationText}${deviceText}`,
+        sourceEventIds: list.map((e) => e.id),
+        unmapped: true,
+      },
+      weight: Math.max(1, seconds / 60),
+    });
+  }
+
+  for (const [domain, list] of webGroups) {
+    const first = list[0];
+    const seconds = list.reduce((sum, ev) => {
+      const d = ev.metadata.duration_seconds;
+      return sum + (typeof d === "number" ? d : 0);
+    }, 0);
+    const byDeviceSeconds = new Map<string, number>();
+    for (const ev of list) {
+      if (!ev.deviceId) continue;
+      const d = ev.metadata.duration_seconds;
+      byDeviceSeconds.set(ev.deviceId, (byDeviceSeconds.get(ev.deviceId) ?? 0) + (typeof d === "number" ? d : 0));
+    }
+    const range = readableTimeRange(list);
+    const deviceText = perDeviceText(list, byDeviceSeconds);
+    const browsers = Array.from(new Set(list.map((e) => e.applicationName).filter((n): n is string => !!n)));
+    const browserName = browsers.length ? browsers.join(", ") : "browser";
+    const durationText = seconds > 0
+      ? `Time consumed: ${formatReadableDuration(seconds)} (${list.length} session${list.length === 1 ? "" : "s"})${range ? `, ${range}` : ""}.`
+      : `Time consumed: not reported by the device (${list.length} session${list.length === 1 ? "" : "s"})${range ? `, ${range}` : ""}.`;
+    void first;
+    pending.push({
+      group: {
+        key: `web:${domain}`,
+        title: `Website work — ${domain}`,
+        folderMappingId: null,
+        projectId: null,
+        generatedDescription: `Worked on ${domain} in ${browserName}. ${durationText}${deviceText}`,
         sourceEventIds: list.map((e) => e.id),
         unmapped: true,
       },

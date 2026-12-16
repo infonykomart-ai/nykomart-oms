@@ -9,6 +9,8 @@ import {
   manualBreakEnd,
   type SimpleActionState,
 } from "./actions";
+import { getTodayReportLeaveStatus, submitTodayReportForLeave } from "./daily-report-actions";
+import { LeaveReportDialog } from "@/components/leave-report-dialog";
 
 const initialState: SimpleActionState = { error: null, success: false };
 
@@ -75,6 +77,11 @@ export function PunchButtons({
 
   /** "Waiting for location fix" — shown between the click and the dispatch. */
   const [locating, setLocating] = useState<"in" | "out" | null>(null);
+  // 2026-12-16 — before Punch Out (for example half day), show a Submit report
+  // option first when today's report is not submitted yet.
+  const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
+  const [leaveBusy, setLeaveBusy] = useState<"submit" | "leave" | null>(null);
+  const [leaveError, setLeaveError] = useState<string | null>(null);
   const isPunchedIn = punchedIn || inState.success;
   const isPunchedOut = punchedOut || outState.success;
   const isOnBreak =
@@ -99,6 +106,16 @@ export function PunchButtons({
     }
   }
 
+  async function requestPunchOut() {
+    const status = await getTodayReportLeaveStatus().catch(() => null);
+    if (status?.needsReport) {
+      setLeaveError(null);
+      setLeaveDialogOpen(true);
+      return;
+    }
+    await fire("out");
+  }
+
   function toggleBreak() {
     setLastBreakAction(isOnBreak ? "resume" : "break");
     const fd = new FormData();
@@ -120,7 +137,7 @@ export function PunchButtons({
       <button
         type="button"
         disabled={!isPunchedIn || isPunchedOut || outPending || locating !== null}
-        onClick={() => fire("out")}
+        onClick={requestPunchOut}
         className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
       >
         {locating === "out" ? "📍 Locating..." : outPending ? "Punching Out..." : isPunchedOut ? "✓ Punched Out" : "■ Punch Out"}
@@ -135,6 +152,32 @@ export function PunchButtons({
       >
         {breakBusy ? "Saving..." : isOnBreak ? "▶ Resume work" : "☕ Break"}
       </button>
+      <LeaveReportDialog
+        open={leaveDialogOpen}
+        leaveAction="Punch Out"
+        busy={leaveBusy}
+        error={leaveError}
+        onCancel={() => setLeaveDialogOpen(false)}
+        onLeaveOnly={async () => {
+          setLeaveBusy("leave");
+          setLeaveDialogOpen(false);
+          setLeaveBusy(null);
+          await fire("out");
+        }}
+        onSubmitAndLeave={async () => {
+          setLeaveBusy("submit");
+          setLeaveError(null);
+          const res = await submitTodayReportForLeave().catch(() => ({ error: "Could not submit the report." }));
+          if (res.error) {
+            setLeaveError(res.error);
+            setLeaveBusy(null);
+            return;
+          }
+          setLeaveDialogOpen(false);
+          setLeaveBusy(null);
+          await fire("out");
+        }}
+      />
       {inState.error && <p className="text-xs text-red-600">{inState.error}</p>}
       {outState.error && <p className="text-xs text-red-600">{outState.error}</p>}
       {breakState.error && <p className="text-xs text-red-600">{breakState.error}</p>}

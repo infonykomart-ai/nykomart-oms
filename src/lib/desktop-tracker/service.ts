@@ -10,6 +10,9 @@ import {
   isAutoDraftText,
   isUuid,
   normalizeWindowsPath,
+  normalizeWebsiteDomain,
+  resolveSupersededBrowserDraft,
+  summarizeDailyWork,
   validateApprovedFolderPath,
   trackerRowBody,
   validateDesktopEvent,
@@ -747,6 +750,17 @@ export async function regenerateDrafts(employeeId: string, companyId: string, da
 
   const existing = existingDrafts ?? [];
   const keepIds = new Set<string>();
+  // Browser app drafts from before the per-website split (for example
+  // "Application work — Google Chrome") contain the same time as the new
+  // "Website work — <domain>" rows. Remove the old auto rows so time is not
+  // counted twice; a real hand-written note stays with 0 added time.
+  const supersededBrowserNames = new Set<string>();
+  for (const ev of sourceEvents) {
+    if (ev.eventType !== "app_active") continue;
+    if (!normalizeWebsiteDomain(ev.metadata.website_domain)) continue;
+    if (ev.applicationName) supersededBrowserNames.add(ev.applicationName);
+    if (ev.executableName) supersededBrowserNames.add(ev.executableName);
+  }
 
   for (const g of groups) {
     const match = existing.find(
@@ -799,6 +813,23 @@ export async function regenerateDrafts(employeeId: string, companyId: string, da
         .select("id")
         .single();
       if (inserted) keepIds.add(inserted.id);
+    }
+  }
+
+  // Remove old browser app rows that the new website rows replace.
+  if (supersededBrowserNames.size > 0) {
+    for (const d of existing) {
+      if (keepIds.has(d.id)) continue;
+      const action = resolveSupersededBrowserDraft(d, supersededBrowserNames);
+      if (action === "delete") {
+        await supabase.from("employee_desktop_work_drafts").delete().eq("id", d.id);
+      } else if (action === "zero-time") {
+        keepIds.add(d.id);
+        await supabase
+          .from("employee_desktop_work_drafts")
+          .update({ suggested_duration_minutes: 0, updated_at: new Date().toISOString() })
+          .eq("id", d.id);
+      }
     }
   }
 
@@ -1055,6 +1086,44 @@ export async function submitTrackerDailyLogs(employeeId: string, date: string): 
 }
 
 
+
+/**
+ * Full-day totals for the Attendance page summary: each website once and each
+ * folder once, even when the work was split into many short sessions.
+ */
+export async function getDailyWorkSummary(employeeId: string, date: string) {
+  try {
+    const supabase = createServiceRoleClientUnchecked();
+    const { startMs, endMs } = istDayBounds(date);
+    const [eventsRes, draftsRes] = await Promise.all([
+      supabase
+        .from("desktop_activity_events")
+        .select("metadata")
+        .eq("employee_id", employeeId)
+        .eq("event_type", "app_active")
+        .gte("event_at", new Date(startMs).toISOString())
+        .lt("event_at", new Date(endMs).toISOString()),
+      supabase
+        .from("employee_desktop_work_drafts")
+        .select("title, status, suggested_duration_minutes")
+        .eq("employee_id", employeeId)
+        .eq("report_date", date),
+    ]);
+    return summarizeDailyWork({
+      events: (eventsRes.data ?? []).map((e) => ({
+        metadata: (e.metadata ?? {}) as Record<string, string | number | boolean>,
+      })),
+      drafts: (draftsRes.data ?? []).map((d) => ({
+        title: d.title,
+        status: d.status,
+        suggested_duration_minutes: d.suggested_duration_minutes,
+      })),
+    });
+  } catch (error) {
+    console.error("[desktop] getDailyWorkSummary failed:", error);
+    return { websites: [], folders: [] };
+  }
+}
 
 export function yesterdayIST(): string {
   return addDaysToDateStr(todayIST(), -1);
