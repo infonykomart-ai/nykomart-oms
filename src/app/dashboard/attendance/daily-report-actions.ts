@@ -7,7 +7,7 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { addDaysToDateStr, todayIST } from "@/lib/attendance/ist-date";
-import { getDraftReportLines } from "@/lib/desktop-tracker/service";
+import { submitTrackerDailyLogs } from "@/lib/desktop-tracker/service";
 
 export type SubmitDailyReportState = {
   error: string | null;
@@ -35,17 +35,13 @@ export async function submitMyDailyReport(
     return { error: "Reports older than 31 days are closed. Ask an admin for a correction.", success: false, message: "" };
   }
 
-  // 2026-12-15 — Windows Work Tracker lines are appended to the employee's
-  // own remarks ONLY when the employee submits with the existing Submit
-  // button. The existing submit_employee_daily_report RPC/formula is not
-  // changed; draft lines are included automatically and only a line the
-  // employee explicitly excluded is left out (see getDraftReportLines).
-  const desktopLines = await getDraftReportLines(employee.id, date).catch(() => []);
-  const desktopNote = desktopLines.length
-    ? `Desktop work tracker:\n${desktopLines.join("\n")}`
-    : "";
-  const combinedRemarks = [remarks, desktopNote].filter(Boolean).join("\n\n").slice(0, 2000);
-
+  // 2026-12-16 — Windows Work Tracker drafts are real draft rows in the
+  // Daily Work Report (see materializeDesktopDraftsForDate), with time
+  // consumed already filled. Pressing Submit report here also finalizes
+  // those tracker rows so they show in the employee's submitted reports.
+  // The existing submit_employee_daily_report RPC/formula is unchanged.
+  await submitTrackerDailyLogs(employee.id, date).catch((e) => console.error("[desktop] submit tracker rows failed:", e));
+  const combinedRemarks = remarks.slice(0, 2000);
   const supabase = createServiceRoleClientUnchecked();
   const { error } = await supabase.rpc("submit_employee_daily_report", {
     p_employee_id: employee.id,

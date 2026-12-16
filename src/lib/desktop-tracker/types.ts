@@ -35,6 +35,8 @@ export const ALLOWED_METADATA_KEYS = new Set<string>([
   "renamed_from",
   "app_group",
   "interval_type",
+  // Host name only (for example pinterest.com). Never a full URL or page text.
+  "website_domain",
 ]);
 
 export const MAX_BATCH_EVENTS = 200;

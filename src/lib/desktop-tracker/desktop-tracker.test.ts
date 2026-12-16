@@ -4,6 +4,7 @@ import {
   buildDesktopSummaryLines,
   buildDraftGroups,
   computeActiveMinutesForDay,
+  normalizeWebsiteDomain,
   normalizeWindowsPath,
   validateApprovedFolderPath,
   validateDesktopEvent,
@@ -96,6 +97,54 @@ test("event validation rejects bad uuid, unknown type, future/old timestamps and
   if (sanitized.ok) {
     assert.deepEqual(sanitized.value.metadata, { duration_seconds: 45 });
   }
+});
+
+test("website_domain metadata keeps only a safe host name and drops full URLs", () => {
+  const now = new Date("2026-12-15T06:00:00.000Z");
+  const ok = validateDesktopEvent(
+    {
+      eventUuid: UUID_B,
+      eventType: "app_active",
+      eventAt: "2026-12-15T05:10:00.000Z",
+      applicationName: "Google Chrome",
+      executableName: "chrome.exe",
+      metadata: { duration_seconds: 60, website_domain: "https://www.Pinterest.com/pin/123?x=secret" },
+    },
+    ctx(now)
+  );
+  assert.equal(ok.ok, true);
+  if (ok.ok) assert.deepEqual(ok.value.metadata, { duration_seconds: 60 });
+
+  assert.equal(normalizeWebsiteDomain("WWW.Instagram.com"), "instagram.com");
+  assert.equal(normalizeWebsiteDomain("pinterest.com"), "pinterest.com");
+  assert.equal(normalizeWebsiteDomain("pinterest.com/secret page"), null);
+  assert.equal(normalizeWebsiteDomain("localhost"), null);
+  assert.equal(normalizeWebsiteDomain(123), null);
+
+  const withHost = validateDesktopEvent(
+    {
+      eventUuid: UUID_B,
+      eventType: "app_active",
+      eventAt: "2026-12-15T05:10:00.000Z",
+      applicationName: "Google Chrome",
+      executableName: "chrome.exe",
+      metadata: { duration_seconds: 60, website_domain: "www.pinterest.com" },
+    },
+    ctx(now)
+  );
+  assert.equal(withHost.ok, true);
+  if (withHost.ok) assert.equal(withHost.value.metadata.website_domain, "pinterest.com");
+});
+
+test("browser draft lines list only website domains", () => {
+  const events: DraftSourceEvent[] = [
+    { id: UUID_A, eventUuid: UUID_A, eventType: "app_active", eventAt: "2026-12-15T04:45:00.000Z", folderMappingId: null, fileName: null, fileExtension: null, applicationName: "Google Chrome", executableName: "chrome.exe", metadata: { duration_seconds: 120, website_domain: "pinterest.com" } },
+    { id: UUID_B, eventUuid: UUID_B, eventType: "app_active", eventAt: "2026-12-15T04:50:00.000Z", folderMappingId: null, fileName: null, fileExtension: null, applicationName: "Google Chrome", executableName: "chrome.exe", metadata: { duration_seconds: 60, website_domain: "instagram.com" } },
+  ];
+  const groups = buildDraftGroups({ events, activeMinutes: 3 });
+  assert.equal(groups.length, 1);
+  assert.match(groups[0].generatedDescription, /Websites: instagram\.com, pinterest\.com\./);
+  assert.doesNotMatch(groups[0].generatedDescription, /https?:\/\//);
 });
 
 test("app events are accepted without a folder mapping", () => {

@@ -271,9 +271,33 @@ export async function upsertDailyLog(input: DailyLogInput): Promise<{
 export async function deleteDailyLog(id: string): Promise<SimpleActionState> {
   const employee = await getAuthedEmployee();
   const supabase = createServiceRoleClient();
+  // 2026-12-16 — if the employee removes an auto-added Work Tracker draft
+  // row, exclude that tracker draft too, so the next page load does not add
+  // the same row again. Normal rows are unaffected.
+  const { data: row } = await supabase
+    .from("daily_work_logs")
+    .select("description, log_date, submitted_at")
+    .eq("id", id)
+    .eq("employee_id", employee.id)
+    .maybeSingle();
   // A submitted report is finalized — can't be removed either, same guard as upsertDailyLog above.
   const { error } = await supabase.from("daily_work_logs").delete().eq("id", id).eq("employee_id", employee.id).is("submitted_at", null);
   if (error) return { error: error.message, success: false };
+  const description = row?.description ?? "";
+  if (row && !row.submitted_at && description.startsWith("[Work Tracker] ")) {
+    const firstLine = description.split("\n")[0] ?? "";
+    const title = firstLine.slice("[Work Tracker] ".length).trim();
+    if (title) {
+      // desktop_* tables are not in the generated database types yet.
+      await createServiceRoleClientUnchecked()
+        .from("employee_desktop_work_drafts")
+        .update({ status: "excluded", updated_at: new Date().toISOString() })
+        .eq("employee_id", employee.id)
+        .eq("report_date", row.log_date)
+        .eq("title", title)
+        .neq("status", "excluded");
+    }
+  }
   revalidatePath("/dashboard/attendance");
   return { error: null, success: true };
 }

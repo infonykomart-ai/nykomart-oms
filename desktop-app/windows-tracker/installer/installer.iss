@@ -4,7 +4,6 @@
 ; installer with a code-signing certificate before distribution.
 
 #define MyAppName "NYKOMART Work Tracker"
-#define MyAppVersion "1.0.0"
 #define MyAppPublisher "NYKO MART"
 #define MyAppExeName "NYKOMART.Tracker.exe"
 ; Pass the app version at build time so the installer hides the update

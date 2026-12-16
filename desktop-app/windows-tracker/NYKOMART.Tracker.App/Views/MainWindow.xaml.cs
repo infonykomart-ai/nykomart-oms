@@ -14,7 +14,7 @@ namespace NYKOMART.Tracker.App;
 
 public partial class MainWindow : Window
 {
-    private const string ConsentVersion = "2026-12-15";
+    private const string ConsentVersion = "2026-12-16";
     private readonly TrackingCoordinator _coordinator;
     private readonly SessionStore _store;
     private readonly StartupManager _startupManager = new();

@@ -917,6 +917,131 @@ export async function getDraftReportLines(employeeId: string, date: string): Pro
   return buildDesktopSummaryLines(drafts);
 }
 
+// ---------------------------------------------------------------------------
+// Daily Work Report drafts (daily_work_logs)
+// ---------------------------------------------------------------------------
+
+export const TRACKER_LOG_PREFIX = "[Work Tracker]";
+
+function trackerLogCategory(title: string, description: string): string {
+  const text = `${title} ${description}`.toLowerCase();
+  if (/\bads?\b|advert|campaign|google ads|meta ads|facebook ads|pinterest ads/.test(text)) return "Ads Work";
+  if (/social|instagram|facebook|pinterest|twitter|linkedin|youtube/.test(text)) return "Social Media";
+  if (/order/.test(text)) return "Order Management";
+  if (/listing|etsy/.test(text)) return "Listing Update";
+  if (/photo/.test(text)) return "Product Photography";
+  if (/inventory|stock/.test(text)) return "Inventory Management";
+  if (/ship|dispatch|courier|customs|invoice/.test(text)) return "Shipping & Customs";
+  if (/mail|inbox|email/.test(text)) return "Mail & Inbox";
+  if (/account|billing|payment/.test(text)) return "Accounts & Billing";
+  return "Other Work";
+}
+
+/**
+ * Turns today's Windows Work Tracker drafts into normal Day Work Report
+ * draft rows (daily_work_logs), so the employee sees them directly in the
+ * Daily Work Report form with Work Type, Description and Time Consumed
+ * already filled. The existing report formula is not changed: these are
+ * normal rows that feed the same totals and reports.
+ *
+ * - Time Consumed is synced from the draft's suggested minutes every time
+ *   the page opens, so tracker sync updates the time in the report too.
+ * - Excluded drafts are not shown; a tracker row the employee removed or
+ *   that is now excluded is deleted only while it is still an unsubmitted
+ *   draft. A submitted row is never touched.
+ * - Errors are swallowed with a console log so the Attendance page never
+ *   fails because of the tracker.
+ */
+export async function materializeDesktopDraftsForDate(
+  employeeId: string,
+  companyId: string,
+  date: string
+): Promise<void> {
+  try {
+    const supabase = createServiceRoleClientUnchecked();
+    const { data: drafts, error: draftError } = await supabase
+      .from("employee_desktop_work_drafts")
+      .select("id, title, generated_description, employee_description, suggested_duration_minutes, status")
+      .eq("employee_id", employeeId)
+      .eq("report_date", date)
+      .order("created_at", { ascending: true });
+    if (draftError) return;
+    const active = (drafts ?? []).filter((d) => d.status !== "excluded");
+
+    const { data: existingRows, error: existingError } = await supabase
+      .from("daily_work_logs")
+      .select("id, description, submitted_at")
+      .eq("employee_id", employeeId)
+      .eq("log_date", date)
+      .like("description", `${TRACKER_LOG_PREFIX}%`);
+    if (existingError) return;
+    const existing = existingRows ?? [];
+    const nowIso = new Date().toISOString();
+    const usedIds = new Set<string>();
+
+    for (const d of active) {
+      const header = `${TRACKER_LOG_PREFIX} ${d.title}`.slice(0, 200);
+      const body = (d.employee_description || d.generated_description || d.title).replace(/\s+/g, " ").trim();
+      const description = `${header}\n${body}`.slice(0, 4000);
+      const category = trackerLogCategory(d.title, body);
+      const minutes = Math.max(0, Math.min(24 * 60, Math.round(d.suggested_duration_minutes || 0)));
+      const seconds = minutes * 60;
+      const match = existing.find((r) => !usedIds.has(r.id) && (r.description ?? "").startsWith(header));
+
+      if (match) {
+        usedIds.add(match.id);
+        if (match.submitted_at) continue;
+        await supabase
+          .from("daily_work_logs")
+          .update({ description, category, time_spent_seconds: seconds, updated_at: nowIso })
+          .eq("id", match.id)
+          .eq("employee_id", employeeId)
+          .is("submitted_at", null);
+      } else {
+        const { error } = await supabase.from("daily_work_logs").insert({
+          employee_id: employeeId,
+          company_id: companyId,
+          log_date: date,
+          category,
+          description,
+          work_status: "In Progress",
+          priority: "Medium",
+          time_spent_seconds: seconds,
+          updated_at: nowIso,
+        });
+        if (error) console.error("[desktop] tracker daily-log insert failed:", error.message);
+      }
+    }
+
+    const stale = existing.filter((r) => !usedIds.has(r.id) && !r.submitted_at);
+    for (const r of stale) {
+      await supabase
+        .from("daily_work_logs")
+        .delete()
+        .eq("id", r.id)
+        .eq("employee_id", employeeId)
+        .is("submitted_at", null);
+    }
+  } catch (error) {
+    console.error("[desktop] materializeDesktopDraftsForDate failed:", error);
+  }
+}
+
+/** Marks all unsubmitted tracker rows for this employee/date as submitted. */
+export async function submitTrackerDailyLogs(employeeId: string, date: string): Promise<void> {
+  const supabase = createServiceRoleClientUnchecked();
+  const nowIso = new Date().toISOString();
+  const { error } = await supabase
+    .from("daily_work_logs")
+    .update({ work_status: "Completed", submitted_at: nowIso, updated_at: nowIso })
+    .eq("employee_id", employeeId)
+    .eq("log_date", date)
+    .like("description", `${TRACKER_LOG_PREFIX}%`)
+    .is("submitted_at", null);
+  if (error) console.error("[desktop] submitTrackerDailyLogs failed:", error.message);
+}
+
+
 
 export function yesterdayIST(): string {
   return addDaysToDateStr(todayIST(), -1);

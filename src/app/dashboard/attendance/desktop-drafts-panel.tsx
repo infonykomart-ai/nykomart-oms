@@ -30,7 +30,7 @@ export function DesktopDraftsPanel({ drafts }: { drafts: DesktopDraftRow[] }) {
           <div className="text-sm font-semibold text-slate-800">Desktop work drafts (Windows Work Tracker)</div>
           <p className="mt-0.5 text-xs text-slate-500">
             Suggested from approved folder and application activity, with time consumed and the PC name when another computer was used.
-            These lines are added automatically to your report when you press Submit report below — open / exclude only a line that is wrong.
+            These lines are already added as draft rows in the Daily Work Report below with Work Type, Description and Time Consumed filled. Edit or Exclude a line here only if it is wrong — then press Submit report.
           </p>
         </div>
       </div>

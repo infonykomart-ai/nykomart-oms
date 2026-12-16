@@ -20,6 +20,7 @@
                 NYKOMART Work Tracker records only work activity on this computer:
                 <LineBreak />• File metadata (created, modified, renamed, deleted, moved, folder activity) only inside folders approved by your administrator.
                 <LineBreak />• Names of administrator-approved applications and how long they are active, plus active and idle periods.
+                <LineBreak />• Website domain only (for example pinterest.com) when an approved browser is active. The page address, page contents and search terms are never recorded.
                 <LineBreak />• Device name, Windows version, application version and heartbeat time.
                 <LineBreak /><LineBreak />
                 <Run FontWeight="SemiBold">What it never records</Run>
@@ -34,7 +35,7 @@
                 <LineBreak />
                 Activity is sent over HTTPS to NYKO MART OMS as evidence to prepare daily work report drafts. Drafts are suggestions: you review, edit and submit them yourself. Nothing is submitted automatically.
                 <LineBreak /><LineBreak />
-                Consent version: 2026-12-15. You can withdraw consent by stopping tracking and asking an administrator to revoke this device.
+                Consent version: 2026-12-16. You can withdraw consent by stopping tracking and asking an administrator to revoke this device.
             </TextBlock>
         </ScrollViewer>
 

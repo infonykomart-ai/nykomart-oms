@@ -75,11 +75,29 @@ function cleanFileName(value: unknown): string | null {
   return name;
 }
 
+const WEBSITE_DOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/** Keeps only a safe lower-case host name. Path, query and page text are rejected. */
+export function normalizeWebsiteDomain(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const host = value.trim().toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+  if (!host || host.length > 100) return null;
+  // Reject IP addresses: the last label must not be all digits.
+  const lastLabel = host.slice(host.lastIndexOf(".") + 1);
+  if (!lastLabel || /^\d+$/.test(lastLabel)) return null;
+  return WEBSITE_DOMAIN_RE.test(host) ? host : null;
+}
+
 function cleanMetadata(value: unknown): Record<string, string | number | boolean> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const out: Record<string, string | number | boolean> = {};
   for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
     if (!ALLOWED_METADATA_KEYS.has(key)) continue;
+    if (key === "website_domain") {
+      const domain = normalizeWebsiteDomain(raw);
+      if (domain) out[key] = domain;
+      continue;
+    }
     if (typeof raw === "string") out[key] = raw.slice(0, 160);
     else if (typeof raw === "number" && Number.isFinite(raw)) out[key] = raw;
     else if (typeof raw === "boolean") out[key] = raw;
@@ -405,13 +423,21 @@ export function buildDraftGroups(params: {
     const durationText = seconds > 0
       ? `Time consumed: ${formatReadableDuration(seconds)} (${list.length} session${list.length === 1 ? "" : "s"})${range ? `, ${range}` : ""}.`
       : `Time consumed: not reported by the device (${list.length} session${list.length === 1 ? "" : "s"})${range ? `, ${range}` : ""}.`;
+    const domains = Array.from(
+      new Set(
+        list
+          .map((ev) => normalizeWebsiteDomain(ev.metadata.website_domain))
+          .filter((d): d is string => !!d)
+      )
+    ).sort().slice(0, 10);
+    const websiteText = domains.length ? ` Websites: ${domains.join(", ")}.` : "";
     pending.push({
       group: {
         key: `app:${exe}`,
         title: `Application work — ${appName}`,
         folderMappingId: null,
         projectId: null,
-        generatedDescription: `Used ${appName}. ${durationText}${deviceText}`,
+        generatedDescription: `Used ${appName}. ${durationText}${deviceText}${websiteText}`,
         sourceEventIds: list.map((e) => e.id),
         unmapped: true,
       },

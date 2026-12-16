@@ -42,6 +42,7 @@ public sealed class TrackingCoordinator : IDisposable
     private DateTimeOffset? _activeStart;
     private DateTimeOffset? _idleStart;
     private ForegroundAppInfo? _currentApp;
+    private string? _currentAppKey;
     private DateTimeOffset? _appStart;
     private DateTimeOffset _lastTick = DateTimeOffset.UtcNow;
 
@@ -253,6 +254,7 @@ public sealed class TrackingCoordinator : IDisposable
                 _idleStart = null;
             }
             _currentApp = null;
+            _currentAppKey = null;
             _appStart = null;
             _lastTick = now;
             _folders.Start(Config?.Folders ?? new List<ApprovedFolder>());
@@ -462,18 +464,23 @@ public sealed class TrackingCoordinator : IDisposable
                 bool changed = false;
                 lock (_gate)
                 {
-                    if (State != TrackerState.Active || _idleStart is not null) { _currentApp = null; _appStart = null; continue; }
+                    if (State != TrackerState.Active || _idleStart is not null) { _currentApp = null; _currentAppKey = null; _appStart = null; continue; }
                     var now = DateTimeOffset.UtcNow;
                     var fg = _foreground.GetForegroundApp();
                     var approved = fg is not null && PathPolicy.IsApprovedApplication(fg.ExecutableName, Config?.Applications ?? new List<ApprovedApplication>());
-                    var currentExe = _currentApp?.ExecutableName;
-                    var newExe = approved ? fg!.ExecutableName : null;
-                    if (!string.Equals(currentExe, newExe, StringComparison.OrdinalIgnoreCase))
+                    // A browser session is split by website domain, so the time
+                    // spent on each site is reported separately. Only the host
+                    // name is kept (never the path or page contents).
+                    var newKey = approved
+                        ? fg!.ExecutableName + "|" + (fg.WebsiteDomain ?? string.Empty)
+                        : null;
+                    if (!string.Equals(_currentAppKey, newKey, StringComparison.OrdinalIgnoreCase))
                     {
                         FlushAppLocked(now);
                         if (approved && fg is not null)
                         {
                             _currentApp = fg;
+                            _currentAppKey = newKey;
                             _appStart = now;
                         }
                         changed = true;
@@ -608,19 +615,23 @@ public sealed class TrackingCoordinator : IDisposable
 
     private void FlushAppLocked(DateTimeOffset now)
     {
-        if (_currentApp is null || _appStart is null) { _currentApp = null; _appStart = null; return; }
+        if (_currentApp is null || _appStart is null) { _currentApp = null; _currentAppKey = null; _appStart = null; return; }
         var seconds = ActivityRules.DurationSeconds(_appStart.Value, now);
         if (seconds > 0)
         {
+            var metadata = new Dictionary<string, object?> { ["duration_seconds"] = seconds };
+            if (!string.IsNullOrWhiteSpace(_currentApp.WebsiteDomain))
+                metadata["website_domain"] = _currentApp.WebsiteDomain;
             EnqueueEventLocked(new DesktopEvent(
                 Guid.NewGuid().ToString(),
                 "app_active",
                 _appStart.Value,
                 ApplicationName: _currentApp.ApplicationName,
                 ExecutableName: _currentApp.ExecutableName,
-                Metadata: new Dictionary<string, object?> { ["duration_seconds"] = seconds }));
+                Metadata: metadata));
         }
         _currentApp = null;
+        _currentAppKey = null;
         _appStart = null;
     }
 
@@ -652,7 +663,7 @@ public sealed class TrackingCoordinator : IDisposable
             var label = evt.EventType switch
             {
                 "file_created" or "file_modified" or "file_deleted" or "file_renamed" => $"{evt.EventType.Replace('_', ' ')}: {evt.FileName}",
-                "app_active" => $"App: {evt.ApplicationName} ({evt.Metadata?["duration_seconds"]}s)",
+                "app_active" => $"App: {evt.ApplicationName}{(evt.Metadata?["website_domain"] is string site && site.Length > 0 ? " — " + site : "")} ({evt.Metadata?["duration_seconds"]}s)",
                 _ => evt.EventType.Replace('_', ' ')
             };
             if (!evt.EventType.StartsWith("idle_", StringComparison.Ordinal) &&

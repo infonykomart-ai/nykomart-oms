@@ -48,7 +48,7 @@ public interface IForegroundAppDetector
     ForegroundAppInfo? GetForegroundApp();
 }
 
-public sealed record ForegroundAppInfo(string ApplicationName, string ExecutableName);
+public sealed record ForegroundAppInfo(string ApplicationName, string ExecutableName, string? WebsiteDomain = null);
 
 public interface IIdleDetector
 {

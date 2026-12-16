@@ -60,6 +60,43 @@ public static class PathPolicy
     }
 }
 
+/// <summary>
+/// Website domain rules. Only the host name (for example pinterest.com) is
+/// kept: never the path, query, page contents or search terms.
+/// </summary>
+public static class WebsiteDomainRules
+{
+    private static readonly System.Text.RegularExpressions.Regex HostPattern =
+        new(@"^[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?)+$",
+            System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly string[] BrowserExecutables =
+    {
+        "chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe", "firefox.exe", "iexplore.exe"
+    };
+
+    public static bool IsBrowserExecutable(string? executableName) =>
+        !string.IsNullOrWhiteSpace(executableName) &&
+        BrowserExecutables.Contains(executableName.Trim().ToLowerInvariant());
+
+    public static string? ExtractHost(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var text = raw.Trim();
+        if (text.Contains(' ')) return null;
+        var uriText = text.Contains("://") ? text : "https://" + text;
+        if (!Uri.TryCreate(uriText, UriKind.Absolute, out var uri)) return null;
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return null;
+        var host = uri.Host.ToLowerInvariant().TrimEnd('.');
+        if (host.StartsWith("www.", StringComparison.Ordinal)) host = host[4..];
+        if (host.Length == 0 || host.Length > 100) return null;
+        // Reject IP addresses: the last label must not be all digits.
+        var lastDot = host.LastIndexOf('.');
+        if (lastDot < 0 || host[(lastDot + 1)..].All(char.IsDigit)) return null;
+        return HostPattern.IsMatch(host) ? host : null;
+    }
+}
+
 public static class ActivityRules
 {
     public static bool IsIdle(TimeSpan idleFor, int thresholdSeconds) =>

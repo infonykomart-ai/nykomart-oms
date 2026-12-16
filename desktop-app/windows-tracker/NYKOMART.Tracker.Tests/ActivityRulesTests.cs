@@ -45,6 +45,22 @@ public class ActivityRulesTests
     }
 
     [Fact]
+    public void Website_domain_keeps_only_the_host_name()
+    {
+        Assert.Equal("pinterest.com", WebsiteDomainRules.ExtractHost("https://www.pinterest.com/pin/12345/?utm_source=x"));
+        Assert.Equal("instagram.com", WebsiteDomainRules.ExtractHost("instagram.com/nykomart"));
+        Assert.Equal("google.com", WebsiteDomainRules.ExtractHost("http://google.com/search?q=secret"));
+        Assert.Null(WebsiteDomainRules.ExtractHost("chrome://settings"));
+        Assert.Null(WebsiteDomainRules.ExtractHost("file:///C:/Users/me/doc.pdf"));
+        Assert.Null(WebsiteDomainRules.ExtractHost("localhost:3000"));
+        Assert.Null(WebsiteDomainRules.ExtractHost("192.168.1.5/admin"));
+        Assert.Null(WebsiteDomainRules.ExtractHost("some search words here"));
+        Assert.Null(WebsiteDomainRules.ExtractHost(""));
+        Assert.True(WebsiteDomainRules.IsBrowserExecutable("CHROME.EXE"));
+        Assert.False(WebsiteDomainRules.IsBrowserExecutable("excel.exe"));
+    }
+
+    [Fact]
     public void Idle_and_duration_rules_do_not_count_idle_or_negative_time()
     {
         Assert.False(ActivityRules.IsIdle(TimeSpan.FromSeconds(299), 300));
