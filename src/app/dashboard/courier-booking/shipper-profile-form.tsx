@@ -88,7 +88,7 @@ export function ShipperProfileForm({ existing, companyName }: { existing: Existi
         {summary}
         <div className="space-y-3 border-t border-slate-100 px-4 py-4">
           <div className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-            ✓ This company&apos;s pickup/ship-from address is saved — every courier (FedEx, UPS, Aramex, Delhivery, Shiprocket)
+            ✓ This company&apos;s pickup/ship-from address is saved — every courier (FedEx, UPS, Aramex, Delhivery, Shiprocket, DHL, Blue Dart)
             booking uses it. Use ✏️ Edit below to modify it any time.
           </div>
           <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
@@ -179,7 +179,7 @@ export function ShipperProfileForm({ existing, companyName }: { existing: Existi
       <form action={formAction} className="space-y-3 border-t border-slate-100 px-4 py-4">
         <p className="text-xs text-slate-500">
           One shared pickup/ship-from address for this company, used by every courier below (FedEx, UPS, Aramex, Delhivery,
-          Shiprocket) — fill in once.
+          Shiprocket, DHL, Blue Dart) — fill in once.
         </p>
         {state.error && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-800">{state.error}</p>}
         {state.success && <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">Saved.</p>}

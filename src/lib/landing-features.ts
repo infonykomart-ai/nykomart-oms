@@ -38,7 +38,7 @@ export const MODULE_GROUPS: LandingGroup[] = [
       {
         icon: "🚚",
         label: "Courier Booking + AWB",
-        blurb: "Book a real shipment, print its label and track it — FedEx, UPS, Aramex, Delhivery, Shiprocket, DHL.",
+        blurb: "Book a real shipment, print its label and track it — FedEx, UPS, Aramex, Delhivery, Shiprocket, DHL, Blue Dart.",
         href: "/dashboard/courier-booking",
       },
       {

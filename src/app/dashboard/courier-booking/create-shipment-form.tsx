@@ -9,6 +9,7 @@ import {
   createDelhiveryBooking,
   createShiprocketBooking,
   createDhlBooking,
+  createBlueDartBooking,
   type CourierBookingLookupState,
   type CourierBookingCreateState,
   type CourierBookingLookupOrder,
@@ -35,7 +36,7 @@ const inputClass =
   "w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500";
 const labelClass = "mb-1 block text-xs font-medium text-slate-500";
 
-type CourierKey = "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl";
+type CourierKey = "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart";
 
 // `international` is informational metadata only (not currently used to
 // filter/hide anything in this file) — Delhivery is the one courier here
@@ -55,6 +56,7 @@ const COURIERS: { key: CourierKey; label: string; international: boolean }[] = [
   { key: "delhivery", label: "Delhivery (India domestic only)", international: false },
   { key: "shiprocket", label: "Shiprocket", international: true },
   { key: "dhl", label: "DHL", international: true },
+  { key: "bluedart", label: "Blue Dart (India domestic only)", international: false },
 ];
 
 function ResultBanner({ state }: { state: CourierBookingCreateState }) {
@@ -385,6 +387,7 @@ export function CreateShipmentForm({ prefill, bookPrefill }: { prefill?: Courier
   const [delhiveryState, delhiveryAction, delhiveryPending] = useActionState(createDelhiveryBooking, createInitial);
   const [shiprocketState, shiprocketAction, shiprocketPending] = useActionState(createShiprocketBooking, createInitial);
   const [dhlState, dhlAction, dhlPending] = useActionState(createDhlBooking, createInitial);
+  const [blueDartState, blueDartAction, blueDartPending] = useActionState(createBlueDartBooking, createInitial);
   const [manualState, manualAction, manualPending] = useActionState(createManualBooking, manualBookingInitial);
   const [courier, setCourier] = useState<CourierKey>("fedex");
   // 2026-09-12 — "SERVICE EK HI AARI HAI... DROPDOWN SE AANI CHAHIYE": was a
@@ -882,6 +885,74 @@ export function CreateShipmentForm({ prefill, bookPrefill }: { prefill?: Courier
                 className="rounded-lg bg-amber-500 px-4 py-1.5 text-sm font-semibold text-white transition hover:bg-amber-600 disabled:opacity-50"
               >
                 {dhlPending ? "Booking with DHL..." : "Create DHL Shipment"}
+              </button>
+            </form>
+          )}
+
+          {courier === "bluedart" && (
+            <form action={blueDartAction} className="space-y-4">
+              <input type="hidden" name="order_id" value={order.id} />
+              <input type="hidden" name="ref_no" value={order.refNo} />
+              <input type="hidden" name="combined_order_ids" value={combinedIdsField} />
+              <ResultBanner state={blueDartState} />
+              <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                Blue Dart ships within India only — recipient country must be IN. The label PDF is returned at booking time.
+              </p>
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                <div>
+                  <label className={labelClass}>Origin Area Code *</label>
+                  <input
+                    name="origin_area"
+                    required
+                    placeholder="e.g. BOM"
+                    defaultValue={prefill?.bluedart?.origin_area ?? ""}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass}>Customer Code *</label>
+                  <input
+                    name="customer_code"
+                    required
+                    defaultValue={prefill?.bluedart?.customer_code ?? ""}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass}>Product Code</label>
+                  <select name="product_code" defaultValue="D" className={inputClass}>
+                    <option value="D">D — Dart Apex</option>
+                    <option value="A">A — Apex</option>
+                    <option value="E">E — Express</option>
+                  </select>
+                </div>
+                <div>
+                  <label className={labelClass}>Payment Mode</label>
+                  <select name="payment_mode" defaultValue="Prepaid" className={inputClass}>
+                    <option value="Prepaid">Prepaid</option>
+                    <option value="COD">COD</option>
+                  </select>
+                </div>
+                <div>
+                  <label className={labelClass}>COD Amount (if COD)</label>
+                  <input name="cod_amount" type="number" step="0.01" className={inputClass} />
+                </div>
+                <div>
+                  <label className={labelClass}>Number of Pieces</label>
+                  <input name="number_of_pieces" type="number" min={1} defaultValue={1} className={inputClass} />
+                </div>
+                <div>
+                  <label className={labelClass}>API Type</label>
+                  <input name="api_type" defaultValue={prefill?.bluedart?.api_type ?? "S"} className={inputClass} />
+                </div>
+              </div>
+              <SharedShipmentFields order={order} />
+              <button
+                type="submit"
+                disabled={blueDartPending}
+                className="rounded-lg bg-amber-500 px-4 py-1.5 text-sm font-semibold text-white transition hover:bg-amber-600 disabled:opacity-50"
+              >
+                {blueDartPending ? "Booking with Blue Dart..." : "Create Blue Dart Shipment"}
               </button>
             </form>
           )}

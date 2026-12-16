@@ -19,7 +19,7 @@ import { isMissingSchemaPiece, tolerateMissingColumn } from "@/lib/db/missing-co
 
 type ServiceClient = ReturnType<typeof createServiceRoleClient>;
 
-const KNOWN_COURIERS = ["fedex", "ups", "aramex", "delhivery", "shiprocket", "dhl"] as const;
+const KNOWN_COURIERS = ["fedex", "ups", "aramex", "delhivery", "shiprocket", "dhl", "bluedart"] as const;
 export type CourierRowKey = (typeof KNOWN_COURIERS)[number] | "other";
 
 /** Free-text courier → the courier_shipments.courier value (substring match). */
@@ -29,7 +29,8 @@ export function courierRowForName(courierName: string | null): {
 } {
   const name = (courierName ?? "").trim();
   const lower = name.toLowerCase();
-  const known = KNOWN_COURIERS.find((k) => lower.includes(k));
+  const compact = lower.replace(/\s+/g, "");
+  const known = KNOWN_COURIERS.find((k) => lower.includes(k) || compact.includes(k));
   if (known) return { courier: known, manual_courier_name: null };
   return { courier: "other", manual_courier_name: name || null };
 }

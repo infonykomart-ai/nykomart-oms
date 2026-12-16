@@ -56,6 +56,7 @@ const COURIER_DISPLAY_LABEL: Record<Exclude<ManualBookingCourierChoice, "other">
   delhivery: "Delhivery",
   shiprocket: "Shiprocket",
   dhl: "DHL",
+  bluedart: "Blue Dart",
 };
 
 function str(formData: FormData, key: string): string {

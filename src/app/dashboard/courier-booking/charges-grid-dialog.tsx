@@ -32,7 +32,7 @@ import {
 import { saveShipmentChargeGrid, searchShipmentTargets, type ChargeGridRow, type ChargeTarget } from "./shipping-charges-actions";
 import type { ShippingChargeData } from "./shipping-charges-data";
 
-const COURIER_OPTIONS = ["FedEx", "UPS", "Aramex", "DHL Express", "Delhivery", "Shiprocket"];
+const COURIER_OPTIONS = ["FedEx", "UPS", "Aramex", "DHL Express", "Delhivery", "Shiprocket", "Blue Dart"];
 
 const GRID_HEADS = [...CHARGE_GRID_HEADS, CHARGE_GRID_OTHER_HEAD];
 

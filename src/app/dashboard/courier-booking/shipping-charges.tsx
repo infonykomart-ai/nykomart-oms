@@ -25,7 +25,7 @@ const inputClass =
   "w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500";
 const labelClass = "mb-1 block text-xs font-medium text-slate-500";
 
-const COURIER_OPTIONS = ["FedEx", "UPS", "Aramex", "DHL Express", "Delhivery", "Shiprocket"];
+const COURIER_OPTIONS = ["FedEx", "UPS", "Aramex", "DHL Express", "Delhivery", "Shiprocket", "Blue Dart"];
 
 const initialState: ChargeActionResult = { error: null, success: false };
 

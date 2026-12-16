@@ -28,7 +28,7 @@ import { encryptSecret, decryptSecret } from "@/lib/crypto/secret-box";
 
 type ServiceClient = ReturnType<typeof createServiceRoleClient>;
 
-export type CourierKey = "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl";
+export type CourierKey = "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart";
 
 export const COURIERS: { key: CourierKey; label: string }[] = [
   { key: "fedex", label: "FedEx" },
@@ -37,6 +37,7 @@ export const COURIERS: { key: CourierKey; label: string }[] = [
   { key: "delhivery", label: "Delhivery" },
   { key: "shiprocket", label: "Shiprocket" },
   { key: "dhl", label: "DHL Express" },
+  { key: "bluedart", label: "Blue Dart" },
 ];
 
 export type CredentialFieldDef = {
@@ -96,6 +97,15 @@ export const COURIER_CREDENTIAL_FIELDS: Record<CourierKey, CredentialFieldDef[]>
     { key: "password", label: "MyDHL API Password", secret: true, envVar: "DHL_EXPRESS_PASSWORD" },
     { key: "account_number", label: "DHL Account Number", secret: false, envVar: "" },
   ],
+  bluedart: [
+    { key: "client_id", label: "Client ID", secret: true, envVar: "BLUEDART_CLIENT_ID" },
+    { key: "client_secret", label: "Client Secret", secret: true, envVar: "BLUEDART_CLIENT_SECRET" },
+    { key: "login_id", label: "Login ID", secret: true, envVar: "BLUEDART_LOGIN_ID" },
+    { key: "licence_key", label: "Licence Key", secret: true, envVar: "BLUEDART_LICENCE_KEY" },
+    { key: "customer_code", label: "Customer Code", secret: false, envVar: "BLUEDART_CUSTOMER_CODE" },
+    { key: "origin_area", label: "Origin Area Code", secret: false, envVar: "BLUEDART_ORIGIN_AREA", placeholder: "3-letter Blue Dart area code, e.g. BOM" },
+    { key: "api_type", label: "API Type", secret: false, envVar: "BLUEDART_API_TYPE", placeholder: "S (default)" },
+  ],
 };
 
 // The subset of each courier's fields that must ALL be present (DB or env)
@@ -109,6 +119,7 @@ const REQUIRED_FOR_CONFIGURED: Record<CourierKey, string[]> = {
   delhivery: ["api_token"],
   shiprocket: ["email", "password"],
   dhl: ["username", "password"],
+  bluedart: ["client_id", "client_secret", "login_id", "licence_key", "customer_code", "origin_area"],
 };
 
 async function readEncRow(supabase: ServiceClient, companyId: string, courier: CourierKey): Promise<Record<string, string>> {
@@ -225,15 +236,14 @@ export async function getCourierCredentialStatus(
     const fieldDefs = COURIER_CREDENTIAL_FIELDS[key];
     const required = REQUIRED_FOR_CONFIGURED[key];
     const configuredInDb = required.every((f) => !!enc[f]);
-    const configured =
-      configuredInDb ||
-      required.every((f) => {
-        const def = fieldDefs.find((d) => d.key === f);
-        return !!(def?.envVar && process.env[def.envVar]);
-      });
+    const configured = required.every((f) => {
+      if (enc[f]) return true;
+      const def = fieldDefs.find((d) => d.key === f);
+      return !!(def?.envVar && process.env[def.envVar]);
+    });
     // The company's own saved account number (non-secret field) — the
     // booking actions fall back to this automatically since 2026-09-17.
-    const accountField = fieldDefs.find((f) => !f.secret && /account|shipper_number/.test(f.key));
+    const accountField = fieldDefs.find((f) => !f.secret && /account|shipper_number|customer_code/.test(f.key));
     const hasAccountNumber = !!(accountField && enc[accountField.key]);
     result[key] = { configuredInDb, configured, hasAccountNumber };
   }
@@ -285,7 +295,7 @@ export async function getSetupMatrixStatuses(
           const def = fieldDefs.find((d) => d.key === f);
           return !!(def?.envVar && process.env[def.envVar]);
         });
-      const accountField = fieldDefs.find((f) => !f.secret && /account|shipper_number/.test(f.key));
+      const accountField = fieldDefs.find((f) => !f.secret && /account|shipper_number|customer_code/.test(f.key));
       statuses[key] = {
         configured,
         configuredInDb,

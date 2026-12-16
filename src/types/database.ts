@@ -4304,7 +4304,7 @@ export type Database = {
         Row: {
           id: string;
           company_id: string;
-          courier: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl";
+          courier: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart";
           secrets_enc: Json;
           updated_at: string;
           updated_by: string | null;
@@ -4312,7 +4312,7 @@ export type Database = {
         Insert: {
           id?: string;
           company_id: string;
-          courier: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl";
+          courier: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart";
           secrets_enc?: Json;
           updated_at?: string;
           updated_by?: string | null;
@@ -4320,7 +4320,7 @@ export type Database = {
         Update: {
           id?: string;
           company_id?: string;
-          courier?: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl";
+          courier?: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart";
           secrets_enc?: Json;
           updated_at?: string;
           updated_by?: string | null;
@@ -4379,7 +4379,7 @@ export type Database = {
         Row: {
           id: string;
           company_id: string;
-          courier: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl";
+          courier: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart";
           pickup_address: string;
           booking_date: string;
           scheduled_pickup_date: string;
@@ -4393,7 +4393,7 @@ export type Database = {
         Insert: {
           id?: string;
           company_id: string;
-          courier: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl";
+          courier: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart";
           pickup_address: string;
           booking_date: string;
           scheduled_pickup_date: string;
@@ -4407,7 +4407,7 @@ export type Database = {
         Update: {
           id?: string;
           company_id?: string;
-          courier?: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl";
+          courier?: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart";
           pickup_address?: string;
           booking_date?: string;
           scheduled_pickup_date?: string;
@@ -4574,7 +4574,7 @@ export type Database = {
       courier_shipments: {
         Row: {
           id: string;
-          courier: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "other";
+          courier: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart" | "other";
           order_id: string;
           order_shipment_id: string | null;
           service_code: string | null;
@@ -4600,7 +4600,7 @@ export type Database = {
         };
         Insert: {
           id?: string;
-          courier: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "other";
+          courier: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart" | "other";
           order_id: string;
           order_shipment_id?: string | null;
           service_code?: string | null;
@@ -4624,7 +4624,7 @@ export type Database = {
         };
         Update: {
           id?: string;
-          courier?: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "other";
+          courier?: "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart" | "other";
           order_id?: string;
           order_shipment_id?: string | null;
           service_code?: string | null;

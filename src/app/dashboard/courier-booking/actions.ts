@@ -46,6 +46,7 @@ import { createAramexShipment, type AramexDdpDdu } from "@/lib/couriers/aramex-s
 import { createDelhiveryShipment } from "@/lib/couriers/delhivery-ship";
 import { createShiprocketShipment } from "@/lib/couriers/shiprocket-ship";
 import { createDhlShipment, type DhlDdpDdu } from "@/lib/couriers/dhl-ship";
+import { createBlueDartShipment } from "@/lib/couriers/bluedart-ship";
 import { resolveCourierCredentials } from "@/lib/couriers/credentials";
 import { notifyCompanion } from "@/lib/companion/notify";
 import { countryCodeFor, stateCodeFor } from "@/lib/postal-lookup";
@@ -54,7 +55,7 @@ import { parseFullAddress, looksLikeFullAddress } from "@/lib/parse-full-address
 import { computeValueBreakdown } from "@/lib/invoices/value-breakdown";
 
 type ServiceClient = ReturnType<typeof createServiceRoleClient>;
-type Courier = "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl";
+type Courier = "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart";
 
 function str(formData: FormData, key: string): string {
   return String(formData.get(key) ?? "").trim();
@@ -2469,6 +2470,195 @@ export async function createDhlBooking(_prev: CourierBookingCreateState, formDat
     const message = withAddressErrorHint(err instanceof Error ? err.message : String(err), formData);
     await logAttempt(supabase, { courier: "dhl", orderId, serviceCode: input.productCode, ddpDdu, status: "failed", errorMessage: message, createdBy: employee.id });
     await logEntryError(supabase, { companyId: employee.currentCompanyId, source: "courier_api", reason: `DHL booking failed: ${message}`, referenceType: "order", referenceId: orderId, raisedByEmployeeId: employee.id, raisedByName: employee.name });
+    return { ...CREATE_INITIAL, error: message };
+  }
+}
+
+// -----------------------------------------------------------------------
+// Blue Dart — India domestic only, no DDP/DDU (see bluedart-ship.ts header).
+// -----------------------------------------------------------------------
+export async function createBlueDartBooking(_prev: CourierBookingCreateState, formData: FormData): Promise<CourierBookingCreateState> {
+  const employee = await requireCapability("courier_booking_shipment");
+  const supabase = createServiceRoleClient();
+
+  const orderId = str(formData, "order_id");
+  if (!orderId) return { ...CREATE_INITIAL, error: "Missing order — look it up again." };
+  const companyCheckBlueDart = await assertOrdersInEmployeeCompanies(supabase, resolveCombinedOrderIds(formData, orderId), employee.companyIds);
+  if (!companyCheckBlueDart.ok) return { ...CREATE_INITIAL, error: companyCheckBlueDart.error };
+
+  const savedBlueDart = await resolveCourierCredentials(supabase, employee.currentCompanyId, "bluedart");
+  const customerCode = str(formData, "customer_code") || (savedBlueDart.customer_code ?? "").trim();
+  if (!customerCode) {
+    return { ...CREATE_INITIAL, error: "Blue Dart Customer Code is required — save it once in Courier Ops -> Account Setup -> Blue Dart and it will fill automatically hereafter." };
+  }
+  const originArea = (str(formData, "origin_area") || (savedBlueDart.origin_area ?? "").trim()).toUpperCase();
+  if (!/^[A-Za-z]{3}$/.test(originArea)) {
+    return { ...CREATE_INITIAL, error: "Blue Dart Origin Area Code must be 3 letters (e.g. BOM, DEL, MAA) — save it in Courier Ops -> Account Setup -> Blue Dart." };
+  }
+
+  const shipper = await resolveShipperProfile(supabase, employee.currentCompanyId);
+  if (!shipper) return { ...CREATE_INITIAL, error: "No shipper profile set up for this company yet — fill in the shipper profile section above first." };
+
+  const recipientCountry = resolveRecipientCountryCode(formData);
+  if ("error" in recipientCountry) {
+    await logEntryError(supabase, {
+      companyId: employee.currentCompanyId,
+      source: "validation",
+      reason: recipientCountry.error,
+      referenceType: "order",
+      referenceId: orderId,
+      raisedByEmployeeId: employee.id,
+      raisedByName: employee.name,
+    });
+    return { ...CREATE_INITIAL, error: recipientCountry.error };
+  }
+  if (recipientCountry.code !== "IN") {
+    return { ...CREATE_INITIAL, error: "Blue Dart booking here is India domestic only (recipient country must be IN) — use another courier for international shipments." };
+  }
+
+  const weightKg = num(formData, "package_weight_kg");
+  const dims = { length: num(formData, "package_length_cm"), width: num(formData, "package_width_cm"), height: num(formData, "package_height_cm") };
+  const zoneLabel = strOrNull(formData, "zone_label");
+  const paymentMode = str(formData, "payment_mode") === "COD" ? "COD" : "Prepaid";
+  const codAmount = paymentMode === "COD" ? numOrNull(formData, "cod_amount") ?? 0 : 0;
+  if (paymentMode === "COD" && !(codAmount > 0)) {
+    return { ...CREATE_INITIAL, error: "COD amount must be greater than 0 for a Blue Dart COD shipment." };
+  }
+  const productCode = (str(formData, "product_code") || "D").toUpperCase().slice(0, 1);
+  const subProductCode = paymentMode === "COD" ? "C" : "P";
+  const apiType = (str(formData, "api_type") || savedBlueDart.api_type || "S").toUpperCase().slice(0, 1);
+  const pieceCount = Math.max(1, Math.floor(num(formData, "number_of_pieces") || 1));
+
+  const input = {
+    customerCode,
+    originArea,
+    apiType,
+    productCode,
+    subProductCode,
+    paymentMode: paymentMode as "Prepaid" | "COD",
+    codAmount,
+    declaredValue: num(formData, "customs_value"),
+    goodsDescription: str(formData, "goods_description") || "General merchandise",
+    orderRefNo: str(formData, "ref_no"),
+    weightKg,
+    dimsCm: dims,
+    pieceCount,
+    shipper: {
+      contactName: shipper.contact_name,
+      companyName: shipper.company_name,
+      phone: shipper.phone,
+      email: shipper.email,
+      address1: shipper.address1,
+      address2: shipper.address2,
+      city: shipper.city,
+      state: shipper.state,
+      postcode: shipper.postcode,
+      gstNumber: shipper.tax_id,
+    },
+    consignee: {
+      name: str(formData, "recipient_name"),
+      companyName: strOrNull(formData, "recipient_company"),
+      phone: str(formData, "recipient_phone"),
+      email: strOrNull(formData, "recipient_email"),
+      address1: str(formData, "recipient_address1"),
+      address2: strOrNull(formData, "recipient_address2"),
+      city: str(formData, "recipient_city"),
+      state: strOrNull(formData, "recipient_state"),
+      pincode: str(formData, "recipient_postcode"),
+      gstNumber: strOrNull(formData, "recipient_tax_id"),
+    },
+  };
+
+  try {
+    const credentials = { ...savedBlueDart, customer_code: customerCode, origin_area: originArea, api_type: apiType };
+    const result = await createBlueDartShipment(input, credentials);
+    let bookedAmt = result.bookedAmt;
+    let bookedCurrency = result.bookedCurrency;
+    let bookedSource: "api" | "rate_card_estimate" | null = bookedAmt != null ? "api" : null;
+    if (bookedAmt == null && zoneLabel) {
+      const est = await estimateBookedAmountFromRateCard(supabase, employee.currentCompanyId, "Blue Dart", zoneLabel, weightKg);
+      if (est) {
+        bookedAmt = est.amt;
+        bookedCurrency = est.currency;
+        bookedSource = "rate_card_estimate";
+      }
+    }
+
+    if (!result.trackingNo) {
+      await logAttempt(supabase, { courier: "bluedart", orderId, serviceCode: productCode, status: "failed", responsePayload: result.raw, errorMessage: "No AWB in response.", createdBy: employee.id });
+      return { ...CREATE_INITIAL, error: "Blue Dart accepted the request but returned no AWB — see the attempt log." };
+    }
+
+    const shipmentId = await writeOrderShipmentFromBooking(supabase, {
+      orderId,
+      courierLabel: "Blue Dart",
+      awbNo: result.trackingNo,
+      employeeId: employee.id,
+      weightKg,
+      dimsCm: dims,
+      bookedAmt,
+      bookedCurrency,
+      bookedAmountSource: bookedSource,
+    });
+
+    await logAttempt(supabase, {
+      courier: "bluedart",
+      orderId,
+      orderShipmentId: shipmentId,
+      serviceCode: productCode,
+      status: "created",
+      awbNo: result.trackingNo,
+      labelUrl: result.labelUrl,
+      bookedAmt,
+      bookedCurrency,
+      bookedAmountSource: bookedSource,
+      responsePayload: result.raw,
+      createdBy: employee.id,
+    });
+
+    // Blue Dart is domestic-only (no DDP/DDU) — maybeAutoGenerateCsbVInvoiceForBooking
+    // skips whenever ddpDdu is null, so this call is included for consistency with
+    // every other courier but will always no-op here.
+    await maybeAutoGenerateCsbVInvoiceForBooking(supabase, employee, {
+      orderIds: resolveCombinedOrderIds(formData, orderId),
+      courierLabel: "Blue Dart",
+      awbNo: result.trackingNo,
+      weightKg,
+      dimsCm: dims,
+      ddpDdu: null,
+    });
+
+    await notifyCompanion(supabase, {
+      employeeId: employee.id,
+      eventType: "shipment_booked",
+      message: `Shipment booked with Blue Dart — AWB ${result.trackingNo}`,
+    });
+
+    await applyCombinedSiblingShipments(supabase, {
+      formData,
+      primaryOrderId: orderId,
+      courier: "bluedart",
+      courierLabel: "Blue Dart",
+      awbNo: result.trackingNo,
+      labelUrl: result.labelUrl ?? null,
+      employeeId: employee.id,
+      weightKg,
+      dimsCm: dims,
+      bookedAmt,
+      bookedCurrency,
+      bookedAmountSource: bookedSource,
+      serviceCode: productCode,
+      ddpDdu: null,
+      responsePayload: result.raw,
+    });
+
+    revalidatePath("/dashboard/courier-booking");
+    revalidatePath("/dashboard/orders");
+    return { error: null, success: true, trackingNo: result.trackingNo, bookedAmt, bookedCurrency, bookedAmountSource: bookedSource, labelUrl: result.labelUrl ?? null, invoiceUrl: null };
+  } catch (err) {
+    const message = withAddressErrorHint(err instanceof Error ? err.message : String(err), formData);
+    await logAttempt(supabase, { courier: "bluedart", orderId, serviceCode: productCode, status: "failed", errorMessage: message, createdBy: employee.id });
+    await logEntryError(supabase, { companyId: employee.currentCompanyId, source: "courier_api", reason: `Blue Dart booking failed: ${message}`, referenceType: "order", referenceId: orderId, raisedByEmployeeId: employee.id, raisedByName: employee.name });
     return { ...CREATE_INITIAL, error: message };
   }
 }

@@ -108,6 +108,7 @@ const COURIER_LABELS: Record<CourierKey, string> = {
   delhivery: "Delhivery",
   shiprocket: "Shiprocket",
   dhl: "DHL Express",
+  bluedart: "Blue Dart",
 };
 
 function bucketFromRawStatusText(text: string | null): TimelineStage["stage"] {

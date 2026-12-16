@@ -5186,7 +5186,7 @@ CREATE TABLE courier_shipments (
   -- courier that isn't one of the 6 integrated ones (or wasn't
   -- identified); manual_courier_name below carries the free-text name in
   -- that case. See db/2026-09-04-manual-external-booking.sql.
-  courier             text NOT NULL CHECK (courier IN ('fedex', 'ups', 'aramex', 'delhivery', 'shiprocket', 'dhl', 'other')),
+  courier             text NOT NULL CHECK (courier IN ('fedex', 'ups', 'aramex', 'delhivery', 'shiprocket', 'dhl', 'bluedart', 'other')),
   order_id            uuid NOT NULL REFERENCES orders(id),
   order_shipment_id   uuid REFERENCES order_shipments(id),
   service_code        text,
@@ -5275,7 +5275,7 @@ CREATE INDEX idx_ndr_attempts_unresolved_date ON courier_shipment_ndr_attempts(a
 CREATE TABLE courier_credentials (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id   uuid NOT NULL REFERENCES companies(id),
-  courier      text NOT NULL CHECK (courier IN ('fedex', 'ups', 'aramex', 'delhivery', 'shiprocket', 'dhl')),
+  courier      text NOT NULL CHECK (courier IN ('fedex', 'ups', 'aramex', 'delhivery', 'shiprocket', 'dhl', 'bluedart')),
   secrets_enc  jsonb NOT NULL DEFAULT '{}',
   updated_at   timestamptz NOT NULL DEFAULT now(),
   updated_by   uuid REFERENCES employees(id),
@@ -5289,7 +5289,7 @@ CREATE INDEX idx_courier_credentials_company ON courier_credentials(company_id);
 CREATE TABLE courier_pickup_requests (
   id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id              uuid NOT NULL REFERENCES companies(id),
-  courier                 text NOT NULL CHECK (courier IN ('fedex', 'ups', 'aramex', 'delhivery', 'shiprocket', 'dhl')),
+  courier                 text NOT NULL CHECK (courier IN ('fedex', 'ups', 'aramex', 'delhivery', 'shiprocket', 'dhl', 'bluedart')),
   pickup_address          text NOT NULL,
   booking_date            date NOT NULL,
   scheduled_pickup_date   date NOT NULL,

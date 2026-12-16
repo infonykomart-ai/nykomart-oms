@@ -54,6 +54,7 @@ const RATE_CARD_LABEL: Record<CourierKey, string> = {
   delhivery: "Delhivery",
   shiprocket: "Shiprocket",
   dhl: "DHL",
+  bluedart: "Blue Dart",
 };
 
 const DISPLAY_LABEL: Record<CourierKey, string> = {
@@ -63,9 +64,10 @@ const DISPLAY_LABEL: Record<CourierKey, string> = {
   delhivery: "Delhivery",
   shiprocket: "Shiprocket",
   dhl: "DHL Express",
+  bluedart: "Blue Dart",
 };
 
-const COURIER_KEYS: CourierKey[] = ["fedex", "ups", "aramex", "delhivery", "shiprocket", "dhl"];
+const COURIER_KEYS: CourierKey[] = ["fedex", "ups", "aramex", "delhivery", "shiprocket", "dhl", "bluedart"];
 
 export type CourierRateRow = {
   courier: CourierKey;
@@ -107,6 +109,8 @@ async function getLiveQuote(courier: CourierKey, input: RateQuoteInput, creds: R
       return getShiprocketRateQuote(input, creds);
     case "dhl":
       return getDhlRateQuote(input, creds);
+    case "bluedart":
+      return { ok: false, error: "Blue Dart has no public rate API — use the Courier Rate Card estimate." };
   }
 }
 

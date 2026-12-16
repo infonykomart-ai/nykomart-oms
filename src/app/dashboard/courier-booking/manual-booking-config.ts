@@ -13,7 +13,7 @@
 // for its own form-parsing logic) and the client form component
 // (create-shipment-form.tsx, which needs the dropdown list) import from
 // here instead of from each other.
-export type ManualBookingCourierChoice = "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "other";
+export type ManualBookingCourierChoice = "fedex" | "ups" | "aramex" | "delhivery" | "shiprocket" | "dhl" | "bluedart" | "other";
 
 export const MANUAL_BOOKING_COURIERS: { value: ManualBookingCourierChoice; label: string }[] = [
   { value: "fedex", label: "FedEx" },
@@ -22,5 +22,6 @@ export const MANUAL_BOOKING_COURIERS: { value: ManualBookingCourierChoice; label
   { value: "delhivery", label: "Delhivery" },
   { value: "shiprocket", label: "Shiprocket" },
   { value: "dhl", label: "DHL" },
+  { value: "bluedart", label: "Blue Dart" },
   { value: "other", label: "Other (type the name)" },
 ];

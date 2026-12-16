@@ -142,6 +142,7 @@ export default async function CourierBookingPage({
       delhivery: entry.delhivery,
       shiprocket: entry.shiprocket,
       dhl: entry.dhl,
+      bluedart: entry.bluedart,
     },
   }));
 

@@ -84,9 +84,11 @@ export async function getPickupCandidatesForAllCouriers(
     const order = orderById.get(s.order_id);
     if (!order) continue; // not in a company this employee can see
     const nameLower = (s.courier_name ?? "").toLowerCase();
+    const nameCompact = nameLower.replace(/\s+/g, "");
     for (const c of COURIERS) {
-      // Same case-insensitive substring match `ILIKE '%courier%'` did before.
-      if (!nameLower.includes(c.key)) continue;
+      // Same case-insensitive substring match `ILIKE '%courier%'` did before,
+      // plus a space-stripped compare so "Blue Dart" matches "bluedart".
+      if (!nameLower.includes(c.key) && !nameCompact.includes(c.key)) continue;
       result[c.key].push({
         orderShipmentId: s.id,
         orderId: s.order_id,
