@@ -1014,7 +1014,7 @@ export async function materializeDesktopDraftsForDate(
 
     const { data: existingRows, error: existingError } = await supabase
       .from("daily_work_logs")
-      .select("id, description, submitted_at")
+      .select("id, description, submitted_at, category, time_spent_seconds")
       .eq("employee_id", employeeId)
       .eq("log_date", date)
       .like("description", `${TRACKER_LOG_PREFIX}%`);
@@ -1022,6 +1022,26 @@ export async function materializeDesktopDraftsForDate(
     const existing = existingRows ?? [];
     const nowIso = new Date().toISOString();
     const usedIds = new Set<string>();
+
+    // Browser names that have real per-website drafts today. An old browser
+    // app row from before that split is replaced by those website rows.
+    const supersededBrowserNames = new Set<string>();
+    if (active.some((d) => d.title.startsWith("Website work — "))) {
+      const { startMs, endMs } = istDayBounds(date);
+      const { data: webEvents } = await supabase
+        .from("desktop_activity_events")
+        .select("application_name, executable_name, metadata")
+        .eq("employee_id", employeeId)
+        .eq("event_type", "app_active")
+        .gte("event_at", new Date(startMs).toISOString())
+        .lt("event_at", new Date(endMs).toISOString());
+      for (const ev of webEvents ?? []) {
+        const meta = (ev.metadata ?? {}) as Record<string, string | number | boolean>;
+        if (!normalizeWebsiteDomain(meta.website_domain)) continue;
+        if (ev.application_name) supersededBrowserNames.add(ev.application_name);
+        if (ev.executable_name) supersededBrowserNames.add(ev.executable_name);
+      }
+    }
 
     for (const d of active) {
       const header = `${TRACKER_LOG_PREFIX} ${d.title}`.slice(0, 200);
@@ -1034,7 +1054,26 @@ export async function materializeDesktopDraftsForDate(
 
       if (match) {
         usedIds.add(match.id);
-        if (match.submitted_at) continue;
+        if (match.submitted_at) {
+          // A tracker row submitted earlier in the day is only a snapshot.
+          // Keep its auto text and time in sync with the current draft so it
+          // does not show old time next to the new website rows. A real
+          // hand-written employee text is never replaced.
+          const oldBody = (match.description ?? "").slice(header.length).trim();
+          if (oldBody && !isAutoDraftText(oldBody)) continue;
+          const changed =
+            (match.description ?? "") !== description ||
+            (match.category ?? null) !== category ||
+            (match.time_spent_seconds ?? 0) !== seconds;
+          if (changed) {
+            await supabase
+              .from("daily_work_logs")
+              .update({ description, category, time_spent_seconds: seconds, updated_at: nowIso })
+              .eq("id", match.id)
+              .eq("employee_id", employeeId);
+          }
+          continue;
+        }
         await supabase
           .from("daily_work_logs")
           .update({ description, category, time_spent_seconds: seconds, updated_at: nowIso })
@@ -1054,6 +1093,30 @@ export async function materializeDesktopDraftsForDate(
           updated_at: nowIso,
         });
         if (error) console.error("[desktop] tracker daily-log insert failed:", error.message);
+      }
+    }
+
+    // Old browser app rows replaced by per-website rows. For an unsubmitted
+    // row this was already removed below. A submitted auto row has no current
+    // draft left to match, so remove it too and stop it from adding old time
+    // beside the website rows. A hand-written note stays with zero time.
+    const browserPrefix = `${TRACKER_LOG_PREFIX} Application work — `;
+    for (const r of existing) {
+      if (usedIds.has(r.id) || !r.submitted_at) continue;
+      const desc = r.description ?? "";
+      if (!desc.startsWith(browserPrefix)) continue;
+      const name = desc.slice(browserPrefix.length).split("\n")[0].trim();
+      if (!supersededBrowserNames.has(name)) continue;
+      const nl = desc.indexOf("\n");
+      const oldBody = nl >= 0 ? desc.slice(nl + 1).trim() : "";
+      if (!oldBody || isAutoDraftText(oldBody)) {
+        await supabase.from("daily_work_logs").delete().eq("id", r.id).eq("employee_id", employeeId);
+      } else {
+        await supabase
+          .from("daily_work_logs")
+          .update({ time_spent_seconds: 0, updated_at: nowIso })
+          .eq("id", r.id)
+          .eq("employee_id", employeeId);
       }
     }
 
