@@ -144,6 +144,51 @@ public sealed record TodayActivityResponse(
 
 public sealed record ApiError(string Message, int StatusCode);
 
+public sealed record EmployeeNotification(
+    string Id,
+    string NotificationType,
+    string Title,
+    string Body,
+    string? LinkUrl,
+    string Priority,
+    string Status,
+    DateTimeOffset CreatedAt,
+    string? ReadAt,
+    string? TaskId,
+    string? MessageId,
+    string? ConversationId,
+    string? SenderName,
+    int ReminderCount);
+
+public sealed record NotificationSettings(
+    bool DesktopEnabled,
+    bool MessageEnabled,
+    bool TaskEnabled,
+    bool HourlyRemindersEnabled,
+    int ReminderIntervalMinutes,
+    bool QuietHoursEnabled,
+    string? QuietHoursStart,
+    string? QuietHoursEnd,
+    bool SoundEnabled,
+    bool PreviewEnabled,
+    string Timezone);
+
+public sealed record NotificationPolicy(
+    bool MandatoryTaskReminders,
+    int MinReminderIntervalMinutes,
+    int MaxReminderIntervalMinutes,
+    bool QuietHoursEnforced,
+    bool DesktopNotificationsRequired);
+
+public sealed record NotificationsResponse(
+    bool Ok,
+    DateTimeOffset ServerTime,
+    List<EmployeeNotification> Notifications,
+    NotificationSettings Settings,
+    int UnreadCount,
+    int PendingTaskCount,
+    NotificationPolicy? Policy = null);
+
 /// <summary>
 /// Small JSON file (latest.json) the app checks for updates. Written by the
 /// release upload script next to the signed installer.

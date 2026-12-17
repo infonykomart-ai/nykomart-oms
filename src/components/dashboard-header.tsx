@@ -4,7 +4,8 @@ import Link from "next/link";
 import { LogoutButton } from "./logout-button";
 import { CompanySwitcher } from "./company-switcher";
 import { MessagesHeaderLink } from "./messages/messages-header-link";
-import { NotificationBell, type NotificationItem } from "./notification-bell";
+import type { NotificationItem } from "./notification-bell";
+import { NotificationCenter, type NotificationCenterData } from "./notifications/notification-center";
 import { GlobalSearchButton } from "./search/global-search";
 import { SIDEBAR_OPEN_EVENT } from "./dashboard-sidebar";
 
@@ -40,6 +41,7 @@ export function DashboardHeader({
   myPhotoUrl,
   unreadMessageCount,
   notificationItems,
+  notificationCenter,
 }: {
   companyName: string;
   logoUrl: string | null;
@@ -51,6 +53,7 @@ export function DashboardHeader({
   myPhotoUrl: string | null;
   unreadMessageCount: number;
   notificationItems: NotificationItem[];
+  notificationCenter: NotificationCenterData;
 }) {
   const initials = companyName
     .split(" ")
@@ -109,7 +112,7 @@ export function DashboardHeader({
         >
           🎨
         </Link>
-        <NotificationBell items={notificationItems} />
+        <NotificationCenter initialData={notificationCenter} staffItems={notificationItems} />
         <MessagesHeaderLink meId={meId} initialUnreadCount={unreadMessageCount} />
         {/* 2026-08-12: "sabhi ko apni profile update karne ka option ho" —
             the name/avatar is now a link to the self-service My Profile

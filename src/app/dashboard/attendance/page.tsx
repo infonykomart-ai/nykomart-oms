@@ -37,7 +37,10 @@ import { AssignedByMeList, type AssignedTaskRow } from "../tasks/assigned-by-me-
 import { DailyReportSubmit } from "./daily-report-submit";
 import { DesktopDraftsPanel, type DesktopDraftRow } from "./desktop-drafts-panel";
 import { DailyWorkSummaryPanel } from "./daily-work-summary-panel";
+import { WorkBlocksPanel } from "./work-blocks-panel";
+import { WorkDoneReportPanel } from "./work-done-report-panel";
 import { getDailyWorkSummary, getDraftsForEmployee, materializeDesktopDraftsForDate, regenerateDrafts } from "@/lib/desktop-tracker/service";
+import { getWorkBlocksForEmployee, getWorkReportForEmployee, rebuildWorkBlocksForDay } from "@/lib/work-tracer/service";
 
 const CATEGORY_BADGE: Record<DayCategory, string> = {
   Present: "bg-green-100 text-green-700",
@@ -95,6 +98,15 @@ export default async function AttendancePage({
   await regenerateDrafts(employee.id, employee.currentCompanyId, today).catch((error) =>
     console.error("[desktop] page-load draft rebuild failed:", error)
   );
+  // 2026-12-17 — rebuild unified work blocks for today from the latest synced
+  // events. Missing migration degrades to an empty list, never breaks the page.
+  await rebuildWorkBlocksForDay(employee.id, employee.currentCompanyId, today).catch((error) =>
+    console.error("[work-tracer] page-load block rebuild failed:", error)
+  );
+  const workBlocks = await getWorkBlocksForEmployee(employee.id, today).catch(() => []);
+  // 2026-12-17c — product-wise work report: desktop blocks + OMS Daily Work
+  // Report core fields + assigned tasks, merged by SKU.
+  const workReport = await getWorkReportForEmployee(employee.id, employee.currentCompanyId, today).catch(() => null);
   // 2026-12-15 — today's Windows Work Tracker drafts. Empty when the desktop
   // tracker migration is not applied yet; a missing table never breaks this page.
   const desktopDrafts: DesktopDraftRow[] = (await getDraftsForEmployee(employee.id, today, today).catch(() => [])).map((d) => ({
@@ -815,6 +827,8 @@ export default async function AttendancePage({
             onBreak={!!openBreak}
           />
           {reportBlocked === null && <DailyWorkSummaryPanel summary={dailyWorkSummary} />}
+          {reportBlocked === null && workReport && workReport.entries.length > 0 && <WorkDoneReportPanel report={workReport} />}
+          {reportBlocked === null && <WorkBlocksPanel blocks={workBlocks} date={today} />}
           {reportBlocked === null && <DesktopDraftsPanel drafts={desktopDrafts} />}
           {reportBlocked === null ? (
             <DailyReportSubmit

@@ -16,6 +16,11 @@ import { createServiceRoleClient } from "@/lib/supabase/server";
 import { todayIST, splitIntervalByISTDay } from "@/lib/attendance/ist-date";
 import { notifyCompanion } from "@/lib/companion/notify";
 import { logEntryError } from "@/lib/error-log/log-entry-error";
+import {
+  createTaskAssignedNotification,
+  createTaskUpdatedNotification,
+  stopTaskReminders,
+} from "@/lib/notifications/service";
 
 export type SimpleActionState = { error: string | null; success: boolean };
 
@@ -51,16 +56,23 @@ export async function assignTask(
   if (!target) return { error: "That employee wasn't found or isn't active.", success: false };
 
   const deadline = String(formData.get("deadline") || "");
-  const { error } = await supabase.from("tasks").insert({
-    company_id: target.company_id,
-    assigned_by_employee_id: employee.id,
-    assigned_to_employee_id: target.id,
-    website: String(formData.get("website") || "") || null,
-    category: String(formData.get("category") || "") || null,
-    priority: String(formData.get("priority") || "Medium"),
-    deadline: deadline || null,
-    description,
-  });
+  const website = String(formData.get("website") || "") || null;
+  const category = String(formData.get("category") || "") || null;
+  const priority = String(formData.get("priority") || "Medium");
+  const { data: insertedTask, error } = await supabase
+    .from("tasks")
+    .insert({
+      company_id: target.company_id,
+      assigned_by_employee_id: employee.id,
+      assigned_to_employee_id: target.id,
+      website,
+      category,
+      priority,
+      deadline: deadline || null,
+      description,
+    })
+    .select("id")
+    .single();
   if (error) return { error: error.message, success: false };
 
   await notifyCompanion(supabase, {
@@ -68,6 +80,21 @@ export async function assignTask(
     eventType: "task_assigned",
     message: `You have received a task: ${description}`,
   });
+
+  if (insertedTask?.id) {
+    await createTaskAssignedNotification({
+      companyId: target.company_id,
+      employeeId: target.id,
+      senderEmployeeId: employee.id,
+      senderName: employee.name,
+      taskId: insertedTask.id,
+      description,
+      priority,
+      deadline: deadline || null,
+      website,
+      category,
+    });
+  }
 
   revalidatePath("/dashboard/attendance");
   revalidatePath("/dashboard/attendance/admin");
@@ -484,6 +511,8 @@ export async function markTaskDone(id: string): Promise<TimerActionResult & { su
     { finalize: true }
   );
 
+  await stopTaskReminders(id);
+
   revalidatePath("/dashboard/attendance");
   revalidatePath("/dashboard/attendance/admin");
   revalidatePath("/dashboard/tasks");
@@ -616,6 +645,7 @@ export async function cancelOwnTask(id: string, reason?: string): Promise<TaskSt
   const rpcError = await callTaskStatusRpc(supabase, "cancel_task", { p_task_id: id, p_reason: reason?.trim() || null });
   if (rpcError) return { error: rpcError, success: false, status: null, timeSpentSeconds: existing.time_spent_seconds };
 
+  await stopTaskReminders(id);
   const { data: after } = await supabase.from("tasks").select("status, time_spent_seconds").eq("id", id).single();
   revalidatePath("/dashboard/tasks");
   revalidatePath("/dashboard/attendance");
@@ -681,6 +711,7 @@ export async function cancelTask(id: string): Promise<TaskStatusActionResult> {
   const rpcError = await callTaskStatusRpc(supabase, "cancel_task", { p_task_id: id, p_reason: null });
   if (rpcError) return { error: rpcError, success: false, status: null, timeSpentSeconds: existing.time_spent_seconds };
 
+  await stopTaskReminders(id);
   const { data: after } = await supabase.from("tasks").select("status, time_spent_seconds").eq("id", id).single();
   revalidatePath("/dashboard/tasks");
   revalidatePath("/dashboard/attendance");
@@ -802,6 +833,20 @@ export async function updateTask(id: string, input: TaskEditInput): Promise<Task
   });
   if (error) return { error: taskWindowMessage(error.message), success: false };
 
+  if (existing.assigned_to_employee_id !== employee.id) {
+    await createTaskUpdatedNotification({
+      companyId: employee.currentCompanyId,
+      employeeId: existing.assigned_to_employee_id,
+      senderEmployeeId: employee.id,
+      senderName: employee.name,
+      taskId: id,
+      description: changes.description ?? existing.description,
+      priority: changes.priority ?? existing.priority,
+      deadline: changes.deadline !== undefined ? changes.deadline || null : existing.deadline,
+      changedFields: Object.keys(changes),
+    });
+  }
+
   revalidatePath("/dashboard/tasks");
   revalidatePath("/dashboard/attendance");
   revalidatePath("/dashboard/attendance/admin");
@@ -824,6 +869,8 @@ export async function deleteTask(id: string): Promise<TaskEditState> {
     p_employee_name: employee.name,
   });
   if (error) return { error: taskWindowMessage(error.message), success: false };
+
+  await stopTaskReminders(id);
 
   revalidatePath("/dashboard/tasks");
   revalidatePath("/dashboard/attendance");

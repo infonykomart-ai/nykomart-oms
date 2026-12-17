@@ -1621,6 +1621,43 @@ export async function probeMigrations(
         { name: "ad_order_attributions.order_id", promise: hasColumn(client, "ad_order_attributions", "order_id") },
         { name: "ad_budgets.period_month", promise: hasColumn(client, "ad_budgets", "period_month") },
       ]),
+    // 2026-12-16 — Blue Dart booking: widens three courier CHECK constraints.
+    // Constraint definitions are not readable through PostgREST, so this is
+    // honestly manual-only and visible on the migration page.
+    probe("db/2026-12-16-bluedart-booking.sql", "Blue Dart booking (courier CHECK constraints include 'bluedart')",
+      "Account Setup, booking attempt logging, Track Shipments and Pickup Request cannot store Blue Dart rows because the courier CHECK constraints reject 'bluedart'.",
+      [{ name: "no API-visible object (CHECK constraints)", promise: manualProbe() }]),
+
+    // 2026-12-17 — Unified Work Tracer foundation. Until this file is run the
+    // employee/admin work-block cards fall back to the existing desktop
+    // drafts and show no unified blocks, and task-vs-actual / learning /
+    // duplicate-output tables are absent.
+    probe("db/2026-12-17-unified-work-tracer.sql", "Unified Work Tracer (work blocks, SKU intelligence, time, duplicate protection)",
+      "The unified work-block cards, SKU/time metrics, duplicate-output protection and correction-learning tables are missing; the app keeps using the older desktop drafts only.",
+      [
+        { name: "work_blocks table", promise: hasColumn(client, "work_blocks", "block_key") },
+        { name: "work_block_skus table", promise: hasColumn(client, "work_block_skus", "raw_sku") },
+        { name: "work_block_outputs table", promise: hasColumn(client, "work_block_outputs", "output_identity_key") },
+        { name: "work_block_evidence table", promise: hasColumn(client, "work_block_evidence", "evidence_reference") },
+        { name: "work_confirmations table", promise: hasColumn(client, "work_confirmations", "confirmation_status") },
+        { name: "employee_correction_feedback table", promise: hasColumn(client, "employee_correction_feedback", "correction_pattern") },
+        { name: "learning_rules table", promise: hasColumn(client, "learning_rules", "pattern_key") },
+        { name: "portal_mappings table", promise: hasColumn(client, "portal_mappings", "domain_pattern") },
+        { name: "time_calculation_records table", promise: hasColumn(client, "time_calculation_records", "active_seconds") },
+      ]),
+
+    // 2026-12-17b — real-time employee notifications + hourly task reminders.
+    // Until this file is run, messages/tasks still save normally but no
+    // stored notifications or desktop popups are created and the reminder
+    // scheduler skips safely.
+    probe("db/2026-12-17b-employee-notifications.sql", "Employee notifications + hourly task reminders",
+      "No stored notifications, desktop popups, notification center entries or hourly task reminders are created; the app keeps working with its older message/task flows only.",
+      [
+        { name: "employee_notifications table", promise: hasColumn(client, "employee_notifications", "idempotency_key") },
+        { name: "notification_deliveries table", promise: hasColumn(client, "notification_deliveries", "device_id") },
+        { name: "notification_settings table", promise: hasColumn(client, "notification_settings", "reminder_interval_minutes") },
+        { name: "notification_policies table", promise: hasColumn(client, "notification_policies", "mandatory_task_reminders") },
+      ]),
   ]);
 }
 

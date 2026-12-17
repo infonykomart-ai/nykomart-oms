@@ -73,13 +73,17 @@ export function MessagesClient({
   meId,
   employees,
   initialMessages,
+  initialSelectedId,
 }: {
   meId: string;
   employees: EmployeeOption[];
   initialMessages: DirectMessage[];
+  initialSelectedId?: string | null;
 }) {
   const [messages, setMessages] = useState<DirectMessage[]>(initialMessages);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() =>
+    initialSelectedId && employees.some((e) => e.id === initialSelectedId) ? initialSelectedId : null
+  );
   const [search, setSearch] = useState("");
   const [body, setBody] = useState("");
   const [file, setFile] = useState<File | null>(null);

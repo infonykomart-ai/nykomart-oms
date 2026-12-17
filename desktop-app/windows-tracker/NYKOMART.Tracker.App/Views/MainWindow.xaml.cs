@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -21,6 +22,7 @@ public partial class MainWindow : Window
     private UpdateManifest? _pendingUpdate;
     private bool _pendingUpdateRequired;
     private StoredSession? _session;
+    private List<EmployeeNotification> _notificationItems = new();
     private bool _busy;
 
     public bool AllowClose { get; set; }
@@ -205,6 +207,23 @@ public partial class MainWindow : Window
         else
         {
             foreach (var a in cfg.Applications) AppsList.Items.Add($"{a.Name} ({a.Executable})");
+        }
+
+        NotificationStatusText.Text = _coordinator.NotificationStatusText;
+        _notificationItems = _coordinator.Notifications.ToList();
+        NotificationsList.Items.Clear();
+        if (_notificationItems.Count == 0)
+        {
+            NotificationsList.Items.Add("No pending notifications.");
+        }
+        else
+        {
+            foreach (var n in _notificationItems)
+            {
+                var unread = string.IsNullOrWhiteSpace(n.ReadAt) && n.Status != "completed" && n.Status != "failed" ? "● " : "  ";
+                var body = (n.Body ?? string.Empty).Replace("\r", "").Replace("\n", " — ");
+                NotificationsList.Items.Add($"{unread}[{n.Title}] {body} ({n.CreatedAt.ToLocalTime():HH:mm})");
+            }
         }
 
         SyncText.Text = _coordinator.SyncStatusText;
@@ -495,6 +514,51 @@ public partial class MainWindow : Window
         {
             MessageBox.Show("Could not change Windows startup: " + ex.Message, "NYKOMART Work Tracker", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+    }
+
+    private EmployeeNotification? SelectedNotification()
+    {
+        var index = NotificationsList.SelectedIndex;
+        if (index < 0 || index >= _notificationItems.Count) return null;
+        return _notificationItems[index];
+    }
+
+    private async void AckNotificationButton_Click(object sender, RoutedEventArgs e)
+    {
+        var notification = SelectedNotification();
+        if (notification is null) return;
+        await _coordinator.ReportNotificationActionAsync(notification.Id, "acknowledged");
+        await _coordinator.RefreshNotificationsAsync();
+    }
+
+    private async void ReadNotificationButton_Click(object sender, RoutedEventArgs e)
+    {
+        var notification = SelectedNotification();
+        if (notification is null) return;
+        await _coordinator.ReportNotificationActionAsync(notification.Id, "read");
+        await _coordinator.RefreshNotificationsAsync();
+    }
+
+    private async void OpenNotificationButton_Click(object sender, RoutedEventArgs e)
+    {
+        var notification = SelectedNotification();
+        if (notification is null) return;
+        var session = _coordinator.Session;
+        if (session is null || string.IsNullOrWhiteSpace(session.BaseUrl)) return;
+        var link = string.IsNullOrWhiteSpace(notification.LinkUrl) ? "/dashboard/notifications" : notification.LinkUrl!;
+        var url = link.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+            ? link
+            : session.BaseUrl.TrimEnd('/') + (link.StartsWith("/") ? link : "/" + link);
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Could not open the browser: " + ex.Message, "NYKOMART Work Tracker", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        await _coordinator.ReportNotificationActionAsync(notification.Id, "read");
+        await _coordinator.RefreshNotificationsAsync();
     }
 
     private void MinimizeButton_Click(object sender, RoutedEventArgs e)

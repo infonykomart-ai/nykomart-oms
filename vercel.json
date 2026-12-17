@@ -12,6 +12,10 @@
     {
       "path": "/api/cron/activity-drain",
       "schedule": "0 4 * * *"
+    },
+    {
+      "path": "/api/cron/task-reminders",
+      "schedule": "5 4 * * *"
     }
   ]
 }

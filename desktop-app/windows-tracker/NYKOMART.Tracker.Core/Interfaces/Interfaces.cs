@@ -16,6 +16,8 @@ public interface IDesktopApiClient
     Task<TodayActivityResponse> GetTodayActivityAsync(CancellationToken ct = default);
     Task<FolderRequestResult> RequestFolderAsync(string path, CancellationToken ct = default);
     Task<InstalledApplicationsSyncResponse> SyncInstalledApplicationsAsync(List<InstalledApplication> applications, CancellationToken ct = default);
+    Task<NotificationsResponse> GetNotificationsAsync(CancellationToken ct = default);
+    Task SendNotificationActionAsync(string notificationId, string action, CancellationToken ct = default);
 }
 
 public interface IInstalledAppsCollector

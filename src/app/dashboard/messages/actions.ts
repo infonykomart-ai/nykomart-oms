@@ -16,6 +16,7 @@ import { revalidatePath } from "next/cache";
 import { randomUUID } from "node:crypto";
 import { getAuthedEmployee } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
+import { createMessageNotification, markMessageNotificationsRead } from "@/lib/notifications/service";
 
 const ATTACHMENT_BUCKET = "message-attachments";
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10MB — keep in sync with next.config.ts's serverActions.bodySizeLimit
@@ -48,7 +49,7 @@ export async function sendMessage(formData: FormData): Promise<{ error: string |
   if (recipientId === employee.id) return { error: "You can't message yourself.", message: null };
   if (!body && !hasFile) return { error: "Write a message or attach a file.", message: null };
 
-  const { data: recipient } = await supabase.from("employees").select("id").eq("id", recipientId).eq("active", true).maybeSingle();
+  const { data: recipient } = await supabase.from("employees").select("id, company_id").eq("id", recipientId).eq("active", true).maybeSingle();
   if (!recipient) return { error: "That employee wasn't found or isn't active.", message: null };
 
   let attachment: { path: string; name: string; mime: string; size: number } | null = null;
@@ -84,6 +85,16 @@ export async function sendMessage(formData: FormData): Promise<{ error: string |
 
   if (error || !data) return { error: error?.message ?? "Could not send message.", message: null };
 
+  await createMessageNotification({
+    companyId: recipient.company_id,
+    employeeId: recipientId,
+    senderEmployeeId: employee.id,
+    senderName: employee.name,
+    messageId: data.id,
+    body: data.body,
+    hasAttachment: !!data.attachment_name,
+  });
+
   revalidatePath("/dashboard/messages");
   return { error: null, message: data };
 }
@@ -98,6 +109,7 @@ export async function markConversationRead(otherEmployeeId: string): Promise<{ e
     .eq("recipient_employee_id", employee.id)
     .is("read_at", null);
   if (error) return { error: error.message };
+  await markMessageNotificationsRead(employee.id, { senderEmployeeId: otherEmployeeId });
   revalidatePath("/dashboard/messages");
   return { error: null };
 }
