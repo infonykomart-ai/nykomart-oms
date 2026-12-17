@@ -1,0 +1,64 @@
+# Unified Work Tracer — Implementation Notes (2026-12-17)
+
+Branch: `feature/unified-work-tracer` (not pushed/merged; production not deployed).
+
+## Architecture
+
+```
+Existing Windows Tracker (WPF + SQLite encrypted queue)
+  -> POST /api/desktop/sync (idempotent UUID ingestion, existing)
+  -> desktop_activity_events + desktop_work_intervals
+  -> src/lib/work-tracer/service.ts (rebuildWorkBlocksForDay)
+       -> portal_mappings / inventory master SKU index
+       -> Unified Work Block Engine (src/lib/work-tracer/engine.ts)
+            SKU intelligence, portal/store match, noise buffer,
+            interval time attribution, duplicate output protection
+       -> work_blocks + work_block_skus + work_block_outputs + work_block_evidence
+       -> time_calculation_records
+  -> Employee Attendance page (WorkBlocksPanel) + /api/work-tracer/blocks
+  -> Admin Work Tracker page summary
+```
+
+## Core modules
+
+| File | Purpose |
+|---|---|
+| `src/lib/work-tracer/types.ts` | Categories, review statuses, source types, block/evidence/SKU/output contracts. |
+| `src/lib/work-tracer/portals.ts` | Configurable portal/store/app mapping + matcher; DB `portal_mappings` overrides defaults. Etsy store hint from permitted label/file/folder name. |
+| `src/lib/work-tracer/sku.ts` | Master/alias lookup first, range expansion (`CJ-01 to CJ-26` = 26, `JTR-35 to JTR-47` = 13, prefix/suffix/order validation, max 500), multi-part pattern (`RTH-WH-11A`), unique count. |
+| `src/lib/work-tracer/time.ts` | Interval merge/subtract/intersect/clip, IST day split for midnight sessions, idle/paused/break breakdown, deterministic overlap attribution. |
+| `src/lib/work-tracer/noise.ts` | Configurable thresholds (default 120s noise / 180s evaluate); noise buffered, never silently deleted. |
+| `src/lib/work-tracer/duplicates.ts` | Output identity key, explicit identifier extraction, exact duplicate protection, unique/verified/activity counts, explanations. |
+| `src/lib/work-tracer/engine.ts` | Context merging (task > SKU > portal+category/store > folder), noise merge only on same context, time attribution, evidence + confidence, deterministic summary. |
+| `src/lib/work-tracer/task-actual.ts` | Assigned vs actual comparison; unconfirmed open app is not completion; time/output variance; unplanned work. |
+| `src/lib/work-tracer/learning.ts` | Correction feedback proposals; global rules need >=3 corrections across >=2 employees; personal-only otherwise; versioning/rollback; approved-only application. |
+| `src/lib/work-tracer/summary.ts` | Deterministic structured summaries + optional AI plugin; validator rejects unknown blocks, invented SKUs, unsupported counts and unconfirmed completion claims; automatic rules fallback. |
+| `src/lib/work-tracer/service.ts` | DB rebuild (idempotent upsert, preserves confirmed/corrected blocks), employee read, confirm/correct/reject/unassign, manual offline work, admin summary, task-vs-actual, learning proposals. |
+| `src/lib/work-tracer/work-tracer.test.ts` | 22 unit tests covering SKU, ranges, portals, noise, time, merging, duplicates, task-vs-actual, learning, AI validation. |
+
+## Database
+
+- Patch: `db/2026-12-17-unified-work-tracer.sql`
+- Rollback: `db/rollback/2026-12-17-unified-work-tracer-down.sql`
+- Folded into `db/schema.sql`; probe added in `src/lib/migrations/probes.ts`; manifest regenerated.
+- New tables: `portal_mappings`, `activity_rules`, `work_sessions`, `work_blocks`, `work_block_skus`, `work_block_outputs`, `work_block_evidence`, `work_confirmations`, `employee_correction_feedback`, `learning_rules`, `work_block_audit_logs`, `time_calculation_records`.
+- RLS enabled+forced; own-row SELECT policies; writes only via verified server/service-role paths.
+
+## APIs
+
+- `GET /api/work-tracer/blocks?date=YYYY-MM-DD[&rebuild=1]` — device token or OMS session; own blocks.
+- `POST /api/work-tracer/blocks` — add manual offline work for own employee.
+- `PATCH /api/work-tracer/blocks/[id]` — confirm / correct / reject / unassign own block.
+
+## UI
+
+- Attendance page: `WorkBlocksPanel` — cards with merged category/portal/store, SKUs, active time, confidence, confirm / unassign / edit-correct, add offline work.
+- Admin Work Tracker page: today's block summary (block/confirmed/pending counts, active time, unique SKUs, output refs, blocked duplicate refs, employee-wise table).
+
+## What is NOT implemented / verified
+
+- Windows desktop agent was NOT changed (no .NET SDK here). It already has offline SQLite queue, DPAPI, retry/idempotent sync, visible pause/stop. New contract fields (e.g. permitted business reference labels) are not emitted by the agent yet; current metadata (`website_domain`, file name, app name, duration) drives the engine.
+- `employee_activity_events` (OMS actions) are not yet merged into work blocks; only desktop activity signals feed the engine now.
+- Admin filters/exports (CSV/Excel/PDF) for work blocks, manager dashboard, rule-approval UI and proposal approval workflow are not built. Learning service returns proposals; approval is available as pure functions, no admin screen yet.
+- Duplicate detection is deterministic exact identity-key based; "probable duplicate" is defined in types but not scored by fuzzy matching yet.
+- No live migration run, no live booking/desktop sync test, no end-to-end UI browser test in this environment.

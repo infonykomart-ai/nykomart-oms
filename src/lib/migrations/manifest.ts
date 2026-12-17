@@ -201,6 +201,8 @@ export const MIGRATION_FILES: MigrationManifestEntry[] = [
   { file: "db/2026-12-04d-daily-log-edit-window.sql", sha256: "a2e077bad7647f08aa892adde5e98bda916812bc7e1b9452be943206ac4e5597", seq: 190 },
   { file: "db/2026-12-09a-employee-intelligence.sql", sha256: "93a38c35122c94f723c3e159dee7135e30f91dffdbe96a06385312763af6650e", seq: 191 },
   { file: "db/2026-12-11a-meta-ads-manual.sql", sha256: "ca27c8331bf9f4b5b0a9e64e1f25f177f99cc3d396dd7f011b6072049756f5ab", seq: 192 },
+  { file: "db/2026-12-16-bluedart-booking.sql", sha256: "8209c3f190bd83a9558813b60b480803d8bd84acbede31c4a5a58e64cdcde08f", seq: 193 },
+  { file: "db/2026-12-17-unified-work-tracer.sql", sha256: "56f00a1044a78d1a5b244f8e638ddb6f6f800fe8d480d9fcb34b3d836ec4279d", seq: 194 },
 ];
 
 /** Lookup for the ledger comparison; null when the file is not in the manifest. */

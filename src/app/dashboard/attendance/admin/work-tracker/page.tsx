@@ -8,6 +8,7 @@ import {
   buildDesktopTrackerDownloadLinks,
   DESKTOP_TRACKER_OFFICE_SERVER_URL,
 } from "@/lib/desktop-tracker/download-links";
+import { getAdminWorkBlockSummary } from "@/lib/work-tracer/service";
 import {
   assignApprovedFolder,
   removeFolderMapping,
@@ -151,6 +152,7 @@ export default async function WorkTrackerAdminPage({
     list.push(d);
     draftsByEmp.set(d.employee_id, list);
   }
+  const workBlockSummary = await getAdminWorkBlockSummary(selectedCompanyId, today).catch(() => null);
 
   return (
     <div className="space-y-5 p-4 md:p-6">
@@ -591,6 +593,55 @@ export default async function WorkTrackerAdminPage({
           )}
         </div>
       </section>
+
+      {/* 2026-12-17 — Unified Work Blocks (employee work intelligence) */}
+      {workBlockSummary && (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <h2 className="mb-1 text-sm font-semibold text-slate-800">Unified Work Blocks ({today})</h2>
+          <p className="mb-3 text-xs text-slate-500">
+            Related activity merged into business work blocks. Active time is from non-overlapping intervals; unique SKUs and output references are counted once.
+          </p>
+          <div className="mb-3 flex flex-wrap gap-2 text-xs">
+            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">Blocks: {workBlockSummary.totalBlocks}</span>
+            <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-emerald-700">Confirmed: {workBlockSummary.confirmedBlocks}</span>
+            <span className="rounded-full bg-amber-50 px-2.5 py-1 text-amber-700">Pending: {workBlockSummary.pendingBlocks}</span>
+            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">Active: {Math.round(workBlockSummary.activeSeconds / 60)} min</span>
+            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">Unique SKUs: {workBlockSummary.uniqueSkus}</span>
+            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">Unique output refs: {workBlockSummary.outputReferences}</span>
+            {workBlockSummary.duplicateOutputs > 0 && (
+              <span className="rounded-full bg-red-50 px-2.5 py-1 text-red-700">Duplicate refs blocked: {workBlockSummary.duplicateOutputs}</span>
+            )}
+          </div>
+          {workBlockSummary.employees.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2">Employee</th>
+                    <th className="px-3 py-2">Blocks</th>
+                    <th className="px-3 py-2">Confirmed</th>
+                    <th className="px-3 py-2">Active time</th>
+                    <th className="px-3 py-2">Unique SKUs</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {workBlockSummary.employees.map((e) => (
+                    <tr key={e.employeeId}>
+                      <td className="px-3 py-1.5 font-medium text-slate-800">{e.employeeName}</td>
+                      <td className="px-3 py-1.5">{e.blocks}</td>
+                      <td className="px-3 py-1.5">{e.confirmed}</td>
+                      <td className="px-3 py-1.5">{Math.round(e.activeSeconds / 60)} min</td>
+                      <td className="px-3 py-1.5">{e.uniqueSkus}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-400">No unified work blocks for today yet.</p>
+          )}
+        </section>
+      )}
 
       {/* Drafts vs submitted reports */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
