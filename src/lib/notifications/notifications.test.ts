@@ -81,10 +81,11 @@ test("mandatory policy overrides employee reminder off; message setting gates me
   );
   assert.equal(shouldCreateNotification("new_message", off, DEFAULT_NOTIFICATION_POLICY), false);
   assert.equal(shouldCreateNotification("new_task", off, DEFAULT_NOTIFICATION_POLICY), true);
-  assert.equal(shouldDeliverToDesktop(settings({ desktopEnabled: false }), DEFAULT_NOTIFICATION_POLICY), true);
+  // Employee OFF suppresses desktop popups unless the admin requires them.
+  assert.equal(shouldDeliverToDesktop(settings({ desktopEnabled: false }), DEFAULT_NOTIFICATION_POLICY), false);
   assert.equal(
-    shouldDeliverToDesktop(settings({ desktopEnabled: false }), { ...DEFAULT_NOTIFICATION_POLICY, desktopNotificationsRequired: false }),
-    false
+    shouldDeliverToDesktop(settings({ desktopEnabled: false }), { ...DEFAULT_NOTIFICATION_POLICY, desktopNotificationsRequired: true }),
+    true
   );
 });
 
@@ -122,13 +123,14 @@ test("notification content matches the required popup formats and links", () => 
   const msg = buildNotificationContent({
     type: "new_message",
     senderName: "Rahul",
+    senderEmployeeId: "e2",
     messageId: "m1",
     messagePreview: "Please check today's pending shipment.",
   });
   assert.equal(msg.title, "NEW MESSAGE");
   assert.match(msg.body, /From: Rahul/);
   assert.match(msg.body, /pending shipment/);
-  assert.equal(msg.linkUrl, "/dashboard/messages?with=Rahul");
+  assert.equal(msg.linkUrl, "/dashboard/messages?with=e2");
 
   const group = buildNotificationContent({
     type: "new_message",
@@ -139,7 +141,7 @@ test("notification content matches the required popup formats and links", () => 
   });
   assert.match(group.body, /Rahul in Ops/);
   assert.match(group.body, /Attachment/);
-  assert.equal(group.linkUrl, "/dashboard/messages?group=c1");
+  assert.equal(group.linkUrl, "/dashboard/messages");
 
   const updated = buildNotificationContent({
     type: "task_updated",

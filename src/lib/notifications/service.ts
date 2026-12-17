@@ -382,6 +382,7 @@ export async function createMessageNotification(params: {
     content: {
       type: "new_message",
       senderName: params.senderName,
+      senderEmployeeId: params.senderEmployeeId,
       messageId: params.messageId,
       messagePreview: params.body,
       hasAttachment: params.hasAttachment,
@@ -426,7 +427,7 @@ export async function markNotificationRead(notificationId: string, employeeId: s
       .is("deleted_at", null)
       .maybeSingle();
     if (!data) return false;
-    if (data.status === "completed") {
+    if (data.status === "completed" || data.status === "failed") {
       await supabase
         .from("employee_notifications")
         .update({ read_at: now })
@@ -527,7 +528,7 @@ export async function recordNotificationDelivery(params: {
     const supabase = createServiceRoleClientUnchecked();
     const { data: row } = await supabase
       .from("employee_notifications")
-      .select("id, status, read_at")
+      .select("id, status, read_at, delivered_at, displayed_at")
       .eq("id", params.notificationId)
       .eq("employee_id", params.employeeId)
       .is("deleted_at", null)
@@ -546,6 +547,16 @@ export async function recordNotificationDelivery(params: {
       if (params.action === "delivered") patch.delivered_at = now;
       if (params.action === "displayed") patch.displayed_at = now;
       if (params.action === "acknowledged") patch.acknowledged_at = now;
+    }
+    // Displayed implies the device received it. Backfill delivered_at when the
+    // displayed report wins the race against the delivered report, or when a
+    // late delivered report arrives after displayed.
+    if (
+      (params.action === "delivered" || params.action === "displayed") &&
+      !row.delivered_at &&
+      (patch.status || row.status === "delivered" || row.status === "displayed")
+    ) {
+      patch.delivered_at = patch.delivered_at ?? now;
     }
     if (Object.keys(patch).length > 0) {
       await supabase

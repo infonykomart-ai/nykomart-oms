@@ -173,13 +173,21 @@ public sealed record NotificationSettings(
     bool PreviewEnabled,
     string Timezone);
 
+public sealed record NotificationPolicy(
+    bool MandatoryTaskReminders,
+    int MinReminderIntervalMinutes,
+    int MaxReminderIntervalMinutes,
+    bool QuietHoursEnforced,
+    bool DesktopNotificationsRequired);
+
 public sealed record NotificationsResponse(
     bool Ok,
     DateTimeOffset ServerTime,
     List<EmployeeNotification> Notifications,
     NotificationSettings Settings,
     int UnreadCount,
-    int PendingTaskCount);
+    int PendingTaskCount,
+    NotificationPolicy? Policy = null);
 
 /// <summary>
 /// Small JSON file (latest.json) the app checks for updates. Written by the

@@ -8,7 +8,7 @@ import {
   buildDesktopTrackerDownloadLinks,
   DESKTOP_TRACKER_OFFICE_SERVER_URL,
 } from "@/lib/desktop-tracker/download-links";
-import { getAdminWorkBlockSummary } from "@/lib/work-tracer/service";
+import { getAdminWorkBlockSummary, getAdminWorkDoneSummary } from "@/lib/work-tracer/service";
 import {
   assignApprovedFolder,
   removeFolderMapping,
@@ -152,7 +152,10 @@ export default async function WorkTrackerAdminPage({
     list.push(d);
     draftsByEmp.set(d.employee_id, list);
   }
-  const workBlockSummary = await getAdminWorkBlockSummary(selectedCompanyId, today).catch(() => null);
+  const [workBlockSummary, workDoneSummary] = await Promise.all([
+    getAdminWorkBlockSummary(selectedCompanyId, today).catch(() => null),
+    getAdminWorkDoneSummary(selectedCompanyId, today).catch(() => null),
+  ]);
 
   return (
     <div className="space-y-5 p-4 md:p-6">
@@ -640,6 +643,59 @@ export default async function WorkTrackerAdminPage({
           ) : (
             <p className="text-xs text-slate-400">No unified work blocks for today yet.</p>
           )}
+        </section>
+      )}
+
+      {/* 2026-12-17c — Work Done Report summary from OMS Daily Work Report core fields */}
+      {workDoneSummary && workDoneSummary.totalItems > 0 && (
+        <section className="rounded-xl border border-indigo-200 bg-indigo-50/30 p-4 shadow-sm">
+          <h2 className="mb-1 text-sm font-semibold text-slate-800">Work Done Report ({today})</h2>
+          <p className="mb-3 text-xs text-slate-500">
+            Counts come from the OMS Daily Work Report fields: qty done, an explicit number in the description, or an explicit SKU list.
+            Auto-generated tracker rows are excluded so observed app time is not counted as reported output.
+          </p>
+          <div className="mb-3 flex flex-wrap gap-2 text-xs">
+            <span className="rounded-full bg-white px-2.5 py-1 text-slate-700">Work entries: {workDoneSummary.totalItems}</span>
+            <span className="rounded-full bg-white px-2.5 py-1 text-indigo-700">Counted qty total: {workDoneSummary.totalQuantity}</span>
+            <span className="rounded-full bg-white px-2.5 py-1 text-slate-700">Unique SKUs: {workDoneSummary.uniqueSkus}</span>
+            <span className="rounded-full bg-white px-2.5 py-1 text-slate-700">Reported time: {Math.round(workDoneSummary.reportedSeconds / 60)} min</span>
+          </div>
+          {workDoneSummary.byWorkType.length > 0 && (
+            <div className="mb-3 flex flex-wrap gap-1.5">
+              {workDoneSummary.byWorkType.map((t) => (
+                <span key={t.workType} className="rounded-full bg-white px-2 py-0.5 text-[11px] text-slate-700">
+                  {t.label}: {t.items} log{t.items === 1 ? "" : "s"}
+                  {t.quantityKnownItems > 0 && ` · ${t.quantity} counted`}
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-white text-slate-600">
+                <tr>
+                  <th className="px-3 py-2">Employee</th>
+                  <th className="px-3 py-2">Work entries</th>
+                  <th className="px-3 py-2">Counted qty</th>
+                  <th className="px-3 py-2">Unique SKUs</th>
+                  <th className="px-3 py-2">Reported time</th>
+                  <th className="px-3 py-2">Top work type</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {workDoneSummary.employees.map((e) => (
+                  <tr key={e.employeeId}>
+                    <td className="px-3 py-1.5 font-medium text-slate-800">{e.employeeName}</td>
+                    <td className="px-3 py-1.5">{e.items}</td>
+                    <td className="px-3 py-1.5">{e.quantity}</td>
+                    <td className="px-3 py-1.5">{e.uniqueSkus}</td>
+                    <td className="px-3 py-1.5">{Math.round(e.reportedSeconds / 60)} min</td>
+                    <td className="px-3 py-1.5">{e.topWorkType ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
 

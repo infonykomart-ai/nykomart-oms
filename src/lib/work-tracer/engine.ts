@@ -174,6 +174,9 @@ export function buildWorkBlocks(input: BuildWorkBlocksInput): WorkBlockBuildResu
     classes.push({ signal, portal, skus, text, interval, seconds, noiseKind, noiseReason, contextKey, outputs });
   }
 
+  // No time-proximity SKU linking: a website/app signal joins a product only
+  // when its own permitted metadata (label/file name/task) carries that SKU.
+
   // Base active timeline: authoritative intervals if present, otherwise the
   // union of measured app intervals.
   const measured = classes
@@ -324,7 +327,14 @@ export function buildWorkBlocks(input: BuildWorkBlocksInput): WorkBlockBuildResu
     const intervals = attributedByKey.get(b.blockKey) ?? [];
     const start = intervals.length ? intervals[0].start : Math.min(...b.signals.map((c) => new Date(c.signal.eventAt).getTime()));
     const end = intervals.length ? intervals[intervals.length - 1].end : Math.max(...b.signals.map((c) => new Date(c.signal.eventAt).getTime()));
-    const category = topEntry(b.categories) ?? "Other Work";
+    // Prefer a real portal/application category over the generic "Other Work"
+    // from a folder-only file event in the same merged product block.
+    const matchedCategories = new Map<WorkCategory, number>();
+    for (const c of b.signals) {
+      if (c.portal.matchedBy === "none") continue;
+      matchedCategories.set(c.portal.category, (matchedCategories.get(c.portal.category) ?? 0) + 1);
+    }
+    const category = topEntry(matchedCategories) ?? topEntry(b.categories) ?? "Other Work";
     const portal = topEntry(b.portals);
     const store = topEntry(b.stores);
     return { block: b, intervals, start, end, category, portal, store };
@@ -385,6 +395,14 @@ export function buildWorkBlocks(input: BuildWorkBlocksInput): WorkBlockBuildResu
         evidenceReference: c.signal.fileName || c.signal.label || c.portal.portal || c.signal.eventType,
         confidenceScore: relevance,
       });
+      if (c.signal.folderDisplayName) {
+        evidence.push({
+          sourceEventId: `folder:${c.signal.folderMappingId ?? c.signal.folderDisplayName}`,
+          evidenceType: "file",
+          evidenceReference: `Folder: ${c.signal.folderDisplayName}`,
+          confidenceScore: 0.6,
+        });
+      }
       for (const sku of toWorkBlockSkus(c.skus, s.category, input.skuIndex, "awaiting_confirmation")) {
         if (!skuMap.has(sku.rawSku)) skuMap.set(sku.rawSku, sku);
         if (sku.masterSku) masterSkuHits++;

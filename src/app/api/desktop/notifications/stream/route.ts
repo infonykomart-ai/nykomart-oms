@@ -30,6 +30,7 @@ export async function GET(request: Request) {
       const close = () => {
         if (closed) return;
         closed = true;
+        signal.removeEventListener("abort", close);
         try {
           controller.close();
         } catch {

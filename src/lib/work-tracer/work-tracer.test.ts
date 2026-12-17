@@ -27,6 +27,12 @@ import {
   type CorrectionInput,
 } from "./learning";
 import { summarizeWithAiOrRules, validateAiSummary } from "./summary";
+import {
+  buildAdminWorkDoneSummary,
+  buildWorkReport,
+  classifyWorkType,
+  extractWorkCount,
+} from "./work-report";
 import type { ActivitySignal, WorkBlock } from "./types";
 
 const EMP = "emp-1";
@@ -58,6 +64,18 @@ test("detects single and multi-part SKUs and normalizes them", () => {
   assert.equal(normalizeSku(" rth wh 11a "), "RTH-WH-11A");
   // Duplicates collapse to one unique SKU.
   assert.equal(detectSkus("ST-39B and st-39b").length, 1);
+});
+
+test("pattern detection ignores English words before numbers", () => {
+  const social = detectSkus(
+    "Today, I uploaded 2 photos each on Instagram and Pinterest, and 1 photo each on Twitter, Tumblr and Facebook."
+  );
+  assert.deepEqual(social, []);
+  assert.deepEqual(detectSkus("Photo 1 created for order 2").map((s) => s.normalized), []);
+  assert.deepEqual(detectSkus("and 1 photo, AND 1 extra").map((s) => s.normalized), []);
+  // Real code prefixes still pass in hyphen, space or compact form.
+  const real = detectSkus("CJ 24, cj-25 and CJ24").map((s) => s.normalized).sort();
+  assert.deepEqual(real, ["CJ-24", "CJ-25", "CJ24"]);
 });
 
 test("master SKU match takes priority over pattern and maps parent/channel SKUs", () => {
@@ -448,6 +466,219 @@ test("repeated corrections across employees produce a proposal, approved rule ap
   // One employee cannot create a global rule even with many corrections.
   const singleEmployee = proposeLearningRules([base("1", "e1"), base("2", "e1"), base("3", "e1")]);
   assert.equal(singleEmployee.every((p) => p.scope === "employee"), true);
+});
+
+// ---------------------------------------------------------------------------
+// Product-wise Work Done Report (folder + website + OMS fields)
+test("work type and quantity come from OMS fields without inventing numbers", () => {
+  assert.equal(classifyWorkType("New Listing", "new listing on etsy total - 3"), "new_listing");
+  assert.equal(classifyWorkType("Update Listing New", "price update in 6 listing"), "price_update");
+  assert.equal(classifyWorkType("Other Work Language Update", "CR-18, MR-12"), "language_update");
+  assert.equal(classifyWorkType("Social Media", "Post - 5 pin 5"), "social_post");
+  assert.equal(classifyWorkType("Tracking Update & Check", "Tracking checks & 7 Fake Tracking"), "tracking_check");
+  assert.equal(classifyWorkType("Shipment Dispatch Process (Invoicing, Booking, Data Manage)", "invoice making"), "shipment_invoice");
+  assert.equal(classifyWorkType("Photo Edit", "2 room scene"), "photo_edit");
+  assert.equal(classifyWorkType("Other", "make a logo for decor house"), "design_logo");
+
+  assert.deepEqual(extractWorkCount({ qtyDone: "5", description: "anything" }), { count: 5, basis: "qty_done" });
+  assert.deepEqual(extractWorkCount({ description: "listing update on etsy total - 10" }), { count: 10, basis: "explicit_text" });
+  assert.deepEqual(extractWorkCount({ description: "new listing - RG-96, RG-97", skuCount: 2 }), { count: 2, basis: "sku_list" });
+  // No number and no SKU -> unknown, not 1.
+  assert.deepEqual(extractWorkCount({ description: "tracking check and update" }), { count: null, basis: "unknown" });
+});
+
+test("folder, website and OMS work for the same SKU merge into one product report entry", () => {
+  const block = sampleBlock({
+    blockKey: "blk-cj24",
+    category: "Listing Update",
+    portal: "Etsy",
+    store: "Thedecorhouseindia",
+    activeDurationSeconds: 1800,
+    skus: [
+      { masterSku: null, parentSku: null, channelSku: null, rawSku: "CJ-24", actionType: "Listing Update", completionStatus: "awaiting_confirmation", detectionSource: "pattern" },
+    ],
+    outputs: [],
+    evidence: [
+      { sourceEventId: "f1", evidenceType: "file", evidenceReference: "CJ-24-main.jpg", confidenceScore: 0.8 },
+      { sourceEventId: "folder:1", evidenceType: "file", evidenceReference: "Folder: Product CJ-24", confidenceScore: 0.6 },
+    ],
+    generatedSummary: "Etsy — Listing Update. SKUs: CJ-24.",
+  });
+  const report = buildWorkReport({
+    date: DATE,
+    blocks: [block],
+    logs: [
+      {
+        id: "log-1",
+        category: "Update Listing New",
+        description: "listing update CJ-24 title and price",
+        qty_done: "1",
+        remark_sku: "CJ-24",
+        work_status: "Completed",
+        time_spent_seconds: 1200,
+        submitted_at: at("12:00"),
+      },
+      {
+        id: "log-tracker",
+        category: "Other Work",
+        description: "[Work Tracker] Website work — etsy.com",
+        qty_done: null,
+        remark_sku: null,
+        work_status: "Completed",
+        time_spent_seconds: 600,
+        submitted_at: null,
+      },
+      {
+        id: "log-2",
+        category: "New Listing",
+        description: "Today I listed products on TradeIndia: CJ-01 to CJ-03",
+        qty_done: null,
+        remark_sku: null,
+        work_status: "Completed",
+        time_spent_seconds: 1800,
+        submitted_at: at("13:00"),
+      },
+      {
+        id: "log-3",
+        category: "Tracking Update & Check",
+        description: "Tracking check and update",
+        qty_done: null,
+        remark_sku: null,
+        work_status: "Completed",
+        time_spent_seconds: 900,
+        submitted_at: at("14:00"),
+      },
+    ],
+    tasks: [
+      { id: "task-cj", description: "Update CJ-24 listing photos", category: "Listing Update", website: "Etsy", status: "In Progress", completed_at: null },
+    ],
+  });
+
+  const product = report.entries.find((e) => e.kind === "product" && e.skus.includes("CJ-24"));
+  assert.ok(product);
+  assert.deepEqual(product!.sources.portals, ["Etsy"]);
+  assert.deepEqual(product!.sources.folders, ["Product CJ-24"]);
+  assert.ok(product!.sources.files.includes("CJ-24-main.jpg"));
+  assert.equal(product!.activeSeconds, 1800);
+  assert.equal(product!.reportedSeconds, 1200);
+  assert.ok(product!.workItems.some((i) => i.source === "desktop"));
+  assert.ok(product!.workItems.some((i) => i.source === "oms_log" && i.workType === "price_update"));
+  assert.ok(product!.workItems.some((i) => i.source === "task"));
+  // Auto-generated tracker daily-log row is not counted as reported work.
+  assert.equal(report.totals.reportedSeconds, 1200 + 1800 + 900);
+  // Range log creates a 3-SKU group with count 3 from explicit SKU list.
+  const range = report.entries.find((e) => e.kind === "product" && e.skus.includes("CJ-01"));
+  assert.equal(range?.skus.length, 3);
+  assert.equal(range?.workItems.find((i) => i.source === "oms_log")?.count, 3);
+  assert.equal(range?.workItems.find((i) => i.source === "oms_log")?.countBasis, "sku_list");
+  // No-SKU log goes to Other work, not to a product.
+  assert.ok(report.entries.some((e) => e.kind === "work" && e.title === "Tracking Check"));
+});
+
+test("engine does not link nearby website activity to a folder SKU without SKU evidence", () => {
+  const res = buildWorkBlocks({
+    employeeId: EMP,
+    workDate: DATE,
+    signals: signals([
+      {
+        id: "file-1",
+        eventType: "file_modified",
+        eventAt: at("10:05"),
+        folderMappingId: "folder-1",
+        folderDisplayName: "CJ-24 Listing Photos",
+        fileName: "CJ-24-main.jpg",
+      },
+      {
+        id: "app-1",
+        eventType: "app_active",
+        eventAt: at("10:00"),
+        endAt: at("10:20"),
+        applicationName: "Google Chrome",
+        executableName: "chrome.exe",
+        domain: "etsy.com",
+        label: "Thedecorhouseindia",
+      },
+    ]),
+  });
+  // No shared SKU evidence in the Etsy activity, so it stays a separate block.
+  const folderBlock = res.blocks.find((b) => b.skus.some((s) => s.rawSku === "CJ-24"));
+  const etsyBlock = res.blocks.find((b) => b.portal === "Etsy");
+  assert.ok(folderBlock);
+  assert.ok(etsyBlock);
+  assert.notEqual(folderBlock!.blockKey, etsyBlock!.blockKey);
+  assert.equal(etsyBlock!.skus.length, 0);
+  assert.ok(folderBlock!.evidence.some((e) => e.evidenceReference === "Folder: CJ-24 Listing Photos"));
+});
+
+test("overlapping SKU groups stay separate; only exact SKU sets merge", () => {
+  const report = buildWorkReport({
+    date: DATE,
+    blocks: [
+      sampleBlock({
+        blockKey: "blk-cj2",
+        category: "Listing Update",
+        portal: "Etsy",
+        store: "Thedecorhouseindia",
+        activeDurationSeconds: 900,
+        skus: [
+          { masterSku: null, parentSku: null, channelSku: null, rawSku: "CJ-02", actionType: "Listing Update", completionStatus: "awaiting_confirmation", detectionSource: "pattern" },
+        ],
+        outputs: [],
+        evidence: [{ sourceEventId: "f1", evidenceType: "file", evidenceReference: "CJ-02-main.jpg", confidenceScore: 0.8 }],
+        generatedSummary: "Etsy — Listing Update. SKUs: CJ-02.",
+      }),
+    ],
+    logs: [
+      {
+        id: "group-log",
+        category: "New Listing",
+        description: "new listing on TradeIndia: CJ-01 to CJ-03",
+        qty_done: null,
+        remark_sku: null,
+        work_status: "Completed",
+        time_spent_seconds: 1800,
+        submitted_at: at("11:00"),
+      },
+      {
+        id: "single-log",
+        category: "New Listing",
+        description: "new listing CJ-02",
+        qty_done: "1",
+        remark_sku: "CJ-02",
+        work_status: "Completed",
+        time_spent_seconds: 600,
+        submitted_at: at("12:00"),
+      },
+    ],
+  });
+  const group = report.entries.find((e) => e.skus.length === 3);
+  const single = report.entries.find((e) => e.skus.length === 1 && e.skus[0] === "CJ-02");
+  assert.ok(group);
+  assert.ok(single);
+  assert.notEqual(group!.key, single!.key);
+  // CJ-02 desktop block and single CJ-02 log merge because both are exactly {CJ-02}.
+  assert.equal(single!.activeSeconds, 900);
+  assert.equal(single!.reportedSeconds, 600);
+  assert.ok(group!.workItems.every((i) => i.source === "oms_log"));
+  assert.equal(report.totals.productEntries, 2);
+});
+
+test("admin work done summary aggregates employee work types and stated quantities", () => {
+  const summary = buildAdminWorkDoneSummary({
+    date: DATE,
+    logs: [
+      { id: "a", employee_id: "e1", category: "New Listing", description: "new listing on etsy total - 3", qty_done: null, remark_sku: null, work_status: "Completed", time_spent_seconds: 3600, submitted_at: at("10:00") },
+      { id: "b", employee_id: "e1", category: "Photo Edit", description: "CJ-24, CJ-25 photos", qty_done: "4", remark_sku: null, work_status: "Completed", time_spent_seconds: 1200, submitted_at: at("11:00") },
+      { id: "c", employee_id: "e2", category: "Tracking Update", description: "tracking check", qty_done: null, remark_sku: null, work_status: "Completed", time_spent_seconds: 600, submitted_at: at("12:00") },
+    ],
+    employeeNames: new Map([["e1", "Roshni"], ["e2", "Shiva"]]),
+  });
+  assert.equal(summary.totalItems, 3);
+  assert.equal(summary.totalQuantity, 7);
+  assert.equal(summary.uniqueSkus, 2);
+  assert.equal(summary.employees[0].employeeName, "Roshni");
+  assert.equal(summary.employees[0].items, 2);
+  assert.equal(summary.employees[0].quantity, 7);
 });
 
 // ---------------------------------------------------------------------------

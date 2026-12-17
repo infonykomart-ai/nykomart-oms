@@ -53,6 +53,35 @@ export type SkuRange = {
 
 const RANGE_SEPARATOR = "(?:\\s*(?:to|through|–|—|\\.\\.)\\s*|\\s*-\\s*(?=(?:[A-Z]{2,5}(?:-[A-Z]{1,4})*[-\\s]?)?\\d))";
 
+// Common English words that are not SKU prefixes. Blocks false products such
+// as "and 1 photo" -> AND-1 or "Photo 1" -> PHOTO-1 while keeping real
+// hyphenated and uppercase-prefix SKUs.
+const NON_SKU_PREFIXES = new Set([
+  "AND", "FOR", "THE", "WITH", "FROM", "PER", "VIA", "ETC", "ARE", "WAS", "HAS", "NOT", "BUT", "ALL",
+  "NEW", "OLD", "PHOTO", "PHOTOS", "IMAGE", "IMAGES", "VIDEO", "VIDEOS", "PAGE", "PAGES", "POST", "POSTS",
+  "ITEM", "ITEMS", "SIZE", "QTY", "TOTAL", "ORDER", "ORDERS", "DAY", "DAYS", "WEEK", "MONTH", "YEAR",
+  "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+  "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN",
+  "LISTING", "LISTINGS", "UPDATE", "SOCIAL", "MEDIA", "MAIL", "TRACKING", "INVOICE", "INVOICES", "BILL", "BILLS",
+  "DESIGN", "SKU", "SKUS", "PRODUCT", "PRODUCTS", "DONE", "SENT", "MADE", "ADD", "ADDED",
+]);
+
+/**
+ * A generic pattern hit is strong evidence only when its prefix looks like a
+ * code: not a common English word, and either hyphenated or fully uppercase
+ * for space/no-separator forms (so "and 1" and "photo1" are rejected, while
+ * "CJ-24", "cj-24", "CJ 24" and "CJ24" pass).
+ */
+function isStrongSkuPrefix(rawPrefix: string): boolean {
+  const letters = rawPrefix.replace(/[-\s]+$/, "");
+  if (!letters) return false;
+  const firstPart = letters.split(/[-\s]/)[0].toUpperCase();
+  if (NON_SKU_PREFIXES.has(firstPart)) return false;
+  const hasHyphen = rawPrefix.includes("-");
+  if (!hasHyphen && letters !== letters.toUpperCase()) return false;
+  return true;
+}
+
 /**
  * Detects inclusive ranges such as "CJ-01 to CJ-26" (26 SKUs) and
  * "JTR-35 to JTR-47" (13 SKUs). Prefix must match, end >= start, and the
@@ -67,6 +96,8 @@ export function extractSkuRanges(text: string): SkuRange[] {
   );
   let match: RegExpExecArray | null;
   while ((match = re.exec(text)) !== null) {
+    if (!isStrongSkuPrefix(match[1])) continue;
+    if (match[4] && !isStrongSkuPrefix(match[4])) continue;
     const prefixRaw = match[1].toUpperCase();
     const prefix = prefixRaw.replace(/[-\s]$/, "").replace(/\s+/g, "-");
     const start = Number(match[2]);
@@ -163,6 +194,8 @@ export function detectSkus(text: string, index?: SkuIndex): DetectedSku[] {
   while ((match = re.exec(text)) !== null) {
     const raw = match[0];
     if (!/\d/.test(raw)) continue;
+    const prefixMatch = /^([A-Za-z]+(?:-[A-Za-z]+)*[-\s]?)/.exec(raw);
+    if (!prefixMatch || !isStrongSkuPrefix(prefixMatch[1])) continue;
     const normalized = normalizeSku(raw);
     if (!found.has(normalized)) add(raw, "pattern");
   }

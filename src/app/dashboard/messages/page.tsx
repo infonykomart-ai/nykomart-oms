@@ -8,8 +8,14 @@ import { MessagesClient } from "./messages-client";
 // come back silently empty because of an RLS policy gap, and the query
 // itself is hard-scoped to the caller's own id either way (messages) or is
 // non-sensitive roster data (employees/roles/companies).
-export default async function MessagesPage() {
+export default async function MessagesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ with?: string | string[] }>;
+}) {
   const employee = await getAuthedEmployee();
+  const sp = await searchParams;
+  const initialSelectedId = typeof sp.with === "string" ? sp.with : null;
   const supabase = createServiceRoleClient();
 
   const [{ data: employeesRaw }, { data: roles }, { data: companies }, { data: messages }] = await Promise.all([
@@ -41,7 +47,7 @@ export default async function MessagesPage() {
       <div className="mb-4">
         <h1 className="text-2xl font-semibold text-slate-900">💬 Messages</h1>
       </div>
-      <MessagesClient meId={employee.id} employees={employees} initialMessages={messages ?? []} />
+      <MessagesClient meId={employee.id} employees={employees} initialMessages={messages ?? []} initialSelectedId={initialSelectedId} />
     </div>
   );
 }

@@ -63,6 +63,7 @@ public sealed class TrackingCoordinator : IDisposable
     public int PendingCount => _queue.PendingEventCount + _queue.PendingIntervalCount;
     public string AppVersion => UpdateService.CurrentVersionText;
     public NotificationSettings? NotificationPrefs { get; private set; }
+    public NotificationPolicy? NotificationPolicyPrefs { get; private set; }
     public string NotificationStatusText { get; private set; } = "Notifications: not connected.";
 
     public IReadOnlyList<string> RecentActivity
@@ -367,6 +368,7 @@ public sealed class TrackingCoordinator : IDisposable
         Config = null;
         TodayActivity = null;
         NotificationPrefs = null;
+        NotificationPolicyPrefs = null;
         NotificationStatusText = "Notifications: not connected.";
         RemoteBlocked = false;
         LastError = null;
@@ -437,25 +439,37 @@ public sealed class TrackingCoordinator : IDisposable
             {
                 var response = await _api.GetNotificationsAsync(ct);
                 var fresh = new List<EmployeeNotification>();
+                var currentIds = new HashSet<string>(response.Notifications.Select(n => n.Id));
                 lock (_gate)
                 {
                     NotificationPrefs = response.Settings;
+                    NotificationPolicyPrefs = response.Policy;
                     _notifications.Clear();
                     _notifications.AddRange(response.Notifications);
+                    // Keep the seen set bounded to the current pending list.
+                    _seenNotificationIds.RemoveWhere(id => !currentIds.Contains(id));
                     foreach (var n in response.Notifications)
                     {
                         if (_seenNotificationIds.Add(n.Id)) fresh.Add(n);
                     }
                 }
+                // The employee Desktop notifications switch controls popups;
+                // an explicit admin policy can require them. Rows stay in the
+                // Notification Center and the desktop Notifications tab.
+                var popupsEnabled = response.Settings.DesktopEnabled ||
+                    response.Policy?.DesktopNotificationsRequired == true;
                 NotificationStatusText = response.Notifications.Count > 0
-                    ? $"Notifications: {response.Notifications.Count} pending · checked {DateTime.Now:HH:mm:ss}"
-                    : $"Notifications: connected · checked {DateTime.Now:HH:mm:ss}";
+                    ? $"Notifications: {response.Notifications.Count} pending · checked {DateTime.Now:HH:mm:ss}{(popupsEnabled ? "" : " · popups off")}"
+                    : $"Notifications: connected · checked {DateTime.Now:HH:mm:ss}{(popupsEnabled ? "" : " · popups off")}";
                 Notify();
 
                 // Cap popups per poll so a reconnect never floods the desktop.
-                foreach (var n in fresh.OrderByDescending(x => x.CreatedAt).Take(3))
+                if (popupsEnabled)
                 {
-                    try { NotificationReceived?.Invoke(n); } catch { /* UI listener must not break polling */ }
+                    foreach (var n in fresh.OrderByDescending(x => x.CreatedAt).Take(3))
+                    {
+                        try { NotificationReceived?.Invoke(n); } catch { /* UI listener must not break polling */ }
+                    }
                 }
                 foreach (var n in fresh)
                 {
@@ -488,8 +502,11 @@ public sealed class TrackingCoordinator : IDisposable
             lock (_gate)
             {
                 NotificationPrefs = response.Settings;
+                NotificationPolicyPrefs = response.Policy;
                 _notifications.Clear();
                 _notifications.AddRange(response.Notifications);
+                var currentIds = new HashSet<string>(response.Notifications.Select(n => n.Id));
+                _seenNotificationIds.RemoveWhere(id => !currentIds.Contains(id));
                 foreach (var n in response.Notifications) _seenNotificationIds.Add(n.Id);
             }
             NotificationStatusText = response.Notifications.Count > 0

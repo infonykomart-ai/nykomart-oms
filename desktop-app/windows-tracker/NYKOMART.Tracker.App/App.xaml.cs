@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Windows;
@@ -16,6 +17,8 @@ public partial class App : System.Windows.Application
     private System.Windows.Forms.NotifyIcon? _tray;
     private UpdateService? _updateService;
     private EmployeeNotification? _lastPopupNotification;
+    private readonly Queue<EmployeeNotification> _popupQueue = new();
+    private bool _popupPumpRunning;
     private bool _exiting;
 
     public TrackingCoordinator Coordinator => _coordinator!;
@@ -114,7 +117,57 @@ public partial class App : System.Windows.Application
 
     private void OnNotificationReceived(EmployeeNotification notification)
     {
-        _mainWindow?.Dispatcher.BeginInvoke(new Action(() => ShowNotificationPopup(notification)));
+        _mainWindow?.Dispatcher.BeginInvoke(new Action(() => EnqueueNotificationPopup(notification)));
+    }
+
+    /// <summary>
+    /// Desktop popups follow the employee Desktop notifications setting.
+    /// An explicit admin policy can require them. When popups are off, the
+    /// notification still stays in the OMS Notification Center and the
+    /// desktop Notifications tab.
+    /// </summary>
+    private bool PopupsAllowed()
+    {
+        var settings = _coordinator?.NotificationPrefs;
+        if (settings is null) return true;
+        return settings.DesktopEnabled || _coordinator?.NotificationPolicyPrefs?.DesktopNotificationsRequired == true;
+    }
+
+    private void EnqueueNotificationPopup(EmployeeNotification notification)
+    {
+        if (!PopupsAllowed())
+        {
+            _popupQueue.Clear();
+            return;
+        }
+        _popupQueue.Enqueue(notification);
+        if (!_popupPumpRunning) ShowNextPopup();
+    }
+
+    private void ShowNextPopup()
+    {
+        if (!PopupsAllowed())
+        {
+            _popupQueue.Clear();
+            _popupPumpRunning = false;
+            return;
+        }
+        if (_popupQueue.Count == 0)
+        {
+            _popupPumpRunning = false;
+            return;
+        }
+        _popupPumpRunning = true;
+        var notification = _popupQueue.Dequeue();
+        ShowNotificationPopup(notification);
+        // Space multiple balloons so the click opens the right notification.
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            ShowNextPopup();
+        };
+        timer.Start();
     }
 
     /// <summary>
@@ -125,7 +178,7 @@ public partial class App : System.Windows.Application
     /// </summary>
     private void ShowNotificationPopup(EmployeeNotification notification)
     {
-        if (_tray is null) return;
+        if (_tray is null || !PopupsAllowed()) return;
         _lastPopupNotification = notification;
         var settings = _coordinator?.NotificationPrefs;
         var body = settings is { PreviewEnabled: false }
@@ -138,12 +191,12 @@ public partial class App : System.Windows.Application
         try
         {
             _tray.ShowBalloonTip(10000, title, body, System.Windows.Forms.ToolTipIcon.Info);
+            _ = _coordinator?.ReportNotificationActionAsync(notification.Id, "displayed");
         }
         catch
         {
             // Windows may suppress notifications (Focus Assist / disabled).
         }
-        _ = _coordinator?.ReportNotificationActionAsync(notification.Id, "displayed");
     }
 
     private void OnBalloonTipClicked()

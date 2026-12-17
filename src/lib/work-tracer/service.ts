@@ -10,6 +10,15 @@ import { buildSkuIndex, type SkuMasterEntry } from "./sku";
 import { istDayBounds, mergeIntervals, subtractIntervals } from "./time";
 import { correctionPatternKey, proposeLearningRules, type CorrectionInput } from "./learning";
 import { compareTaskToActual, type AssignedTask } from "./task-actual";
+import {
+  buildAdminWorkDoneSummary,
+  buildWorkReport,
+  emptyWorkReport,
+  type AdminWorkDoneSummary,
+  type DailyLogRow,
+  type TaskRow,
+  type WorkReport,
+} from "./work-report";
 import type {
   ActivitySignal,
   PortalMapping,
@@ -87,7 +96,7 @@ export async function rebuildWorkBlocksForDay(employeeId: string, companyId: str
     const startIso = new Date(startMs).toISOString();
     const endIso = new Date(endMs).toISOString();
 
-    const [{ data: events, error: eventsError }, { data: intervals }, { data: devices }, mappings, skuIndex] = await Promise.all([
+    const [{ data: events, error: eventsError }, { data: intervals }, { data: devices }, { data: folders }, mappings, skuIndex] = await Promise.all([
       supabase
         .from("desktop_activity_events")
         .select("id, event_type, event_at, folder_mapping_id, file_name, file_extension, application_name, executable_name, metadata, device_id")
@@ -104,6 +113,11 @@ export async function rebuildWorkBlocksForDay(employeeId: string, companyId: str
         .or(`end_at.is.null,end_at.gte.${startIso}`)
         .limit(5000),
       supabase.from("desktop_devices").select("id, last_heartbeat_at").eq("employee_id", employeeId),
+      supabase
+        .from("desktop_folder_mappings")
+        .select("id, folder_display_name")
+        .eq("employee_id", employeeId)
+        .then((r) => (r.error ? { data: [] as { id: string; folder_display_name: string | null }[] } : r)),
       loadPortalMappings(companyId),
       loadSkuIndex(companyId),
     ]);
@@ -140,6 +154,7 @@ export async function rebuildWorkBlocksForDay(employeeId: string, companyId: str
     // minute can be counted as both active and idle/break.
     const cleanedActive = subtractIntervals(mergeIntervals(active), mergeIntervals([...idle, ...paused]));
 
+    const folderNameById = new Map((folders ?? []).map((f) => [f.id, f.folder_display_name]));
     const signals: ActivitySignal[] = (events ?? []).map((e) => {
       const meta = (e.metadata ?? {}) as Record<string, string | number | boolean>;
       return {
@@ -152,6 +167,7 @@ export async function rebuildWorkBlocksForDay(employeeId: string, companyId: str
         fileName: e.file_name,
         fileExtension: e.file_extension,
         folderMappingId: e.folder_mapping_id,
+        folderDisplayName: e.folder_mapping_id ? folderNameById.get(e.folder_mapping_id) ?? null : null,
         metadata: meta,
       };
     });
@@ -752,6 +768,102 @@ export async function getLearningProposals(companyId: string) {
     return proposeLearningRules(corrections);
   } catch {
     return [];
+  }
+}
+
+function istDateOfIso(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const ms = new Date(iso).getTime();
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms + 5.5 * 3_600_000).toISOString().slice(0, 10);
+}
+
+/**
+ * Product-wise Work Done Report for one employee and date. Merges desktop
+ * work blocks with the OMS Daily Work Report core fields (work type,
+ * description, qty done, remark SKU, time) and assigned tasks.
+ */
+export async function getWorkReportForEmployee(employeeId: string, companyId: string, date: string): Promise<WorkReport> {
+  void companyId;
+  try {
+    const supabase = createServiceRoleClientUnchecked();
+    const [blocks, logsRes, tasksRes] = await Promise.all([
+      getWorkBlocksForEmployee(employeeId, date),
+      supabase
+        .from("daily_work_logs")
+        .select("id, category, description, qty_done, remark_sku, work_status, time_spent_seconds, submitted_at")
+        .eq("employee_id", employeeId)
+        .eq("log_date", date)
+        .is("deleted_at", null)
+        .order("created_at", { ascending: true })
+        .limit(200),
+      supabase
+        .from("tasks")
+        .select("id, description, category, website, status, completed_at, created_at")
+        .eq("assigned_to_employee_id", employeeId)
+        .is("deleted_at", null)
+        .limit(100),
+    ]);
+    const logs: DailyLogRow[] = (logsRes.data ?? []).map((row) => ({
+      id: row.id,
+      category: row.category,
+      description: row.description,
+      qty_done: row.qty_done,
+      remark_sku: row.remark_sku,
+      work_status: row.work_status,
+      time_spent_seconds: row.time_spent_seconds,
+      submitted_at: row.submitted_at,
+    }));
+    const tasks: TaskRow[] = (tasksRes.data ?? [])
+      .filter((t) => istDateOfIso(t.created_at) === date || istDateOfIso(t.completed_at) === date)
+      .map((t) => ({
+        id: t.id,
+        description: t.description,
+        category: t.category,
+        website: t.website,
+        status: t.status,
+        completed_at: t.completed_at,
+      }));
+    return buildWorkReport({ date, blocks, logs, tasks });
+  } catch {
+    return emptyWorkReport(date);
+  }
+}
+
+/** Company-wide summary of OMS reported work done on one date. */
+export async function getAdminWorkDoneSummary(companyId: string, date: string): Promise<AdminWorkDoneSummary> {
+  const empty = buildAdminWorkDoneSummary({ date, logs: [], employeeNames: new Map() });
+  try {
+    const supabase = createServiceRoleClientUnchecked();
+    const { data: logs, error } = await supabase
+      .from("daily_work_logs")
+      .select("id, employee_id, category, description, qty_done, remark_sku, work_status, time_spent_seconds, submitted_at")
+      .eq("company_id", companyId)
+      .eq("log_date", date)
+      .is("deleted_at", null)
+      .order("created_at", { ascending: true })
+      .limit(3000);
+    if (error || !logs?.length) return empty;
+    const employeeIds = Array.from(new Set(logs.map((l) => l.employee_id)));
+    const { data: employees } = await supabase.from("employees").select("id, name").in("id", employeeIds);
+    const names = new Map((employees ?? []).map((e) => [e.id, e.name]));
+    return buildAdminWorkDoneSummary({
+      date,
+      logs: logs.map((row) => ({
+        id: row.id,
+        employee_id: row.employee_id,
+        category: row.category,
+        description: row.description,
+        qty_done: row.qty_done,
+        remark_sku: row.remark_sku,
+        work_status: row.work_status,
+        time_spent_seconds: row.time_spent_seconds,
+        submitted_at: row.submitted_at,
+      })),
+      employeeNames: names,
+    });
+  } catch {
+    return empty;
   }
 }
 

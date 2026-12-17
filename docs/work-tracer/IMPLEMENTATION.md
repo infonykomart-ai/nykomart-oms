@@ -55,6 +55,16 @@ Existing Windows Tracker (WPF + SQLite encrypted queue)
 - Attendance page: `WorkBlocksPanel` — cards with merged category/portal/store, SKUs, active time, confidence, confirm / unassign / edit-correct, add offline work.
 - Admin Work Tracker page: today's block summary (block/confirmed/pending counts, active time, unique SKUs, output refs, blocked duplicate refs, employee-wise table).
 
+## Work Done Report — product-wise merge of tracker + OMS core fields (2026-12-17c)
+
+- `src/lib/work-tracer/work-report.ts` (pure, tested): classifies work type (new listing, listing/price/language update, photo/video edit, social post, tracking check, shipment/invoice, bill/accounts, logo/banner, room scene, ads, SEO, order, mail, meeting, quotation, etc.), extracts quantity only from `qty_done`, explicit description numbers or explicit SKU lists, and never invents a count.
+- Product entries merge desktop work blocks (folder, file, website, app, tracked active time) with OMS `daily_work_logs` (work type, description, qty done, remark SKU, reported time) and `tasks` only when the exact SKU set matches. Two groups that share only one SKU (for example `CJ-01..CJ-03` and `CJ-02`) stay separate. Auto-generated `[Work Tracker]` rows are excluded so desktop time is not reported as employee output.
+- Tracked active time and OMS reported time are shown separately, never added together. Folder/work website blocks without SKU stay in "Other work".
+- No time-proximity linking: website/app activity joins a product only when its own permitted metadata (label, file name or task) carries the SKU. Folder display names are loaded in the block rebuild and stored as evidence.
+- Assigned tasks are included only when created or completed on the report date (not every older open task).
+- Service: `getWorkReportForEmployee(employeeId, companyId, date)`, `getAdminWorkDoneSummary(companyId, date)`; API `GET /api/work-tracer/report?date=YYYY-MM-DD[&rebuild=1]`.
+- UI: `WorkDoneReportPanel` on the Attendance page (product/SKU cards with merged sources, work items, counts, tracked and reported time; other work below) and Work Done Report summary on Admin Work Tracker page.
+
 ## What is NOT implemented / verified
 
 - Windows desktop agent was NOT changed (no .NET SDK here). It already has offline SQLite queue, DPAPI, retry/idempotent sync, visible pause/stop. New contract fields (e.g. permitted business reference labels) are not emitted by the agent yet; current metadata (`website_domain`, file name, app name, duration) drives the engine.

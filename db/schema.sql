@@ -12603,7 +12603,7 @@ CREATE TABLE IF NOT EXISTS notification_policies (
   max_reminder_interval_minutes int NOT NULL DEFAULT 240
                                   CHECK (max_reminder_interval_minutes >= 5 AND max_reminder_interval_minutes <= 1440),
   quiet_hours_enforced          boolean NOT NULL DEFAULT false,
-  desktop_notifications_required boolean NOT NULL DEFAULT true,
+  desktop_notifications_required boolean NOT NULL DEFAULT false,
   updated_at                    timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT notification_policies_interval_order
     CHECK (min_reminder_interval_minutes <= max_reminder_interval_minutes)

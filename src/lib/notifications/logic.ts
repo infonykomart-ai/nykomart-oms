@@ -80,7 +80,9 @@ export const DEFAULT_NOTIFICATION_POLICY: NotificationPolicy = {
   minReminderIntervalMinutes: 15,
   maxReminderIntervalMinutes: 240,
   quietHoursEnforced: false,
-  desktopNotificationsRequired: true,
+  // Off by default: the employee's Desktop notifications switch is honored
+  // unless an admin explicitly makes desktop popups required.
+  desktopNotificationsRequired: false,
 };
 
 function bool(value: unknown, fallback: boolean): boolean {
@@ -290,6 +292,7 @@ export function truncatePreview(text: string | null | undefined, max = 160): str
 export type NotificationContentInput = {
   type: NotificationType;
   senderName?: string | null;
+  senderEmployeeId?: string | null;
   taskId?: string | null;
   taskDescription?: string | null;
   taskPriority?: string | null;
@@ -363,9 +366,9 @@ export function buildNotificationContent(input: NotificationContentInput): Notif
           : "New message";
       const from = input.conversationName ? `${sender} in ${input.conversationName}` : sender;
       const link = input.conversationId
-        ? `/dashboard/messages?group=${encodeURIComponent(input.conversationId)}`
-        : input.senderName
-          ? `/dashboard/messages?with=${encodeURIComponent(input.senderName)}`
+        ? "/dashboard/messages"
+        : input.senderEmployeeId
+          ? `/dashboard/messages?with=${encodeURIComponent(input.senderEmployeeId)}`
           : "/dashboard/messages";
       return {
         title: "NEW MESSAGE",

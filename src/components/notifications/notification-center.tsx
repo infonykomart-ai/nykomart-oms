@@ -98,13 +98,36 @@ export function NotificationCenter({
   const recent = data.notifications.slice(0, 8);
 
   function handleMarkRead(id: string) {
-    setData((prev) => ({
-      ...prev,
-      notifications: prev.notifications.map((n) =>
-        n.id === id ? { ...n, readAt: n.readAt ?? new Date().toISOString(), status: n.status === "completed" ? n.status : "read" } : n
-      ),
-      counts: { ...prev.counts, unread: Math.max(0, prev.counts.unread - 1) },
-    }));
+    setData((prev) => {
+      const target = prev.notifications.find((n) => n.id === id);
+      const wasUnread = !!target && !target.readAt && target.status !== "completed" && target.status !== "failed";
+      return {
+        ...prev,
+        notifications: prev.notifications.map((n) =>
+          n.id === id ? { ...n, readAt: n.readAt ?? new Date().toISOString(), status: n.status === "completed" ? n.status : "read" } : n
+        ),
+        counts: {
+          ...prev.counts,
+          unread: Math.max(0, prev.counts.unread - (wasUnread ? 1 : 0)),
+          unreadMessages:
+            wasUnread && target?.notificationType === "new_message"
+              ? Math.max(0, prev.counts.unreadMessages - 1)
+              : prev.counts.unreadMessages,
+          newTasks:
+            wasUnread && target?.notificationType === "new_task"
+              ? Math.max(0, prev.counts.newTasks - 1)
+              : prev.counts.newTasks,
+          pendingReminders:
+            wasUnread && target?.notificationType === "task_reminder"
+              ? Math.max(0, prev.counts.pendingReminders - 1)
+              : prev.counts.pendingReminders,
+          taskUpdates:
+            wasUnread && target?.notificationType === "task_updated"
+              ? Math.max(0, prev.counts.taskUpdates - 1)
+              : prev.counts.taskUpdates,
+        },
+      };
+    });
     startTransition(async () => {
       await markNotificationReadAction(id);
     });

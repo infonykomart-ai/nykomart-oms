@@ -162,7 +162,7 @@ export default async function NotificationsPage() {
           <form action={saveNotificationSettingsForm} className="mt-3 space-y-2 text-xs text-slate-700">
             <label className="flex items-center gap-2">
               <input type="checkbox" name="desktopEnabled" defaultChecked={settings.desktopEnabled} />
-              Desktop notifications
+              Desktop notifications (turn off to stop Windows popups; notifications stay in the Notification Center)
             </label>
             <label className="flex items-center gap-2">
               <input type="checkbox" name="messageEnabled" defaultChecked={settings.messageEnabled} />
@@ -237,7 +237,7 @@ export default async function NotificationsPage() {
               </label>
               <label className="flex items-center gap-2">
                 <input type="checkbox" name="desktopNotificationsRequired" defaultChecked={policy.desktopNotificationsRequired} />
-                Desktop notifications required
+                Desktop notifications required (overrides employee OFF)
               </label>
               <label className="flex items-center gap-2">
                 <input type="checkbox" name="quietHoursEnforced" defaultChecked={policy.quietHoursEnforced} />
