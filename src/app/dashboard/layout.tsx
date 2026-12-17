@@ -31,6 +31,7 @@ import { PageViewTracker } from "@/components/activity/page-view-tracker";
 // visible. Mounted here for the same reason as the page-view beacon: no page
 // needs its own session code.
 import { WorkSessionHeartbeat } from "@/components/attendance/work-session-heartbeat";
+import { getNotificationCenterData } from "@/lib/notifications/service";
 
 // 2026-12-10 — the free Vercel plan ran out of CPU. This layout runs on EVERY
 // dashboard page, and five of its reads are the same answer for everyone (or
@@ -177,6 +178,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
     { count: pendingLeaveCount },
     { count: onLeaveTodayCount },
     { data: onLeaveTodayRows },
+    notificationCenter,
   ] =
     await Promise.all([
       getCachedCompanies(employee.companyIds).catch((err) => {
@@ -371,6 +373,13 @@ export default async function DashboardLayout({ children }: { children: ReactNod
               }
             )
         : { data: [] as { employee_id: string }[] },
+      getNotificationCenterData(employee.id).catch((err) => {
+        console.error("[dashboard/layout] notificationCenter failed", err);
+        return {
+          notifications: [],
+          counts: { unread: 0, unreadMessages: 0, newTasks: 0, pendingReminders: 0, taskUpdates: 0 },
+        };
+      }),
     ]);
 
   const currentCompany = (companies ?? []).find((c) => c.id === employee.currentCompanyId);
@@ -453,6 +462,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
                       myPhotoUrl={employee.photoUrl}
                       unreadMessageCount={unreadMessageCount ?? 0}
                       notificationItems={notificationItems}
+                      notificationCenter={notificationCenter}
                     />
                   )}
                   {/* 2026-09-13 (#1) — module tab strip: every module you

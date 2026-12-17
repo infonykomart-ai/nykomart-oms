@@ -1,7 +1,9 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Windows;
 using NYKOMART.Tracker.App.Services;
+using NYKOMART.Tracker.Core.Models;
 
 namespace NYKOMART.Tracker.App;
 
@@ -13,6 +15,7 @@ public partial class App : System.Windows.Application
     private MainWindow? _mainWindow;
     private System.Windows.Forms.NotifyIcon? _tray;
     private UpdateService? _updateService;
+    private EmployeeNotification? _lastPopupNotification;
     private bool _exiting;
 
     public TrackingCoordinator Coordinator => _coordinator!;
@@ -31,6 +34,7 @@ public partial class App : System.Windows.Application
         }
 
         _coordinator = new TrackingCoordinator();
+        _coordinator.NotificationReceived += OnNotificationReceived;
         _mainWindow = new NYKOMART.Tracker.App.MainWindow(_coordinator, new SessionStore());
         this.MainWindow = _mainWindow;
         SetupTray();
@@ -105,6 +109,67 @@ public partial class App : System.Windows.Application
         menu.Items.Add("Exit", null, (_, _) => ExitApplication());
         _tray.ContextMenuStrip = menu;
         _tray.DoubleClick += (_, _) => ShowMainWindow();
+        _tray.BalloonTipClicked += (_, _) => OnBalloonTipClicked();
+    }
+
+    private void OnNotificationReceived(EmployeeNotification notification)
+    {
+        _mainWindow?.Dispatcher.BeginInvoke(new Action(() => ShowNotificationPopup(notification)));
+    }
+
+    /// <summary>
+    /// Windows native tray notification. Works while the app is in the
+    /// background and the OMS browser is minimized or closed. If Windows
+    /// Focus Assist suppresses it, the notification stays in the OMS
+    /// notification center and the desktop Notifications tab.
+    /// </summary>
+    private void ShowNotificationPopup(EmployeeNotification notification)
+    {
+        if (_tray is null) return;
+        _lastPopupNotification = notification;
+        var settings = _coordinator?.NotificationPrefs;
+        var body = settings is { PreviewEnabled: false }
+            ? "Open OMS to view this notification."
+            : notification.Body;
+        body = (body ?? string.Empty).Replace("\r", "").Replace("\n", " — ");
+        if (body.Length > 250) body = body[..247] + "...";
+        var title = notification.Title ?? "NYKOMART";
+        if (title.Length > 63) title = title[..63];
+        try
+        {
+            _tray.ShowBalloonTip(10000, title, body, System.Windows.Forms.ToolTipIcon.Info);
+        }
+        catch
+        {
+            // Windows may suppress notifications (Focus Assist / disabled).
+        }
+        _ = _coordinator?.ReportNotificationActionAsync(notification.Id, "displayed");
+    }
+
+    private void OnBalloonTipClicked()
+    {
+        var notification = _lastPopupNotification;
+        if (notification is null) return;
+        OpenNotificationLink(notification);
+        _ = _coordinator?.ReportNotificationActionAsync(notification.Id, "read");
+    }
+
+    private void OpenNotificationLink(EmployeeNotification notification)
+    {
+        var baseUrl = _coordinator?.Session?.BaseUrl;
+        if (string.IsNullOrWhiteSpace(baseUrl)) return;
+        var link = string.IsNullOrWhiteSpace(notification.LinkUrl) ? "/dashboard/notifications" : notification.LinkUrl!;
+        var url = link.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+            ? link
+            : baseUrl.TrimEnd('/') + (link.StartsWith("/") ? link : "/" + link);
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch
+        {
+            // Browser launch failure must not break the notification loop.
+        }
     }
 
     public UpdateService UpdateServiceForWindow(MainWindow window) => _updateService ?? new UpdateService();

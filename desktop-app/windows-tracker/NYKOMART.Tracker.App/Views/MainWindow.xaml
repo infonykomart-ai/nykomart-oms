@@ -165,6 +165,22 @@
                     </ScrollViewer>
                 </TabItem>
 
+                <TabItem Header="Notifications">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12">
+                        <StackPanel>
+                            <TextBlock x:Name="NotificationStatusText" FontWeight="SemiBold" Foreground="#334155" Text="Notifications: not connected." />
+                            <TextBlock Margin="0,4,0,8" Foreground="#64748B" FontSize="11" TextWrapping="Wrap"
+                                       Text="New messages, assigned tasks, task updates and hourly reminders appear as Windows notifications while this app is running, even when the OMS browser is minimized or closed. Clicking a notification opens the related task or message." />
+                            <ListBox x:Name="NotificationsList" Height="300" Background="White" BorderBrush="#E2E8F0" />
+                            <StackPanel Margin="0,10,0,0" Orientation="Horizontal">
+                                <Button x:Name="AckNotificationButton" Content="Acknowledge" Width="120" Height="32" Margin="0,0,8,0" Click="AckNotificationButton_Click" />
+                                <Button x:Name="ReadNotificationButton" Content="Mark read" Width="110" Height="32" Margin="0,0,8,0" Click="ReadNotificationButton_Click" />
+                                <Button x:Name="OpenNotificationButton" Content="Open in OMS" Width="120" Height="32" Click="OpenNotificationButton_Click" />
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
                 <TabItem Header="Sync &amp; Settings">
                     <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12">
                         <StackPanel MaxWidth="720" HorizontalAlignment="Left">

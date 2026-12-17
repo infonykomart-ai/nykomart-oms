@@ -1,0 +1,51 @@
+# Hourly task reminder scheduler (2026-12-17b).
+#
+# Calls /api/cron/task-reminders every 5 minutes. The database function
+# claim_due_task_reminders() creates at most one reminder per incomplete task
+# per configured interval (default 60 minutes), checks task status atomically,
+# stops for Done/Cancelled/deleted tasks and respects quiet hours.
+#
+# WHY GITHUB ACTIONS: vercel.json keeps the same route on a daily schedule so
+# the Hobby plan accepts the deployment. This workflow is the 5-minute clock;
+# the Vercel cron is the once-a-day safety net if Actions is paused.
+#
+# REQUIRED repository secret:
+#   CRON_SECRET      the same value as the deployment's CRON_SECRET env var
+# OPTIONAL repository secret:
+#   BACKUP_APP_URL   defaults to https://www.nykoinfotech.com
+name: Task Reminders
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reminders:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger task reminders
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          BACKUP_APP_URL: ${{ secrets.BACKUP_APP_URL }}
+        run: |
+          set -euo pipefail
+          base="${BACKUP_APP_URL:-https://www.nykoinfotech.com}"
+          base="${base%/}"
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "::error::CRON_SECRET is not set. Add it under Settings -> Secrets and variables -> Actions, using the same value as the deployment's CRON_SECRET."
+            exit 1
+          fi
+          echo "Claiming reminders via ${base}/api/cron/task-reminders"
+          status=$(curl -sS --max-time 60 -o response.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "${base}/api/cron/task-reminders")
+          cat response.json || true
+          if [ "$status" != "200" ]; then
+            echo "::error::Task reminder run failed with HTTP ${status} — see the response above."
+            exit 1
+          fi

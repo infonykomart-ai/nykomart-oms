@@ -62,3 +62,15 @@ Existing Windows Tracker (WPF + SQLite encrypted queue)
 - Admin filters/exports (CSV/Excel/PDF) for work blocks, manager dashboard, rule-approval UI and proposal approval workflow are not built. Learning service returns proposals; approval is available as pure functions, no admin screen yet.
 - Duplicate detection is deterministic exact identity-key based; "probable duplicate" is defined in types but not scored by fuzzy matching yet.
 - No live migration run, no live booking/desktop sync test, no end-to-end UI browser test in this environment.
+
+## Real-Time Employee Notifications + Hourly Task Reminders (2026-12-17b)
+
+- Migration: `db/2026-12-17b-employee-notifications.sql` (rollback in `db/rollback/2026-12-17b-employee-notifications-down.sql`), folded into `db/schema.sql`, probe added, manifest regenerated (195 entries).
+- Tables: `employee_notifications`, `notification_deliveries`, `notification_settings`, `notification_policies`; RPC `claim_due_task_reminders(p_limit)`.
+- Pure rules: `src/lib/notifications/logic.ts` (quiet hours/timezone, reminder eligibility, interval bounds, monotonic status transitions, popup content, idempotency keys, reconnect flood guard). Tests: `src/lib/notifications/notifications.test.ts`.
+- Service: `src/lib/notifications/service.ts` (stored notifications, delivery/display/ack/read trail, settings, admin policy, reminder claim, manager delivery summary). Tolerates the migration not being run yet.
+- Hooks: task assign/update/done/cancel/delete and direct/group messages create notifications; marking a conversation read marks related message notifications read; task completion/cancellation/deletion stops future reminders.
+- APIs: `GET/POST /api/desktop/notifications` (device-authenticated), `GET /api/desktop/notifications/stream` (SSE, 25s window), `GET /api/notifications` (OMS session), `GET /api/cron/task-reminders` (CRON_SECRET). Workflow `.github/workflows/task-reminders.yml` runs every 5 minutes; `vercel.json` has a daily fallback.
+- OMS UI: header bell replaced by `NotificationCenter` (unread messages/new tasks/pending reminders/task updates, Open/Mark Read/Mark All Read/View All, existing staff alerts kept); `/dashboard/notifications` page with full list, settings and admin policy + delivery summary.
+- Existing Windows desktop app (`desktop-app/windows-tracker`): device-authenticated notification poll every 5 seconds independent of tracking state; Windows tray balloon popup (`NotifyIcon.ShowBalloonTip`) with click-through to the task/message URL; delivered/displayed/acknowledged/read sync; new Notifications tab with Acknowledge / Mark read / Open in OMS; preview setting respected.
+- Not verified here: .NET SDK is not installed on this machine, so the Windows app was not compiled or run; real Windows popup/Focus Assist/Excel-background tests and live Supabase migration execution remain pending.

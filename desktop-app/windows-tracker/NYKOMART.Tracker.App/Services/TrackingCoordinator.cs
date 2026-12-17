@@ -38,6 +38,10 @@ public sealed class TrackingCoordinator : IDisposable
     private Task? _foregroundLoop;
     private Task? _heartbeatLoop;
     private Task? _syncLoop;
+    private CancellationTokenSource? _notificationCts;
+    private Task? _notificationLoop;
+    private readonly HashSet<string> _seenNotificationIds = new();
+    private readonly List<EmployeeNotification> _notifications = new();
 
     private DateTimeOffset? _activeStart;
     private DateTimeOffset? _idleStart;
@@ -58,14 +62,24 @@ public sealed class TrackingCoordinator : IDisposable
     public bool RemoteBlocked { get; private set; }
     public int PendingCount => _queue.PendingEventCount + _queue.PendingIntervalCount;
     public string AppVersion => UpdateService.CurrentVersionText;
+    public NotificationSettings? NotificationPrefs { get; private set; }
+    public string NotificationStatusText { get; private set; } = "Notifications: not connected.";
 
     public IReadOnlyList<string> RecentActivity
     {
         get { lock (_gate) return _recentActivity.ToList(); }
     }
 
+    public IReadOnlyList<EmployeeNotification> Notifications
+    {
+        get { lock (_gate) return _notifications.ToList(); }
+    }
+
     /// <summary>Raised from background threads; UI must marshal to its dispatcher.</summary>
     public event Action? StateChanged;
+
+    /// <summary>Raised for each new actionable notification (background thread).</summary>
+    public event Action<EmployeeNotification>? NotificationReceived;
 
     public TrackingCoordinator(
         IDesktopApiClient? api = null,
@@ -99,6 +113,7 @@ public sealed class TrackingCoordinator : IDisposable
         RemoteBlocked = false;
         LastError = null;
         SyncStatusText = "Registered. Waiting for consent.";
+        StartNotificationLoop();
         Notify();
         return session;
     }
@@ -112,6 +127,7 @@ public sealed class TrackingCoordinator : IDisposable
         _api.BaseUrl = session.BaseUrl;
         _api.DeviceToken = session.DeviceToken;
         _queue.Initialize();
+        StartNotificationLoop();
         try
         {
             Config = await _api.GetConfigAsync();
@@ -337,6 +353,7 @@ public sealed class TrackingCoordinator : IDisposable
         if (Session is null) return;
         await _api.RevokeAsync(Session.DeviceId);
         await StopInternalAsync();
+        StopNotificationLoop();
         RemoteBlocked = true;
         SyncStatusText = "Device revoked. Tracking stopped.";
         Notify();
@@ -345,9 +362,12 @@ public sealed class TrackingCoordinator : IDisposable
     public async Task SignOutAsync()
     {
         await StopInternalAsync();
+        StopNotificationLoop();
         Session = null;
         Config = null;
         TodayActivity = null;
+        NotificationPrefs = null;
+        NotificationStatusText = "Notifications: not connected.";
         RemoteBlocked = false;
         LastError = null;
         _api.DeviceToken = null;
@@ -375,6 +395,118 @@ public sealed class TrackingCoordinator : IDisposable
         {
             // Keep the last snapshot while offline.
         }
+    }
+
+    private void StartNotificationLoop()
+    {
+        lock (_gate)
+        {
+            if (_notificationLoop is not null && !_notificationLoop.IsCompleted) return;
+            _notificationCts?.Cancel();
+            _notificationCts = new CancellationTokenSource();
+            var ct = _notificationCts.Token;
+            _notificationLoop = Task.Run(() => NotificationLoopAsync(ct), ct);
+        }
+    }
+
+    private void StopNotificationLoop()
+    {
+        CancellationTokenSource? cts;
+        lock (_gate)
+        {
+            cts = _notificationCts;
+            _notificationCts = null;
+            _notificationLoop = null;
+            _seenNotificationIds.Clear();
+            _notifications.Clear();
+        }
+        try { cts?.Cancel(); } catch { /* ignore */ }
+        cts?.Dispose();
+    }
+
+    /// <summary>
+    /// Polls the authenticated device notification endpoint every 5 seconds.
+    /// Runs independently of tracking state, so popups still arrive while the
+    /// employee is in Excel or the OMS browser is minimized/closed.
+    /// </summary>
+    private async Task NotificationLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var response = await _api.GetNotificationsAsync(ct);
+                var fresh = new List<EmployeeNotification>();
+                lock (_gate)
+                {
+                    NotificationPrefs = response.Settings;
+                    _notifications.Clear();
+                    _notifications.AddRange(response.Notifications);
+                    foreach (var n in response.Notifications)
+                    {
+                        if (_seenNotificationIds.Add(n.Id)) fresh.Add(n);
+                    }
+                }
+                NotificationStatusText = response.Notifications.Count > 0
+                    ? $"Notifications: {response.Notifications.Count} pending · checked {DateTime.Now:HH:mm:ss}"
+                    : $"Notifications: connected · checked {DateTime.Now:HH:mm:ss}";
+                Notify();
+
+                // Cap popups per poll so a reconnect never floods the desktop.
+                foreach (var n in fresh.OrderByDescending(x => x.CreatedAt).Take(3))
+                {
+                    try { NotificationReceived?.Invoke(n); } catch { /* UI listener must not break polling */ }
+                }
+                foreach (var n in fresh)
+                {
+                    try { await _api.SendNotificationActionAsync(n.Id, "delivered", ct); } catch { /* retried by server state */ }
+                }
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
+            catch (OperationCanceledException) { break; }
+            catch (DesktopApiException ex) when (ex.StatusCode == 401 || ex.StatusCode == 403)
+            {
+                NotificationStatusText = "Notifications: device blocked or revoked.";
+                Notify();
+                try { await Task.Delay(TimeSpan.FromSeconds(30), ct); } catch (OperationCanceledException) { break; }
+            }
+            catch (Exception)
+            {
+                NotificationStatusText = "Notifications: offline — will retry.";
+                Notify();
+                try { await Task.Delay(TimeSpan.FromSeconds(10), ct); } catch (OperationCanceledException) { break; }
+            }
+        }
+    }
+
+    public async Task RefreshNotificationsAsync()
+    {
+        if (Session is null) return;
+        try
+        {
+            var response = await _api.GetNotificationsAsync();
+            lock (_gate)
+            {
+                NotificationPrefs = response.Settings;
+                _notifications.Clear();
+                _notifications.AddRange(response.Notifications);
+                foreach (var n in response.Notifications) _seenNotificationIds.Add(n.Id);
+            }
+            NotificationStatusText = response.Notifications.Count > 0
+                ? $"Notifications: {response.Notifications.Count} pending · checked {DateTime.Now:HH:mm:ss}"
+                : $"Notifications: connected · checked {DateTime.Now:HH:mm:ss}";
+            Notify();
+        }
+        catch
+        {
+            // Keep the last snapshot while offline.
+        }
+    }
+
+    public async Task ReportNotificationActionAsync(string notificationId, string action)
+    {
+        try { await _api.SendNotificationActionAsync(notificationId, action); }
+        catch { /* server state stays actionable and retries on reconnect */ }
     }
 
     private void StartLoopsLocked()
@@ -709,5 +841,7 @@ public sealed class TrackingCoordinator : IDisposable
         _folders.Dispose();
         try { _loopCts?.Cancel(); } catch { /* ignore */ }
         _loopCts?.Dispose();
+        try { _notificationCts?.Cancel(); } catch { /* ignore */ }
+        _notificationCts?.Dispose();
     }
 }

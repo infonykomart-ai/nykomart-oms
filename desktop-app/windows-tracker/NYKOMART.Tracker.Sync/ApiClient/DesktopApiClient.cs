@@ -77,6 +77,15 @@ public sealed class DesktopApiClient : IDesktopApiClient
             new { applications = applications.Select(a => new { name = a.Name, executable = a.Executable }).ToList() },
             includeToken: true, ct);
 
+    public Task<NotificationsResponse> GetNotificationsAsync(CancellationToken ct = default) =>
+        SendAsync<NotificationsResponse>(HttpMethod.Get, "/api/desktop/notifications", null, includeToken: true, ct);
+
+    public async Task SendNotificationActionAsync(string notificationId, string action, CancellationToken ct = default)
+    {
+        await SendAsync<JsonElement>(HttpMethod.Post, "/api/desktop/notifications",
+            new { notificationId, action }, includeToken: true, ct);
+    }
+
     private async Task<T> SendAsync<T>(HttpMethod method, string path, object? body, bool includeToken, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(BaseUrl)) throw new InvalidOperationException("Server URL is not set.");

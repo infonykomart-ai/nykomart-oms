@@ -16,6 +16,7 @@ import { revalidatePath } from "next/cache";
 import { randomUUID } from "node:crypto";
 import { getAuthedEmployee } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
+import { createMessageNotification, markMessageNotificationsRead } from "@/lib/notifications/service";
 
 const ATTACHMENT_BUCKET = "message-attachments";
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // keep in sync with direct_messages/actions.ts + next.config.ts
@@ -138,6 +139,25 @@ export async function sendGroupMessage(conversationId: string, formData: FormDat
   // only ever being set on the RECIPIENT's copy.
   await supabase.from("conversation_members").update({ last_read_at: new Date().toISOString() }).eq("conversation_id", conversationId).eq("employee_id", employee.id);
 
+  const [{ data: conversation }, { data: members }] = await Promise.all([
+    supabase.from("conversations").select("name").eq("id", conversationId).maybeSingle(),
+    supabase.from("conversation_members").select("employee_id").eq("conversation_id", conversationId).neq("employee_id", employee.id),
+  ]);
+  const conversationName = conversation?.name ?? "Group";
+  for (const member of members ?? []) {
+    await createMessageNotification({
+      companyId: employee.currentCompanyId,
+      employeeId: member.employee_id,
+      senderEmployeeId: employee.id,
+      senderName: employee.name,
+      messageId: data.id,
+      body: data.body,
+      hasAttachment: !!data.attachment_name,
+      conversationId,
+      conversationName,
+    });
+  }
+
   revalidatePath("/dashboard");
   return { error: null, message: data };
 }
@@ -151,6 +171,7 @@ export async function markGroupConversationRead(conversationId: string): Promise
     .eq("conversation_id", conversationId)
     .eq("employee_id", employee.id);
   if (error) return { error: error.message };
+  await markMessageNotificationsRead(employee.id, { conversationId });
   revalidatePath("/dashboard");
   return { error: null };
 }

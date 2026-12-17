@@ -1645,6 +1645,19 @@ export async function probeMigrations(
         { name: "portal_mappings table", promise: hasColumn(client, "portal_mappings", "domain_pattern") },
         { name: "time_calculation_records table", promise: hasColumn(client, "time_calculation_records", "active_seconds") },
       ]),
+
+    // 2026-12-17b — real-time employee notifications + hourly task reminders.
+    // Until this file is run, messages/tasks still save normally but no
+    // stored notifications or desktop popups are created and the reminder
+    // scheduler skips safely.
+    probe("db/2026-12-17b-employee-notifications.sql", "Employee notifications + hourly task reminders",
+      "No stored notifications, desktop popups, notification center entries or hourly task reminders are created; the app keeps working with its older message/task flows only.",
+      [
+        { name: "employee_notifications table", promise: hasColumn(client, "employee_notifications", "idempotency_key") },
+        { name: "notification_deliveries table", promise: hasColumn(client, "notification_deliveries", "device_id") },
+        { name: "notification_settings table", promise: hasColumn(client, "notification_settings", "reminder_interval_minutes") },
+        { name: "notification_policies table", promise: hasColumn(client, "notification_policies", "mandatory_task_reminders") },
+      ]),
   ]);
 }
 
