@@ -182,6 +182,39 @@ export type DailyLogInput = {
  * client-supplied employee_id), so one login can never edit another
  * employee's report even if the row id were somehow guessed.
  */
+/**
+ * Finds an identical unsubmitted draft row for the same employee/date/content.
+ * A retried auto-save (debounce + pagehide flush, stale tab, double click)
+ * updates this row instead of inserting another copy.
+ */
+async function findDuplicateDraftRow(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  employeeId: string,
+  row: {
+    log_date: string;
+    category: string | null;
+    description: string;
+    qty_done: string | null;
+    remark_sku: string | null;
+    time_spent_seconds: number;
+  }
+): Promise<{ id: string; updated_at: string } | null> {
+  let query = supabase
+    .from("daily_work_logs")
+    .select("id, updated_at")
+    .eq("employee_id", employeeId)
+    .eq("log_date", row.log_date)
+    .eq("description", row.description)
+    .eq("time_spent_seconds", row.time_spent_seconds)
+    .is("submitted_at", null);
+  query = row.category == null ? query.is("category", null) : query.eq("category", row.category);
+  query = row.qty_done == null ? query.is("qty_done", null) : query.eq("qty_done", row.qty_done);
+  query = row.remark_sku == null ? query.is("remark_sku", null) : query.eq("remark_sku", row.remark_sku);
+  const { data, error } = await query.limit(1).maybeSingle();
+  if (error || !data) return null;
+  return data;
+}
+
 export async function upsertDailyLog(input: DailyLogInput): Promise<{
   error: string | null;
   id: string | null;
@@ -262,6 +295,23 @@ export async function upsertDailyLog(input: DailyLogInput): Promise<{
     return { error: null, id: data.id, updatedAt: data.updated_at };
   }
 
+  // A repeated auto-save without an id must update the same draft row, not
+  // create a duplicate copy (the report would otherwise count it again).
+  const duplicate = await findDuplicateDraftRow(supabase, employee.id, row);
+  if (duplicate) {
+    const { data, error } = await supabase
+      .from("daily_work_logs")
+      .update(row)
+      .eq("id", duplicate.id)
+      .eq("employee_id", employee.id)
+      .is("submitted_at", null)
+      .select("id, updated_at")
+      .single();
+    if (!error && data) {
+      revalidatePath("/dashboard/attendance");
+      return { error: null, id: data.id, updatedAt: data.updated_at };
+    }
+  }
   const { data, error } = await supabase.from("daily_work_logs").insert(row).select("id, updated_at").single();
   if (error) return { error: error.message, id: null, updatedAt: null };
   revalidatePath("/dashboard/attendance");
@@ -465,6 +515,24 @@ export async function saveAndSubmitDailyLog(input: DailyLogInput): Promise<{
     return { error: null, id: data.id, submittedAt: data.submitted_at };
   }
 
+  // A click that retries before the first save returned must finalize the
+  // same identical draft row, not create a second copy.
+  const duplicate = await findDuplicateDraftRow(supabase, employee.id, row);
+  if (duplicate) {
+    const { data, error } = await supabase
+      .from("daily_work_logs")
+      .update(row)
+      .eq("id", duplicate.id)
+      .eq("employee_id", employee.id)
+      .is("submitted_at", null)
+      .select("id, submitted_at")
+      .single();
+    if (!error && data) {
+      revalidatePath("/dashboard/attendance");
+      revalidatePath("/dashboard/attendance/admin");
+      return { error: null, id: data.id, submittedAt: data.submitted_at };
+    }
+  }
   const { data, error } = await supabase.from("daily_work_logs").insert(row).select("id, submitted_at").single();
   if (error) return { error: error.message, id: null, submittedAt: null };
   revalidatePath("/dashboard/attendance");

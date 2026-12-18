@@ -237,6 +237,11 @@ export function DailyReportForm({
   // .is("submitted_at", null) guard.
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const debounceTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  // One save at a time per row: two overlapping saves with an empty id used to
+  // insert two copies of the same daily report row.
+  const inFlightSaves = useRef<Record<string, boolean>>({});
+  const queuedSaves = useRef<Record<string, boolean>>({});
+  const savePromises = useRef<Record<string, Promise<string | null> | undefined>>({});
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
@@ -266,57 +271,80 @@ export function DailyReportForm({
   async function saveRow(clientId: string): Promise<string | null> {
     const row = rowsRef.current.find((r) => r.clientId === clientId);
     if (!row || row.submittedAt || !row.description.trim()) return row?.id ?? null; // nothing worth saving yet, or already finalized
+    if (inFlightSaves.current[clientId]) {
+      // A save is already running for this row: run one more save after it.
+      queuedSaves.current[clientId] = true;
+      return savePromises.current[clientId] ?? row.id ?? null;
+    }
     if (debounceTimers.current[clientId]) {
       clearTimeout(debounceTimers.current[clientId]);
       delete debounceTimers.current[clientId];
     }
-    setSavingIds((prev) => new Set(prev).add(clientId));
-    const estimatedTotal = hmToMinutes(row.estimatedHours, row.estimatedMinutes);
-    const consumedTotal = hmToMinutes(row.consumedHours, row.consumedMinutes);
-    const result = await upsertDailyLog({
-      id: row.id ?? undefined,
-      logDate: row.logDate,
-      category: row.category,
-      description: row.description,
-      targetQty: row.targetQty,
-      qtyDone: row.qtyDone,
-      workStatus: row.workStatus,
-      remarkSku: row.remarkSku,
-      estimatedTimeMinutes: estimatedTotal ? String(estimatedTotal) : "",
-      timeSpentMinutes: consumedTotal ? String(consumedTotal) : "",
-      priority: row.priority,
-    });
-    setSavingIds((prev) => {
-      const next = new Set(prev);
-      next.delete(clientId);
-      return next;
-    });
-    if (result.id) {
-      setRows((prev) =>
-        prev.map((r) =>
-          r.clientId === clientId
-            ? {
-                ...r,
-                id: result.id,
-                serverUpdatedAt: result.updatedAt,
-                // 2026-12-10 — a save that hit an already-submitted row (stale
-                // tab) comes back with its real submitted_at; show the
-                // read-only card instead of leaving the editable form up.
-                submittedAt: result.submittedAt ?? r.submittedAt,
-              }
-            : r
-        )
-      );
-      setRowErrors((prev) => {
-        if (!(clientId in prev)) return prev;
-        const next = { ...prev };
-        delete next[clientId];
+    inFlightSaves.current[clientId] = true;
+    const run = (async () => {
+      setSavingIds((prev) => new Set(prev).add(clientId));
+      const estimatedTotal = hmToMinutes(row.estimatedHours, row.estimatedMinutes);
+      const consumedTotal = hmToMinutes(row.consumedHours, row.consumedMinutes);
+      const result = await upsertDailyLog({
+        id: row.id ?? undefined,
+        logDate: row.logDate,
+        category: row.category,
+        description: row.description,
+        targetQty: row.targetQty,
+        qtyDone: row.qtyDone,
+        workStatus: row.workStatus,
+        remarkSku: row.remarkSku,
+        estimatedTimeMinutes: estimatedTotal ? String(estimatedTotal) : "",
+        timeSpentMinutes: consumedTotal ? String(consumedTotal) : "",
+        priority: row.priority,
+      });
+      setSavingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(clientId);
         return next;
       });
-    } else if (result.error) {
-      setRowErrors((prev) => ({ ...prev, [clientId]: result.error as string }));
+      if (result.id) {
+        // Keep the ref current so the next queued save uses the saved id.
+        rowsRef.current = rowsRef.current.map((r) =>
+          r.clientId === clientId ? { ...r, id: result.id } : r
+        );
+        setRows((prev) =>
+          prev.map((r) =>
+            r.clientId === clientId
+              ? {
+                  ...r,
+                  id: result.id,
+                  serverUpdatedAt: result.updatedAt,
+                  // 2026-12-10 — a save that hit an already-submitted row (stale
+                  // tab) comes back with its real submitted_at; show the
+                  // read-only card instead of leaving the editable form up.
+                  submittedAt: result.submittedAt ?? r.submittedAt,
+                }
+              : r
+          )
+        );
+        setRowErrors((prev) => {
+          if (!(clientId in prev)) return prev;
+          const next = { ...prev };
+          delete next[clientId];
+          return next;
+        });
+      } else if (result.error) {
+        setRowErrors((prev) => ({ ...prev, [clientId]: result.error as string }));
+      }
+      return result.id;
+    })();
+    savePromises.current[clientId] = run;
+    try {
+      return await run;
+    } finally {
+      inFlightSaves.current[clientId] = false;
+      savePromises.current[clientId] = undefined;
+      if (queuedSaves.current[clientId]) {
+        queuedSaves.current[clientId] = false;
+        void saveRow(clientId);
+      }
     }
-    return result.id;
   }
 
   async function removeRow(clientId: string) {
@@ -330,6 +358,10 @@ export function DailyReportForm({
   }
 
   async function handleSubmit(clientId: string) {
+    // Wait for an in-flight auto-save so it cannot insert a second copy beside
+    // this submit; the saved id is then already on the row.
+    const inflight = savePromises.current[clientId];
+    if (inflight) await inflight.catch(() => null);
     const row = rowsRef.current.find((r) => r.clientId === clientId);
     if (!row || !row.description.trim()) return; // nothing to submit
     // 2026-08-24 — "submit button single click me work karna chahiye bahut
