@@ -1,14 +1,13 @@
-# Courier tracking poll, every 30 minutes (2026-12-18).
+# Courier tracking poll — BACKUP clock (2026-12-18).
 #
-# Calls /api/cron/poll-fedex-tracking with the same CRON_SECRET bearer the
-# other cron routes use. The route now polls every pending AWB across FedEx,
-# Aramex, DHL, UPS, Delhivery, Shipglobal and OnPoint.
+# The primary clock is now the Vercel Pro cron in vercel.json: it calls
+# /api/cron/poll-fedex-tracking every 15 minutes and fires on time. Vercel
+# Pro allows sub-daily crons, unlike Hobby (which silently blocks deploys
+# with a sub-daily cron).
 #
-# WHY GITHUB ACTIONS: vercel.json keeps the route on a daily schedule (the
-# Vercel Hobby plan only accepts daily crons), so this workflow is the
-# frequent clock and the Vercel cron is the once-a-day safety net.
-# Safe to overlap: a second run sees the same pending rows and applies the
-# same idempotent status updates.
+# This workflow stays as an hourly backup in case the Vercel cron is paused
+# or missing a run. Safe to overlap: a second run sees the same pending rows
+# and applies the same idempotent status updates.
 #
 # REQUIRED repository secret:
 #   TRACKING_CRON_SECRET  same value as the deployment's TRACKING_CRON_SECRET env var
@@ -19,7 +18,7 @@ name: Tracking Poll
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "0 * * * *"
   workflow_dispatch:
 
 permissions:

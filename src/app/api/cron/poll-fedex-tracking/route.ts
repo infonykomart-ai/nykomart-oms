@@ -88,11 +88,18 @@ export async function GET(req: NextRequest) {
   // Daily digests LAST, after every courier has had its turn: a slow Telegram
   // call must never delay tracking, and a digest error must never mark the
   // tracking run as failed (a scheduler retry would re-poll everything).
-  // The 30-minute GitHub tracking workflow passes ?digests=off: digests only
-  // need to go out once a day (the Vercel cron), and running them after every
-  // poll pushed the shared 60s function past its limit.
-  const skipDigests = req.nextUrl.searchParams.get("digests") === "off";
-  if (!skipDigests && String(process.env.TRACKING_DIGESTS ?? "").toLowerCase() !== "off") {
+  // 2026-12-18 — the Vercel Pro cron now calls this route every 15 minutes
+  // (vercel.json), so digests run only on the first run of the 03:00 UTC
+  // (08:30 IST) slot. Every other run skips digests so the poll finishes
+  // inside the function's 60s limit. ?digests=off (GitHub backup workflow)
+  // still forces them off.
+  const now = new Date();
+  const isDailyDigestSlot = now.getUTCHours() === 3 && now.getUTCMinutes() < 15;
+  const skipDigests =
+    req.nextUrl.searchParams.get("digests") === "off" ||
+    !isDailyDigestSlot ||
+    String(process.env.TRACKING_DIGESTS ?? "").toLowerCase() === "off";
+  if (!skipDigests) {
     const digests: Record<string, unknown> = {};
     try {
       const leave = await runLeaveDigest(supabase);
