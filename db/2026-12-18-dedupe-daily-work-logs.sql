@@ -9,8 +9,10 @@
 --   * Submitted reports (submitted_at IS NOT NULL) are never touched.
 --   * A row is deleted only when every content field matches the kept row:
 --     category, description, qty_done, remark_sku, work_status, target_qty,
---     estimated_time_minutes, time_spent_seconds, priority, carried_from_log_id.
---   * Rows referenced by another row (carried_from_log_id) are never deleted.
+--     estimated_time_minutes, time_spent_seconds, priority.
+--   * Rows referenced by another row (carried_from_log_id) are never deleted in
+--     that pass. Run the DELETE block again if the first pass leaves duplicates
+--     that point to a deleted carried-forward copy.
 --   * Related daily_work_log_edits rows cascade with the deleted copy.
 --   * Run the PREVIEW first. Then run the DELETE block and check the counts.
 --
@@ -41,8 +43,7 @@ WITH ranked AS (
         target_qty,
         estimated_time_minutes,
         time_spent_seconds,
-        priority,
-        carried_from_log_id
+        priority
       ORDER BY created_at ASC, id ASC
     ) AS rn
   FROM daily_work_logs
@@ -77,8 +78,7 @@ WITH ranked AS (
         target_qty,
         estimated_time_minutes,
         time_spent_seconds,
-        priority,
-        carried_from_log_id
+        priority
       ORDER BY created_at ASC, id ASC
     ) AS rn
   FROM daily_work_logs
@@ -108,8 +108,7 @@ WHERE rn > 1;
 --         target_qty,
 --         estimated_time_minutes,
 --         time_spent_seconds,
---         priority,
---         carried_from_log_id
+--         priority
 --       ORDER BY created_at ASC, id ASC
 --     ) AS rn
 --   FROM daily_work_logs
@@ -136,7 +135,7 @@ WHERE rn > 1;
 --     row_number() OVER (
 --       PARTITION BY employee_id, log_date, category, description, qty_done,
 --         remark_sku, work_status, target_qty, estimated_time_minutes,
---         time_spent_seconds, priority, carried_from_log_id
+--         time_spent_seconds, priority
 --       ORDER BY created_at ASC, id ASC
 --     ) AS rn
 --   FROM daily_work_logs
