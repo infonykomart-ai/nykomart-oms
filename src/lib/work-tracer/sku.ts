@@ -118,10 +118,6 @@ export function extractSkuRanges(text: string): SkuRange[] {
       out.push({ prefix, start, end, suffix, skus: [], valid: false, error: "Range prefix mismatch." });
       continue;
     }
-    if (suffix !== endSuffix) {
-      out.push({ prefix, start, end, suffix, skus: [], valid: false, error: "Range suffix mismatch." });
-      continue;
-    }
     if (end < start) {
       out.push({ prefix, start, end, suffix, skus: [], valid: false, error: "Range end is before start." });
       continue;
@@ -131,10 +127,13 @@ export function extractSkuRanges(text: string): SkuRange[] {
       out.push({ prefix, start, end, suffix, skus: [], valid: false, error: "Range is too large (max 500)." });
       continue;
     }
+    // Mixed suffix range (for example "RG-01 to RG-08B"): the end item keeps
+    // its own suffix and earlier items use the start suffix.
     const skus: string[] = [];
     for (let n = start; n <= end; n++) {
       const digits = String(n).padStart(width, "0");
-      skus.push(`${prefix}${pad ? "-" : ""}${digits}${suffix}`);
+      const itemSuffix = n === end ? endSuffix : suffix;
+      skus.push(`${prefix}${pad ? "-" : ""}${digits}${itemSuffix}`);
     }
     out.push({ prefix, start, end, suffix, skus, valid: true });
   }
@@ -146,6 +145,51 @@ export type DetectedSku = {
   normalized: string;
   source: "master_exact" | "parent_mapping" | "channel_mapping" | "pattern";
 };
+
+// Words that show a bare number is a quantity, not a SKU continuation
+// (for example "CJ-24, 2 photos").
+const CONTINUATION_UNIT_RE =
+  /^(?:photo|photos|image|images|video|videos|listing|listings|product|products|sku|skus|item|items|piece|pieces|pcs|pc|set|sets|order|orders|bill|bills|post|posts|page|pages|hour|hours|min|mins|minute|minutes|day|days|keyword|keywords|tracking|ads|campaign|campaigns)\b/i;
+
+/**
+ * Expands SKU continuation lists where later items omit the prefix:
+ *   "STH-16, 17, 18, 19, 20" -> STH-16..STH-20
+ *   "MR-78, 93, 41, CR-15, 58, 69-A" -> MR-78, MR-93, MR-41, CR-15, CR-58, CR-69-A
+ * Leading zeros follow the anchor SKU width.
+ */
+export function extractContinuationSkus(text: string): DetectedSku[] {
+  if (!text) return [];
+  const out: DetectedSku[] = [];
+  const re = new RegExp(
+    `(?<![A-Z0-9])([A-Z]{2,5}(?:-[A-Z]{1,4})*[-\\s]?)(\\d{1,3})([A-Z]?)(?![A-Z0-9])((?:\\s*,\\s*\\d{1,3}(?:-[A-Za-z]{1,12}|[A-Za-z]{1,2})?(?![A-Za-z0-9-]))+)`,
+    "gi"
+  );
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    if (!isStrongSkuPrefix(match[1])) continue;
+    const prefix = match[1].toUpperCase().replace(/[-\s]$/, "").replace(/\s+/g, "-");
+    if (!prefix) continue;
+    const width = match[2].length;
+    const push = (raw: string) => out.push({ raw, normalized: normalizeSku(raw), source: "pattern" });
+    push(`${prefix}-${match[2]}${(match[3] ?? "").toUpperCase()}`);
+    const chain = match[4];
+    const chainStart = match.index + match[0].length - chain.length;
+    const tokenRe = /,\s*(\d{1,3})(-[A-Za-z]{1,12}|[A-Za-z]{1,2})?/g;
+    let token: RegExpExecArray | null;
+    while ((token = tokenRe.exec(chain)) !== null) {
+      const suffix = (token[2] ?? "").toUpperCase();
+      // A bare number followed by a unit word is a quantity, not a SKU.
+      if (!suffix) {
+        const rest = text.slice(chainStart + token.index + token[0].length);
+        const nextWord = /^\s*([A-Za-z]+)/.exec(rest);
+        if (nextWord && CONTINUATION_UNIT_RE.test(nextWord[1])) break;
+      }
+      const digits = token[1].padStart(width, "0");
+      push(`${prefix}-${digits}${suffix}`);
+    }
+  }
+  return out;
+}
 
 /**
  * Extracts unique SKUs from free text / file names. Ranges are expanded
@@ -190,6 +234,11 @@ export function detectSkus(text: string, index?: SkuIndex): DetectedSku[] {
     if (!range.valid) continue;
     for (const sku of range.skus) add(sku, "pattern");
   }
+
+  // 2b. Continuation lists: "STH-16, 17, 18, 19, 20" or
+  // "MR-78, 93, 41, ..., CR-15, 58, 69-A". A bare number after a comma
+  // inherits the prefix of the previous SKU.
+  for (const sku of extractContinuationSkus(text)) add(sku.raw, "pattern");
   // Remove the raw range endpoints that the generic pattern would also match,
   // because the expansion above already includes them (dedupe by Map key).
 

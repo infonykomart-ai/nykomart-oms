@@ -785,3 +785,51 @@ test("repeated identical OMS log rows are counted once", () => {
   assert.equal(summary.totalItems, 1);
   assert.equal(summary.totalQuantity, 17);
 });
+
+test("continuation lists inherit the previous SKU prefix and keep suffixes", () => {
+  assert.deepEqual(
+    detectSkus("STH-16, 17, 18, 19, 20").map((s) => s.normalized),
+    ["STH-16", "STH-17", "STH-18", "STH-19", "STH-20"]
+  );
+  assert.deepEqual(
+    detectSkus("MR-78, 93, 41, 84, 80, CR-15, 58, 69-A, 57, 56, 39-Blue, RG-38").map((s) => s.normalized).sort(),
+    ["CR-15", "CR-39-BLUE", "CR-56", "CR-57", "CR-58", "CR-69-A", "MR-41", "MR-78", "MR-80", "MR-84", "MR-93", "RG-38"]
+  );
+  assert.deepEqual(
+    detectSkus("RTH-WH-11A,27B,35,36,37 new listing on Amazon").map((s) => s.normalized),
+    ["RTH-WH-11A", "RTH-WH-27B", "RTH-WH-35", "RTH-WH-36", "RTH-WH-37"]
+  );
+  // A bare number before a quantity word is not a SKU continuation.
+  assert.deepEqual(detectSkus("CJ-24, 2 photos").map((s) => s.normalized), ["CJ-24"]);
+});
+
+test("mixed-suffix range keeps the end suffix on the last SKU", () => {
+  const skus = detectSkus("Today I listed JR-81 to JR-96 and RG-01 to RG-08B").map((s) => s.normalized);
+  assert.equal(skus.length, 24);
+  assert.ok(skus.includes("JR-81"));
+  assert.ok(skus.includes("JR-96"));
+  assert.ok(skus.includes("RG-01"));
+  assert.ok(skus.includes("RG-07"));
+  assert.ok(skus.includes("RG-08B"));
+  assert.ok(!skus.includes("RG-08"));
+
+  const report = buildWorkReport({
+    date: DATE,
+    blocks: [],
+    logs: [
+      {
+        id: "cont-log",
+        category: "New Listing",
+        description: "New listing :- STH-16, 17, 18, 19, 20",
+        qty_done: null,
+        remark_sku: null,
+        work_status: "Completed",
+        time_spent_seconds: 600,
+        submitted_at: at("12:00"),
+      },
+    ],
+  });
+  assert.equal(report.totals.uniqueSkus, 5);
+  assert.equal(report.totals.byWorkType[0]?.quantity, 5);
+  assert.equal(report.totals.byWorkType[0]?.quantityKnownItems, 1);
+});
