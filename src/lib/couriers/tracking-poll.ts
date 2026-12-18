@@ -79,6 +79,7 @@ async function fetchFedexBatch(accessToken: string, awbNos: string[]): Promise<F
       includeDetailedScans: false,
       trackingInfo: awbNos.map((n) => ({ trackingNumberInfo: { trackingNumber: n } })),
     }),
+    signal: AbortSignal.timeout(12_000),
   });
   if (!res.ok) {
     throw new Error(`FedEx Track API request failed ${res.status}: ${await res.text()}`);
@@ -190,30 +191,38 @@ export async function applyPolledEvents(
   let matched = 0;
   let updated = 0;
 
-  for (const event of events) {
-    polled += 1;
-    const logId = await logCourierWebhook(supabase, courierLabel, event.awbNo, event.logPayload);
+  // 2026-12-18 — process events with a small worker pool. Sequential writes
+  // took ~50ms+ per HTTP round-trip to Supabase, which pushed a 150-AWB FedEx
+  // batch past the route's 60s limit before the other couriers even started.
+  let next = 0;
+  async function worker() {
+    while (next < events.length) {
+      const event = events[next++];
+      polled += 1;
+      const logId = await logCourierWebhook(supabase, courierLabel, event.awbNo, event.logPayload);
 
-    if (event.parseError || !event.awbNo) {
-      await markCourierWebhookError(supabase, logId, event.parseError ?? "Missing AWB in courier response.");
-      continue;
-    }
+      if (event.parseError || !event.awbNo) {
+        await markCourierWebhookError(supabase, logId, event.parseError ?? "Missing AWB in courier response.");
+        continue;
+      }
 
-    const { matched: didMatch } = await applyTrackingEvent(supabase, {
-      awbNo: event.awbNo,
-      bucket: event.bucket,
-      deliveredDate: event.deliveredDate,
-      rawStatusText: event.rawStatusText,
-    });
+      const { matched: didMatch } = await applyTrackingEvent(supabase, {
+        awbNo: event.awbNo,
+        bucket: event.bucket,
+        deliveredDate: event.deliveredDate,
+        rawStatusText: event.rawStatusText,
+      });
 
-    if (didMatch) {
-      matched += 1;
-      if (event.bucket === "DELIVERED" || event.bucket === "RTO" || event.bucket === "IN_TRANSIT") updated += 1;
-      await markCourierWebhookProcessed(supabase, logId);
-    } else {
-      await markCourierWebhookError(supabase, logId, `No order_shipments row found for AWB ${event.awbNo}`);
+      if (didMatch) {
+        matched += 1;
+        if (event.bucket === "DELIVERED" || event.bucket === "RTO" || event.bucket === "IN_TRANSIT") updated += 1;
+        await markCourierWebhookProcessed(supabase, logId);
+      } else {
+        await markCourierWebhookError(supabase, logId, `No order_shipments row found for AWB ${event.awbNo}`);
+      }
     }
   }
+  await Promise.all(Array.from({ length: Math.min(5, events.length) }, () => worker()));
 
   return { polled, matched, updated };
 }
@@ -271,6 +280,7 @@ export async function fetchShipglobalTracking(awbNo: string): Promise<PolledEven
     const res = await fetch(`${SHIPGLOBAL_TRACK_BASE}/${encodeURIComponent(awbNo)}`, {
       headers: { Accept: "application/json", "User-Agent": BROWSER_UA },
       cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) {
       return {
@@ -332,6 +342,7 @@ export async function fetchOnpointTracking(awbNo: string): Promise<PolledEvent> 
     const pageRes = await fetch(ONPOINT_TRACK_URL, {
       headers: { "User-Agent": BROWSER_UA, Accept: "text/html" },
       cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
     });
     if (!pageRes.ok) {
       return {
@@ -369,6 +380,7 @@ export async function fetchOnpointTracking(awbNo: string): Promise<PolledEvent> 
       },
       body: body.toString(),
       cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
     });
     const textBody = await res.text();
     if (!res.ok) {
@@ -454,6 +466,7 @@ export async function fetchDelhiveryBatchNormalized(token: string, awbNos: strin
       const res = await fetch(`${DELHIVERY_TRACK_BASE}/api/v1/packages/json/?waybill=${encodeURIComponent(chunk.join(","))}`, {
         headers: { Authorization: `Token ${token}`, Accept: "application/json" },
         cache: "no-store",
+        signal: AbortSignal.timeout(12_000),
       });
       const text = await res.text();
       if (!res.ok) {
@@ -521,6 +534,7 @@ export async function fetchUpsTracking(accessToken: string, awbNo: string): Prom
         Accept: "application/json",
       },
       cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
     });
     const text = await res.text();
     if (!res.ok) {
