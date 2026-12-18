@@ -53,23 +53,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isCronAuthorized } from "@/lib/auth/cron-auth";
 import { createServiceRoleClient } from "@/lib/supabase/server";
-import { getAramexClientInfo } from "@/lib/couriers/aramex-tracking";
-import { getDhlApiKey } from "@/lib/couriers/dhl-tracking";
-// 2026-09-01: token-fetch extracted to a shared file so the new FedEx Ship
-// API booking client (src/lib/couriers/fedex-ship.ts) can reuse the exact
-// same OAuth2 client_credentials call instead of duplicating it — see
-// fedex-auth.ts's header comment.
-import { getFedexAccessToken } from "@/lib/couriers/fedex-auth";
-// 2026-10-26 — the per-courier fetch/normalize/apply helpers moved to this
-// shared module so the order page's "Check tracking now" button (order
-// detail tracking-actions.ts) runs the EXACT same code as this nightly
-// job, instead of a second hand-copied implementation that could drift.
-import {
-  applyPolledEvents,
-  fetchAramexBatchNormalized,
-  fetchDhlBatchNormalized,
-  fetchFedexBatchNormalized,
-} from "@/lib/couriers/tracking-poll";
+// 2026-12-18 — one shared poller for EVERY courier staff enter: FedEx,
+// Aramex, DHL, UPS, Delhivery, Shipglobal and OnPoint, using each company's
+// saved Account Setup credentials where available. The per-courier fetchers
+// live in src/lib/couriers/tracking-poll.ts.
 // 2026-10-24 — the two daily Telegram digests ride along with this 03:00 UTC
 // (08:30 IST) job. vercel.json has no free cron slot (see the Hobby-cap note at
 // the top of this file), so a separate schedule was not an option; calling the
@@ -80,79 +67,9 @@ import {
 // message is not sent twice a day.
 import { runLeaveDigest } from "@/lib/leave/digest-run";
 import { runOverdueDigest } from "@/lib/parties/overdue-digest";
+import { pollAllPendingTracking } from "@/lib/couriers/poll-all-tracking";
 
 export const maxDuration = 60;
-
-// FedEx Track API's documented max trackingInfo entries per request; also
-// used as Aramex's batch size (Aramex doesn't document a max, so reusing
-// FedEx's documented limit as a conservative default). DHL's per-run cap
-// and inter-call spacing live in lib/couriers/tracking-poll.ts.
-const BATCH_SIZE = 30;
-
-type ServiceClient = ReturnType<typeof createServiceRoleClient>;
-
-/**
- * Fetches every not-yet-delivered order_shipments row matching
- * `courierNameLike` (an ILIKE pattern, e.g. "%fedex%"), batches its AWBs
- * through `fetchBatch`, and applies whatever comes back through the same
- * applyTrackingEvent() helper the push webhooks use — identical to the
- * original single-courier version of this route, just parameterized so
- * FedEx and Aramex can share it.
- *
- * Gap 1 (2026-08-20): queries order_shipments, NOT dispatch_invoices —
- * dispatch_invoices.delivered_status is now a per-ORDER weakest-link
- * summary (see resync-dispatch-summary.ts), so a multi-AWB order with one
- * shipment still pending and one already delivered would show a non-null
- * 'NOT Delivered' there and get silently skipped forever. order_shipments'
- * delivered_status is the real per-AWB value, so this is the correct
- * "which individual AWBs still need polling" source.
- */
-async function processCourier(
-  supabase: ServiceClient,
-  courierLabel: string,
-  courierNameLike: string,
-  batchSize: number,
-  fetchBatch: (awbNos: string[]) => Promise<import("@/lib/couriers/tracking-poll").PolledEvent[]>
-): Promise<{ polled: number; matched: number; updated: number; errors?: string[] }> {
-  const { data: pending, error: fetchError } = await supabase
-    .from("order_shipments")
-    .select("awb_no")
-    .ilike("courier_name", courierNameLike)
-    .not("awb_no", "is", null)
-    .is("delivered_status", null); // NOT yet marked Delivered — see delivered_status enum ('Delivered','NOT Delivered')
-
-  if (fetchError) {
-    return { polled: 0, matched: 0, updated: 0, errors: [fetchError.message] };
-  }
-
-  const awbNos = Array.from(new Set((pending ?? []).map((r) => r.awb_no).filter((a): a is string => !!a)));
-  if (awbNos.length === 0) {
-    return { polled: 0, matched: 0, updated: 0 };
-  }
-
-  let polled = 0;
-  let matched = 0;
-  let updated = 0;
-  const errors: string[] = [];
-
-  for (let i = 0; i < awbNos.length; i += batchSize) {
-    const batch = awbNos.slice(i, i + batchSize);
-    let events: Awaited<ReturnType<typeof fetchBatch>>;
-    try {
-      events = await fetchBatch(batch);
-    } catch (err) {
-      errors.push(err instanceof Error ? err.message : String(err));
-      continue;
-    }
-
-    const applied = await applyPolledEvents(supabase, courierLabel, events);
-    polled += applied.polled;
-    matched += applied.matched;
-    updated += applied.updated;
-  }
-
-  return { polled, matched, updated, errors: errors.length ? errors : undefined };
-}
 
 export async function GET(req: NextRequest) {
   if (!isCronAuthorized(req)) {
@@ -162,42 +79,10 @@ export async function GET(req: NextRequest) {
   const supabase = createServiceRoleClient();
   const results: Record<string, unknown> = {};
 
-  // FedEx and Aramex are independent — one being unconfigured (missing env
-  // vars) or erroring never blocks the other, unlike the old single-courier
-  // version of this route which returned HTTP 502 for the whole request if
-  // FedEx's OAuth call failed.
   try {
-    const accessToken = await getFedexAccessToken();
-    results.fedex = await processCourier(supabase, "FedEx", "%fedex%", BATCH_SIZE, (batch) =>
-      fetchFedexBatchNormalized(accessToken, batch)
-    );
+    results.tracking = await pollAllPendingTracking(supabase);
   } catch (err) {
-    results.fedex = { error: err instanceof Error ? err.message : String(err) };
-  }
-
-  try {
-    const client = getAramexClientInfo();
-    results.aramex = await processCourier(supabase, "Aramex", "%aramex%", BATCH_SIZE, (batch) =>
-      fetchAramexBatchNormalized(client, batch)
-    );
-  } catch (err) {
-    results.aramex = { error: err instanceof Error ? err.message : String(err) };
-  }
-
-  // DHL runs LAST and with an effectively-unbounded batchSize (so
-  // processCourier calls fetchDhlBatchNormalized exactly once with the
-  // FULL pending list, rather than once per BATCH_SIZE-sized chunk) — the
-  // per-run cap (DHL_MAX_PER_RUN) and inter-call delay are enforced
-  // inside fetchDhlBatchNormalized itself. Placed last so a slow DHL run
-  // (up to ~33s of deliberate rate-limit sleeping) never delays FedEx/
-  // Aramex, which are fast batch calls.
-  try {
-    const dhlApiKey = getDhlApiKey();
-    results.dhl = await processCourier(supabase, "DHL", "%dhl%", Number.MAX_SAFE_INTEGER, (batch) =>
-      fetchDhlBatchNormalized(dhlApiKey, batch)
-    );
-  } catch (err) {
-    results.dhl = { error: err instanceof Error ? err.message : String(err) };
+    results.tracking = { error: err instanceof Error ? err.message : String(err) };
   }
 
   // Daily digests LAST, after every courier has had its turn: a slow Telegram

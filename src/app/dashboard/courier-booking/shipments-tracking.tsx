@@ -3,6 +3,7 @@ import { COURIERS, type CourierKey } from "@/lib/couriers/credentials";
 import type { TrackedShipment, TrackingFilters } from "./tracking-data";
 import { GenerateLabelButton } from "./generate-label-button";
 import { LabelLinkButton } from "./label-link-button";
+import { TrackingCheckButton } from "./tracking-check-button";
 
 // Cross-order shipment tracking list — see tracking-data.ts's header
 // comment: there was no dedicated cross-order "Shipments"/"Tracking" list
@@ -76,6 +77,7 @@ export function ShipmentsTracking({ shipments, filters }: { shipments: TrackedSh
                 <th className="px-3 py-2 font-medium">Order Status</th>
                 <th className="px-3 py-2 font-medium">Booked</th>
                 <th className="px-3 py-2 font-medium">Label</th>
+                <th className="px-3 py-2 font-medium">Track</th>
                 <th className="px-3 py-2 font-medium">Detail</th>
               </tr>
             </thead>
@@ -126,6 +128,9 @@ export function ShipmentsTracking({ shipments, filters }: { shipments: TrackedSh
                     ) : (
                       "—"
                     )}
+                  </td>
+                  <td className="px-3 py-2 align-top">
+                    <TrackingCheckButton shipmentId={s.id} />
                   </td>
                   <td className="px-3 py-2">
                     <Link href={`/dashboard/courier-booking/shipment/${s.id}`} className="text-xs font-medium text-amber-700 hover:underline">

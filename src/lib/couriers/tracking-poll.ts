@@ -218,11 +218,338 @@ export async function applyPolledEvents(
   return { polled, matched, updated };
 }
 
+// ---------------------------------------------------------------------------
+// 2026-12-18 — Tracking for the rest of the couriers staff actually enter:
+// Shipglobal, OnPoint, Delhivery (pull API) and UPS (pull API). Before this
+// only FedEx/Aramex/DHL could be polled and Delhivery/UPS needed a push
+// webhook that was never registered, so those AWBs never updated.
+// ---------------------------------------------------------------------------
+
+export type PollableFamily =
+  | "fedex"
+  | "aramex"
+  | "dhl"
+  | "ups"
+  | "delhivery"
+  | "shipglobal"
+  | "onpoint";
+
 /** Which pollable courier family a free-text courier_name belongs to. */
-export function pollableFamilyForCourierName(courierName: string | null | undefined): "fedex" | "aramex" | "dhl" | null {
+export function pollableFamilyForCourierName(courierName: string | null | undefined): PollableFamily | null {
   const name = (courierName ?? "").toLowerCase();
+  if (name.includes("shipglobal") || name.includes("ship global")) return "shipglobal";
+  if (name.includes("onpoint") || name.includes("on point")) return "onpoint";
+  if (name.includes("delhivery")) return "delhivery";
   if (name.includes("fedex")) return "fedex";
   if (name.includes("aramex")) return "aramex";
   if (name.includes("dhl")) return "dhl";
+  if (name.includes("ups")) return "ups";
   return null;
+}
+
+const BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36";
+
+function classifyStatusText(text: string): TrackingBucket {
+  const s = text.toLowerCase();
+  if (/return|\brto\b/.test(s)) return "RTO";
+  if (/lost|damage/.test(s)) return "LOST";
+  // "out for delivery" / "not delivered" contain 'deliver' but are not delivered.
+  if (/\bdelivered\b|delivery successful|signed for/.test(s) && !/out for delivery|not delivered|attempted|undeliver/.test(s)) {
+    return "DELIVERED";
+  }
+  return "OTHER";
+}
+
+// --- Shipglobal public tracking endpoint (used by shipglobal.in/tracking).
+// GET https://app.shipglobal.in/api/tracking/{awb} returns
+// { success, data: { awbInfo: { awb_status, ... }, awbEvents: [{ awb_history_datetime, awb_history_location, awb_history_comment }] } }.
+const SHIPGLOBAL_TRACK_BASE = process.env.SHIPGLOBAL_TRACKING_BASE_URL || "https://app.shipglobal.in/api/tracking";
+
+export async function fetchShipglobalTracking(awbNo: string): Promise<PolledEvent> {
+  try {
+    const res = await fetch(`${SHIPGLOBAL_TRACK_BASE}/${encodeURIComponent(awbNo)}`, {
+      headers: { Accept: "application/json", "User-Agent": BROWSER_UA },
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      return {
+        awbNo,
+        bucket: "OTHER",
+        deliveredDate: null,
+        rawStatusText: null,
+        logPayload: { status: res.status, body: (await res.text()).slice(0, 300) },
+        parseError: `Shipglobal tracking request failed ${res.status}`,
+      };
+    }
+    const data = (await res.json()) as {
+      success?: boolean;
+      data?: {
+        awbInfo?: { awb_status?: string | null; awb_number?: string | null };
+        awbEvents?: Array<{ awb_history_datetime?: string | null; awb_history_location?: string | null; awb_history_comment?: string | null }>;
+      };
+    };
+    const events = data.data?.awbEvents ?? [];
+    const latest = events[0];
+    const statusText = data.data?.awbInfo?.awb_status ?? latest?.awb_history_comment ?? null;
+    if (!data.success || (!statusText && events.length === 0)) {
+      return { awbNo, bucket: "OTHER", deliveredDate: null, rawStatusText: null, logPayload: data };
+    }
+    const bucket = classifyStatusText(statusText ?? "") !== "OTHER"
+      ? classifyStatusText(statusText ?? "")
+      : classifyStatusText(events.map((e) => e.awb_history_comment ?? "").join(" | "));
+    let deliveredDate: string | null = null;
+    if (bucket === "DELIVERED") {
+      const deliveredEvent = events.find((e) => classifyStatusText(e.awb_history_comment ?? "") === "DELIVERED");
+      deliveredDate = deliveredEvent?.awb_history_datetime?.slice(0, 10) ?? latest?.awb_history_datetime?.slice(0, 10) ?? null;
+    }
+    return {
+      awbNo,
+      bucket: bucket === "OTHER" ? "IN_TRANSIT" : bucket,
+      deliveredDate,
+      rawStatusText: statusText,
+      logPayload: data,
+    };
+  } catch (err) {
+    return {
+      awbNo,
+      bucket: "OTHER",
+      deliveredDate: null,
+      rawStatusText: null,
+      logPayload: null,
+      parseError: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+// --- OnPoint public tracking (the same POST onpoint.in/tracking uses).
+// Needs the page's CSRF token + session cookie, then returns JSON:
+// { shipment: { ShipmentDataDetails: [...], ShipmentCurrentStatusDetails: [...], ShipmentHistoryDetails: [...] } }.
+const ONPOINT_TRACK_URL = process.env.ONPOINT_TRACKING_URL || "https://onpoint.in/tracking";
+
+export async function fetchOnpointTracking(awbNo: string): Promise<PolledEvent> {
+  try {
+    const pageRes = await fetch(ONPOINT_TRACK_URL, {
+      headers: { "User-Agent": BROWSER_UA, Accept: "text/html" },
+      cache: "no-store",
+    });
+    if (!pageRes.ok) {
+      return {
+        awbNo,
+        bucket: "OTHER",
+        deliveredDate: null,
+        rawStatusText: null,
+        logPayload: { status: pageRes.status },
+        parseError: `OnPoint tracking page failed ${pageRes.status}`,
+      };
+    }
+    const html = await pageRes.text();
+    const token =
+      html.match(/name="csrf-token"\s+content="([^"]+)"/)?.[1] ??
+      html.match(/name="_token"\s+value="([^"]+)"/)?.[1] ??
+      "";
+    const setCookies =
+      typeof pageRes.headers.getSetCookie === "function"
+        ? pageRes.headers.getSetCookie()
+        : pageRes.headers.get("set-cookie")
+          ? [pageRes.headers.get("set-cookie") as string]
+          : [];
+    const cookie = setCookies.map((c) => c.split(";")[0]).filter(Boolean).join("; ");
+
+    const body = new URLSearchParams({ tracking_number: awbNo, _token: token });
+    const res = await fetch(ONPOINT_TRACK_URL, {
+      method: "POST",
+      headers: {
+        "User-Agent": BROWSER_UA,
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "X-Requested-With": "XMLHttpRequest",
+        Referer: ONPOINT_TRACK_URL,
+        ...(cookie ? { Cookie: cookie } : {}),
+      },
+      body: body.toString(),
+      cache: "no-store",
+    });
+    const textBody = await res.text();
+    if (!res.ok) {
+      return {
+        awbNo,
+        bucket: "OTHER",
+        deliveredDate: null,
+        rawStatusText: null,
+        logPayload: { status: res.status, body: textBody.slice(0, 300) },
+        parseError: `OnPoint tracking request failed ${res.status}`,
+      };
+    }
+    let data: {
+      shipment?: {
+        ShipmentDataDetails?: Array<{ PacketStatus?: string | null; Message?: string | null }>;
+        ShipmentCurrentStatusDetails?: Array<{ PacketStatus?: string | null }>;
+        ShipmentHistoryDetails?: Array<{ StatusDate?: string | null; StatusTime?: string | null; StatusDetail?: string | null; Location?: string | null }>;
+      };
+    };
+    try {
+      data = JSON.parse(textBody);
+    } catch {
+      return {
+        awbNo,
+        bucket: "OTHER",
+        deliveredDate: null,
+        rawStatusText: null,
+        logPayload: textBody.slice(0, 300),
+        parseError: "OnPoint tracking returned non-JSON response.",
+      };
+    }
+    const shipment = data.shipment;
+    const details = shipment?.ShipmentDataDetails?.[0];
+    const current = shipment?.ShipmentCurrentStatusDetails?.[0];
+    const history = shipment?.ShipmentHistoryDetails ?? [];
+    const statusText = current?.PacketStatus ?? details?.PacketStatus ?? history[0]?.StatusDetail ?? null;
+    if (!shipment || !details || (!statusText && history.length === 0)) {
+      return { awbNo, bucket: "OTHER", deliveredDate: null, rawStatusText: null, logPayload: data };
+    }
+    let bucket = classifyStatusText(statusText ?? "");
+    if (bucket === "OTHER") {
+      bucket = classifyStatusText(`${details.PacketStatus ?? ""} ${details.Message ?? ""} ${history.map((h) => h.StatusDetail ?? "").join(" | ")}`);
+    }
+    let deliveredDate: string | null = null;
+    if (bucket === "DELIVERED") {
+      const deliveredScan = history.find((h) => classifyStatusText(h.StatusDetail ?? "") === "DELIVERED") ?? history[0];
+      if (deliveredScan?.StatusDate) {
+        const parsed = new Date(deliveredScan.StatusDate);
+        if (!Number.isNaN(parsed.getTime())) deliveredDate = parsed.toISOString().slice(0, 10);
+      }
+    }
+    // "AWB No Found." with a status row still means the courier has the parcel.
+    const notFound = /awb no found|not found|no record/i.test(`${details.Message ?? ""}`);
+    return {
+      awbNo,
+      bucket: bucket !== "OTHER" ? bucket : notFound ? "OTHER" : "IN_TRANSIT",
+      deliveredDate,
+      rawStatusText: statusText,
+      logPayload: data,
+    };
+  } catch (err) {
+    return {
+      awbNo,
+      bucket: "OTHER",
+      deliveredDate: null,
+      rawStatusText: null,
+      logPayload: null,
+      parseError: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+// --- Delhivery pull tracking API (documented B2C endpoint). One request can
+// carry up to 50 comma-separated waybills.
+const DELHIVERY_TRACK_BASE = process.env.DELHIVERY_API_BASE_URL || "https://track.delhivery.com";
+
+export async function fetchDelhiveryBatchNormalized(token: string, awbNos: string[]): Promise<PolledEvent[]> {
+  const requested = Array.from(new Set(awbNos.filter(Boolean)));
+  const out: PolledEvent[] = [];
+  for (let i = 0; i < requested.length; i += 50) {
+    const chunk = requested.slice(i, i + 50);
+    try {
+      const res = await fetch(`${DELHIVERY_TRACK_BASE}/api/v1/packages/json/?waybill=${encodeURIComponent(chunk.join(","))}`, {
+        headers: { Authorization: `Token ${token}`, Accept: "application/json" },
+        cache: "no-store",
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        for (const awb of chunk) out.push({ awbNo: awb, bucket: "OTHER", deliveredDate: null, rawStatusText: null, logPayload: { status: res.status, body: text.slice(0, 300) }, parseError: `Delhivery tracking failed ${res.status}` });
+        continue;
+      }
+      let data: { ShipmentData?: Array<{ Shipment?: { AWB?: string; Status?: { Status?: string | null; StatusType?: string | null; StatusDateTime?: string | null } } }> };
+      try {
+        data = JSON.parse(text);
+      } catch {
+        for (const awb of chunk) out.push({ awbNo: awb, bucket: "OTHER", deliveredDate: null, rawStatusText: null, logPayload: text.slice(0, 300), parseError: "Delhivery tracking returned non-JSON response." });
+        continue;
+      }
+      const byAwb = new Map<string, { Status?: { Status?: string | null; StatusType?: string | null; StatusDateTime?: string | null } }>();
+      for (const row of data.ShipmentData ?? []) {
+        const s = row.Shipment;
+        if (s?.AWB) byAwb.set(s.AWB.toUpperCase(), s);
+      }
+      for (const awb of chunk) {
+        const s = byAwb.get(awb.toUpperCase());
+        if (!s?.Status) {
+          out.push({ awbNo: awb, bucket: "OTHER", deliveredDate: null, rawStatusText: null, logPayload: data });
+          continue;
+        }
+        const type = (s.Status.StatusType ?? "").toUpperCase();
+        let bucket: TrackingBucket = "OTHER";
+        if (type === "DL") bucket = "DELIVERED";
+        else if (type === "RT") bucket = "RTO";
+        else if (type === "UD") bucket = "IN_TRANSIT";
+        else bucket = classifyStatusText(s.Status.Status ?? "");
+        const deliveredDate = bucket === "DELIVERED" && s.Status.StatusDateTime ? s.Status.StatusDateTime.slice(0, 10) : null;
+        out.push({ awbNo: awb, bucket, deliveredDate, rawStatusText: s.Status.Status ?? null, logPayload: s });
+      }
+    } catch (err) {
+      for (const awb of chunk) out.push({ awbNo: awb, bucket: "OTHER", deliveredDate: null, rawStatusText: null, logPayload: null, parseError: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return out;
+}
+
+// --- UPS Tracking API (OAuth client_credentials token from ups-ship.ts).
+const UPS_TRACK_BASE = process.env.UPS_API_BASE_URL || "https://onlinetools.ups.com";
+
+type UpsActivity = {
+  status?: { type?: string; code?: string; description?: string; simplifiedTextDescription?: string };
+  date?: string;
+};
+type UpsPackage = {
+  trackingNumber?: string;
+  activity?: UpsActivity[];
+  deliveryDate?: Array<{ type?: string; date?: string }>;
+};
+function upsDate(yyyymmdd: string | undefined): string | null {
+  if (!yyyymmdd || yyyymmdd.length !== 8) return null;
+  return `${yyyymmdd.slice(0, 4)}-${yyyymmdd.slice(4, 6)}-${yyyymmdd.slice(6, 8)}`;
+}
+
+export async function fetchUpsTracking(accessToken: string, awbNo: string): Promise<PolledEvent> {
+  try {
+    const res = await fetch(`${UPS_TRACK_BASE}/api/track/v1/details/${encodeURIComponent(awbNo)}?locale=en_US&returnSignature=false`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        transId: crypto.randomUUID(),
+        transactionSrc: "NYKOMART-OMS",
+        Accept: "application/json",
+      },
+      cache: "no-store",
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      return { awbNo, bucket: "OTHER", deliveredDate: null, rawStatusText: null, logPayload: { status: res.status, body: text.slice(0, 300) }, parseError: `UPS tracking failed ${res.status}` };
+    }
+    let data: { trackResponse?: { shipment?: Array<{ package?: UpsPackage[] }> } };
+    try {
+      data = JSON.parse(text);
+    } catch {
+      return { awbNo, bucket: "OTHER", deliveredDate: null, rawStatusText: null, logPayload: text.slice(0, 300), parseError: "UPS tracking returned non-JSON response." };
+    }
+    const pkg = data.trackResponse?.shipment?.[0]?.package?.[0];
+    const latest = pkg?.activity?.[0];
+    if (!pkg || !latest?.status) {
+      return { awbNo, bucket: "OTHER", deliveredDate: null, rawStatusText: null, logPayload: data };
+    }
+    const type = (latest.status.type ?? "").toUpperCase();
+    const desc = latest.status.description ?? latest.status.simplifiedTextDescription ?? "";
+    let bucket: TrackingBucket = "OTHER";
+    if (type === "D") bucket = "DELIVERED";
+    else if (type === "RS" || type === "RTO" || /return/.test(desc.toLowerCase())) bucket = "RTO";
+    else if (type === "I" || type === "P" || type === "M" || type === "MV" || type === "O") bucket = "IN_TRANSIT";
+    else bucket = classifyStatusText(desc);
+    const deliveredDate =
+      bucket === "DELIVERED"
+        ? upsDate(pkg.deliveryDate?.find((d) => d.type === "DEL" || d.type === "D")?.date) ?? upsDate(latest.date)
+        : null;
+    return { awbNo, bucket, deliveredDate, rawStatusText: desc || null, logPayload: pkg };
+  } catch (err) {
+    return { awbNo, bucket: "OTHER", deliveredDate: null, rawStatusText: null, logPayload: null, parseError: err instanceof Error ? err.message : String(err) };
+  }
 }
