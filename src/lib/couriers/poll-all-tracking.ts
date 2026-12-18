@@ -57,20 +57,37 @@ export type PollTrackingResult = {
   byFamily: Partial<Record<PollableFamily, TrackingFamilyResult>>;
 };
 
-// Per-run caps so the shared 60s Vercel function never times out. The
-// on-demand buttons pass no cap and poll just the rows the user asked for.
+// Per-run caps so the shared 60s Vercel function never times out — remaining
+// pending rows continue on the next run (every 30 minutes). The on-demand
+// buttons poll just the rows the user asked for and never hit these caps.
 const DEFAULT_CAPS: Record<PollableFamily, number> = {
-  fedex: 400,
-  aramex: 60,
+  fedex: 150,
+  aramex: 30,
   dhl: DHL_MAX_PER_RUN,
-  ups: 40,
-  delhivery: 200,
-  shipglobal: 60,
-  onpoint: 30,
+  ups: 20,
+  delhivery: 50,
+  shipglobal: 20,
+  onpoint: 10,
 };
+
+// Leave headroom inside the route's maxDuration = 60 seconds.
+const DEFAULT_TIME_BUDGET_MS = 42_000;
 
 function emptyFamily(): TrackingFamilyResult {
   return { polled: 0, matched: 0, updated: 0, errors: [] };
+}
+
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return out;
 }
 
 async function applyEvents(
@@ -93,9 +110,10 @@ async function applyEvents(
 export async function pollTrackingTargets(
   supabase: ServiceClient,
   targets: TrackingTarget[],
-  options: { caps?: Partial<Record<PollableFamily, number>> } = {}
+  options: { caps?: Partial<Record<PollableFamily, number>>; timeBudgetMs?: number } = {}
 ): Promise<PollTrackingResult> {
   const caps = { ...DEFAULT_CAPS, ...(options.caps ?? {}) };
+  const deadline = Date.now() + (options.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS);
   const byFamily: Partial<Record<PollableFamily, TrackingFamilyResult>> = {};
   const result: PollTrackingResult = { polled: 0, matched: 0, updated: 0, errors: [], byFamily };
 
@@ -121,11 +139,16 @@ export async function pollTrackingTargets(
     const fam = (byFamily[family] = emptyFamily());
     for (const [companyId, awbs] of perCompany) {
       if (awbs.length === 0) continue;
+      if (Date.now() >= deadline) {
+        fam.errors.push("Time budget reached — remaining rows will continue on the next run.");
+        break;
+      }
       try {
         if (family === "fedex") {
           const creds = await resolveCourierCredentials(supabase, companyId, "fedex");
           const token = await getFedexAccessToken({ clientId: creds.client_id, clientSecret: creds.client_secret });
           for (let i = 0; i < awbs.length; i += 30) {
+            if (Date.now() >= deadline) break;
             const batch = awbs.slice(i, i + 30);
             await applyEvents(supabase, fam, "FedEx", await fetchFedexBatchNormalized(token, batch));
           }
@@ -140,6 +163,7 @@ export async function pollTrackingTargets(
             accountCountryCode: creds.account_country_code,
           });
           for (let i = 0; i < awbs.length; i += 30) {
+            if (Date.now() >= deadline) break;
             const batch = awbs.slice(i, i + 30);
             await applyEvents(supabase, fam, "Aramex", await fetchAramexBatchNormalized(client, batch));
           }
@@ -153,16 +177,13 @@ export async function pollTrackingTargets(
         } else if (family === "ups") {
           const creds = await resolveCourierCredentials(supabase, companyId, "ups");
           const token = await getUpsAccessToken({ clientId: creds.client_id, clientSecret: creds.client_secret });
-          const events: PolledEvent[] = [];
-          for (const awb of awbs) events.push(await fetchUpsTracking(token, awb));
+          const events = await mapLimit(awbs, 5, (awb) => fetchUpsTracking(token, awb));
           await applyEvents(supabase, fam, "UPS", events);
         } else if (family === "shipglobal") {
-          const events: PolledEvent[] = [];
-          for (const awb of awbs) events.push(await fetchShipglobalTracking(awb));
+          const events = await mapLimit(awbs, 5, (awb) => fetchShipglobalTracking(awb));
           await applyEvents(supabase, fam, "Shipglobal", events);
         } else if (family === "onpoint") {
-          const events: PolledEvent[] = [];
-          for (const awb of awbs) events.push(await fetchOnpointTracking(awb));
+          const events = await mapLimit(awbs, 5, (awb) => fetchOnpointTracking(awb));
           await applyEvents(supabase, fam, "OnPoint", events);
         }
       } catch (err) {
