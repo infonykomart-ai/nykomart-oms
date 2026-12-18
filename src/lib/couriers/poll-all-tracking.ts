@@ -64,14 +64,14 @@ const DEFAULT_CAPS: Record<PollableFamily, number> = {
   fedex: 150,
   aramex: 30,
   dhl: DHL_MAX_PER_RUN,
-  ups: 20,
+  ups: 12,
   delhivery: 50,
   shipglobal: 20,
   onpoint: 10,
 };
 
 // Leave headroom inside the route's maxDuration = 60 seconds.
-const DEFAULT_TIME_BUDGET_MS = 42_000;
+const DEFAULT_TIME_BUDGET_MS = 38_000;
 
 function emptyFamily(): TrackingFamilyResult {
   return { polled: 0, matched: 0, updated: 0, errors: [] };
@@ -177,7 +177,7 @@ export async function pollTrackingTargets(
         } else if (family === "ups") {
           const creds = await resolveCourierCredentials(supabase, companyId, "ups");
           const token = await getUpsAccessToken({ clientId: creds.client_id, clientSecret: creds.client_secret });
-          const events = await mapLimit(awbs, 5, (awb) => fetchUpsTracking(token, awb));
+          const events = await mapLimit(awbs, 8, (awb) => fetchUpsTracking(token, awb));
           await applyEvents(supabase, fam, "UPS", events);
         } else if (family === "shipglobal") {
           const events = await mapLimit(awbs, 5, (awb) => fetchShipglobalTracking(awb));

@@ -45,7 +45,7 @@ jobs:
           echo "Polling tracking via ${base}/api/cron/poll-fedex-tracking"
           status=$(curl -sS --max-time 90 -o response.json -w '%{http_code}' \
             -H "Authorization: Bearer ${CRON_SECRET}" \
-            "${base}/api/cron/poll-fedex-tracking")
+            "${base}/api/cron/poll-fedex-tracking?digests=off")
           cat response.json || true
           if [ "$status" != "200" ]; then
             echo "::error::Tracking poll failed with HTTP ${status} — see the response above."
