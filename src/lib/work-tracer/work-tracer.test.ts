@@ -703,3 +703,52 @@ test("AI summary validation rejects invented SKUs, counts and unconfirmed comple
   });
   assert.equal(good.source, "ai");
 });
+
+// ---------------------------------------------------------------------------
+// Live-data regressions: month-like SKU prefix and repeated OMS log rows
+// ---------------------------------------------------------------------------
+test("all-caps month-like SKU range expands; normal-case date stays blocked", () => {
+  const alibaba = detectSkus("OCT-01 to OCT-14 and BJTH-13 to BJTH-15").map((s) => s.normalized);
+  assert.equal(alibaba.length, 17);
+  assert.ok(alibaba.includes("OCT-01"));
+  assert.ok(alibaba.includes("OCT-14"));
+  assert.ok(alibaba.includes("BJTH-15"));
+  assert.deepEqual(detectSkus("done on Oct-12 and Dec-25").map((s) => s.normalized), []);
+});
+
+test("repeated identical OMS log rows are counted once", () => {
+  const row = {
+    category: "Update Listing New",
+    description: "Updated 14 listings from OCT-01 to OCT-14 and 3 listings from BJTH-13 to BJTH-15. Total Listings Updated: 17. Total: 17 Listings",
+    qty_done: null,
+    remark_sku: null,
+    work_status: "Completed",
+    time_spent_seconds: 0,
+    submitted_at: at("12:00"),
+  };
+  const report = buildWorkReport({
+    date: DATE,
+    blocks: [],
+    logs: [
+      { id: "dup-1", ...row },
+      { id: "dup-2", ...row, remark_sku: "OCT-01" },
+      { id: "dup-3", ...row },
+    ],
+  });
+  assert.equal(report.totals.workItemCount, 1);
+  assert.equal(report.totals.byWorkType.find((t) => t.workType === "listing_update")?.quantity, 17);
+  assert.equal(report.totals.uniqueSkus, 17);
+  const total = report.entries.find((e) => e.skus.length === 17);
+  assert.ok(total);
+
+  const summary = buildAdminWorkDoneSummary({
+    date: DATE,
+    logs: [
+      { id: "dup-1", employee_id: "e1", ...row },
+      { id: "dup-2", employee_id: "e1", ...row },
+    ],
+    employeeNames: new Map([["e1", "Inder"]]),
+  });
+  assert.equal(summary.totalItems, 1);
+  assert.equal(summary.totalQuantity, 17);
+});

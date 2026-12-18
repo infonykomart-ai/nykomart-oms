@@ -60,7 +60,6 @@ const NON_SKU_PREFIXES = new Set([
   "AND", "FOR", "THE", "WITH", "FROM", "PER", "VIA", "ETC", "ARE", "WAS", "HAS", "NOT", "BUT", "ALL",
   "NEW", "OLD", "PHOTO", "PHOTOS", "IMAGE", "IMAGES", "VIDEO", "VIDEOS", "PAGE", "PAGES", "POST", "POSTS",
   "ITEM", "ITEMS", "SIZE", "QTY", "TOTAL", "ORDER", "ORDERS", "DAY", "DAYS", "WEEK", "MONTH", "YEAR",
-  "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
   "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN",
   "LISTING", "LISTINGS", "UPDATE", "SOCIAL", "MEDIA", "MAIL", "TRACKING", "INVOICE", "INVOICES", "BILL", "BILLS",
   "DESIGN", "SKU", "SKUS", "PRODUCT", "PRODUCTS", "DONE", "SENT", "MADE", "ADD", "ADDED",
@@ -72,11 +71,17 @@ const NON_SKU_PREFIXES = new Set([
  * for space/no-separator forms (so "and 1" and "photo1" are rejected, while
  * "CJ-24", "cj-24", "CJ 24" and "CJ24" pass).
  */
+// Month names are dates when written in normal case ("Oct-12"); an all-caps
+// form such as "OCT-01 to OCT-14" is a real product SKU range (Alibaba).
+const MONTH_PREFIXES = new Set(["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]);
+
 function isStrongSkuPrefix(rawPrefix: string): boolean {
   const letters = rawPrefix.replace(/[-\s]+$/, "");
   if (!letters) return false;
-  const firstPart = letters.split(/[-\s]/)[0].toUpperCase();
+  const firstWord = letters.split(/[-\s]/)[0];
+  const firstPart = firstWord.toUpperCase();
   if (NON_SKU_PREFIXES.has(firstPart)) return false;
+  if (MONTH_PREFIXES.has(firstPart) && firstWord !== firstPart) return false;
   const hasHyphen = rawPrefix.includes("-");
   if (!hasHyphen && letters !== letters.toUpperCase()) return false;
   return true;

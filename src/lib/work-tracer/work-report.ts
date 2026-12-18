@@ -275,6 +275,32 @@ function detectNormalizedSkus(text: string): string[] {
   return Array.from(new Set(detectSkus(text).map((s) => normalizeSku(s.normalized)).filter(Boolean)));
 }
 
+/**
+ * The same OMS work log can be stored more than once (for example repeated
+ * draft syncs). Collapse identical rows (category + description + qty) so one
+ * done task and its stated count are never multiplied. A later duplicate's
+ * remark SKU and higher time value are kept.
+ */
+function collapseDuplicateLogs<T extends DailyLogRow & { employee_id?: string }>(rows: T[], includeEmployee = false): T[] {
+  const byKey = new Map<string, T>();
+  for (const row of rows) {
+    const desc = (row.description ?? "").trim().replace(/\s+/g, " ");
+    const cat = (row.category ?? "").trim().toLowerCase();
+    const qty = String(row.qty_done ?? "").trim();
+    const key = `${includeEmployee ? row.employee_id ?? "" : ""}|${cat}|${desc}|${qty}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, { ...row });
+      continue;
+    }
+    const merged = { ...prev };
+    if (!merged.remark_sku && row.remark_sku) merged.remark_sku = row.remark_sku;
+    merged.time_spent_seconds = Math.max(Number(merged.time_spent_seconds) || 0, Number(row.time_spent_seconds) || 0);
+    byKey.set(key, merged);
+  }
+  return Array.from(byKey.values());
+}
+
 export function buildWorkItemFromLog(row: DailyLogRow): ReportWorkItem | null {
   const description = (row.description ?? "").trim();
   const remark = (row.remark_sku ?? "").trim();
@@ -396,7 +422,7 @@ export function buildWorkReport(params: {
   };
 
   // 1. OMS Daily Work Report rows are the employee's own statement of work.
-  for (const row of params.logs) {
+  for (const row of collapseDuplicateLogs(params.logs)) {
     const text = (row.description ?? "").trim();
     if (text.startsWith("[Work Tracker]")) continue; // auto-derived from desktop drafts
     const item = buildWorkItemFromLog(row);
@@ -531,7 +557,7 @@ export function buildAdminWorkDoneSummary(params: {
   >();
   const allSkus = new Set<string>();
 
-  for (const row of params.logs) {
+  for (const row of collapseDuplicateLogs(params.logs, true)) {
     const text = (row.description ?? "").trim();
     if (text.startsWith("[Work Tracker]")) continue;
     const item = buildWorkItemFromLog(row);
