@@ -11,7 +11,8 @@
 # same idempotent status updates.
 #
 # REQUIRED repository secret:
-#   CRON_SECRET      the same value as the deployment's CRON_SECRET env var
+#   TRACKING_CRON_SECRET  same value as the deployment's TRACKING_CRON_SECRET env var
+#                         (the route also still accepts the shared CRON_SECRET)
 # OPTIONAL repository secret:
 #   BACKUP_APP_URL   defaults to https://www.nykoinfotech.com
 name: Tracking Poll
@@ -31,14 +32,14 @@ jobs:
     steps:
       - name: Trigger the tracking poll
         env:
-          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          CRON_SECRET: ${{ secrets.TRACKING_CRON_SECRET }}
           BACKUP_APP_URL: ${{ secrets.BACKUP_APP_URL }}
         run: |
           set -euo pipefail
           base="${BACKUP_APP_URL:-https://www.nykoinfotech.com}"
           base="${base%/}"
           if [ -z "${CRON_SECRET:-}" ]; then
-            echo "::error::CRON_SECRET is not set. Add it under Settings -> Secrets and variables -> Actions, using the same value as the deployment's CRON_SECRET."
+            echo "::error::TRACKING_CRON_SECRET is not set. Add it under Settings -> Secrets and variables -> Actions, using the same value as the deployment's TRACKING_CRON_SECRET."
             exit 1
           fi
           echo "Polling tracking via ${base}/api/cron/poll-fedex-tracking"

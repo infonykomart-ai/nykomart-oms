@@ -51,7 +51,7 @@
 // `Authorization: Bearer $CRON_SECRET`.
 
 import { NextRequest, NextResponse } from "next/server";
-import { isCronAuthorized } from "@/lib/auth/cron-auth";
+import { isTrackingCronAuthorized } from "@/lib/auth/cron-auth";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 // 2026-12-18 — one shared poller for EVERY courier staff enter: FedEx,
 // Aramex, DHL, UPS, Delhivery, Shipglobal and OnPoint, using each company's
@@ -72,7 +72,7 @@ import { pollAllPendingTracking } from "@/lib/couriers/poll-all-tracking";
 export const maxDuration = 60;
 
 export async function GET(req: NextRequest) {
-  if (!isCronAuthorized(req)) {
+  if (!isTrackingCronAuthorized(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

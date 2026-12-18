@@ -12,11 +12,9 @@
 //      timingSafeEqual comparison the default instead of per-route copy-paste.
 import crypto from "crypto";
 
-/** True only when CRON_SECRET is configured AND the request's bearer token matches it. */
-export function isCronAuthorized(req: Request): boolean {
-  const secret = process.env.CRON_SECRET;
+/** True only when `secret` is configured AND the request's bearer token matches it. */
+function matchesBearer(req: Request, secret: string | undefined): boolean {
   if (!secret) return false;
-
   const provided = req.headers.get("authorization") ?? "";
   const expected = `Bearer ${secret}`;
   const providedBuf = Buffer.from(provided, "utf8");
@@ -24,4 +22,19 @@ export function isCronAuthorized(req: Request): boolean {
   // timingSafeEqual throws on length mismatch, so compare lengths first —
   // that leaks length only, which is already public (the "Bearer " prefix).
   return providedBuf.length === expectedBuf.length && crypto.timingSafeEqual(providedBuf, expectedBuf);
+}
+
+/** True only when CRON_SECRET is configured AND the request's bearer token matches it. */
+export function isCronAuthorized(req: Request): boolean {
+  return matchesBearer(req, process.env.CRON_SECRET);
+}
+
+/**
+ * 2026-12-18 — the tracking poll route also accepts a dedicated
+ * TRACKING_CRON_SECRET, so the GitHub Actions tracking-poll workflow keeps
+ * working even when the shared CRON_SECRET differs between Vercel and
+ * GitHub Actions. Both secrets are compared in constant time.
+ */
+export function isTrackingCronAuthorized(req: Request): boolean {
+  return matchesBearer(req, process.env.CRON_SECRET) || matchesBearer(req, process.env.TRACKING_CRON_SECRET);
 }
