@@ -61,14 +61,19 @@ export type PollTrackingResult = {
 // pending rows continue on the next run (every 30 minutes). The on-demand
 // buttons poll just the rows the user asked for and never hit these caps.
 const DEFAULT_CAPS: Record<PollableFamily, number> = {
-  fedex: 150,
-  aramex: 30,
+  fedex: 100,
+  aramex: 20,
   dhl: DHL_MAX_PER_RUN,
-  ups: 12,
-  delhivery: 50,
-  shipglobal: 20,
+  ups: 15,
+  delhivery: 25,
+  shipglobal: 10,
   onpoint: 10,
 };
+
+// Smallest/most-stuck couriers first, FedEx last. Without a fixed order, the
+// biggest group (FedEx) could use the whole time budget and the other couriers
+// never got polled on a run.
+const FAMILY_ORDER: PollableFamily[] = ["onpoint", "delhivery", "dhl", "ups", "aramex", "shipglobal", "fedex"];
 
 // Leave headroom inside the route's maxDuration = 60 seconds.
 const DEFAULT_TIME_BUDGET_MS = 38_000;
@@ -135,7 +140,9 @@ export async function pollTrackingTargets(
     groups.set(family, perCompany);
   }
 
-  for (const [family, perCompany] of groups) {
+  for (const family of FAMILY_ORDER) {
+    const perCompany = groups.get(family);
+    if (!perCompany) continue;
     const fam = (byFamily[family] = emptyFamily());
     for (const [companyId, awbs] of perCompany) {
       if (awbs.length === 0) continue;
