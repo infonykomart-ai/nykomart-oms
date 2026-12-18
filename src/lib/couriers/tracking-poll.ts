@@ -222,7 +222,7 @@ export async function applyPolledEvents(
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(5, events.length) }, () => worker()));
+  await Promise.all(Array.from({ length: Math.min(10, events.length) }, () => worker()));
 
   return { polled, matched, updated };
 }

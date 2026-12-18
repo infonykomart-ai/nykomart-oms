@@ -61,12 +61,12 @@ export type PollTrackingResult = {
 // pending rows continue on the next run (every 30 minutes). The on-demand
 // buttons poll just the rows the user asked for and never hit these caps.
 const DEFAULT_CAPS: Record<PollableFamily, number> = {
-  fedex: 100,
+  fedex: 60,
   aramex: 20,
   dhl: DHL_MAX_PER_RUN,
   ups: 15,
   delhivery: 25,
-  shipglobal: 10,
+  shipglobal: 6,
   onpoint: 10,
 };
 
@@ -76,7 +76,7 @@ const DEFAULT_CAPS: Record<PollableFamily, number> = {
 const FAMILY_ORDER: PollableFamily[] = ["onpoint", "delhivery", "dhl", "ups", "aramex", "shipglobal", "fedex"];
 
 // Leave headroom inside the route's maxDuration = 60 seconds.
-const DEFAULT_TIME_BUDGET_MS = 38_000;
+const DEFAULT_TIME_BUDGET_MS = 42_000;
 
 function emptyFamily(): TrackingFamilyResult {
   return { polled: 0, matched: 0, updated: 0, errors: [] };
