@@ -153,11 +153,36 @@ export async function pollTrackingTargets(
       try {
         if (family === "fedex") {
           const creds = await resolveCourierCredentials(supabase, companyId, "fedex");
-          const token = await getFedexAccessToken({ clientId: creds.client_id, clientSecret: creds.client_secret });
-          for (let i = 0; i < awbs.length; i += 30) {
-            if (Date.now() >= deadline) break;
-            const batch = awbs.slice(i, i + 30);
-            await applyEvents(supabase, fam, "FedEx", await fetchFedexBatchNormalized(token, batch));
+          const envClientId = process.env.FEDEX_API_CLIENT_ID;
+          const envClientSecret = process.env.FEDEX_API_CLIENT_SECRET;
+
+          const runWith = async (clientId: string | undefined, clientSecret: string | undefined) => {
+            const token = await getFedexAccessToken({ clientId, clientSecret });
+            for (let i = 0; i < awbs.length; i += 30) {
+              if (Date.now() >= deadline) break;
+              const batch = awbs.slice(i, i + 30);
+              await applyEvents(supabase, fam, "FedEx", await fetchFedexBatchNormalized(token, batch));
+            }
+          };
+
+          const polledBefore = fam.polled;
+          try {
+            await runWith(creds.client_id, creds.client_secret);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            // A company's saved FedEx app can lose its Track API grant (403
+            // FORBIDDEN) while the deployment-level FEDEX_API_* app still
+            // works. Retry once with the env app before reporting a failure,
+            // but only if we haven't already processed a batch (avoid
+            // duplicate work after a mid-run network error).
+            const canFallback =
+              fam.polled === polledBefore &&
+              envClientId &&
+              envClientSecret &&
+              (creds.client_id !== envClientId || creds.client_secret !== envClientSecret) &&
+              /401|403|forbidden|unauthori[sz]ed|credential/i.test(msg);
+            if (!canFallback) throw err;
+            await runWith(envClientId, envClientSecret);
           }
         } else if (family === "aramex") {
           const creds = await resolveCourierCredentials(supabase, companyId, "aramex");

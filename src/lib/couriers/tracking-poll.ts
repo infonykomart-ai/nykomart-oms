@@ -248,7 +248,7 @@ export function pollableFamilyForCourierName(courierName: string | null | undefi
   const name = (courierName ?? "").toLowerCase();
   if (name.includes("shipglobal") || name.includes("ship global")) return "shipglobal";
   if (name.includes("onpoint") || name.includes("on point")) return "onpoint";
-  if (name.includes("delhivery")) return "delhivery";
+  if (name.includes("delhivery") || name.trim() === "delivery") return "delhivery";
   if (name.includes("fedex")) return "fedex";
   if (name.includes("aramex")) return "aramex";
   if (name.includes("dhl")) return "dhl";
@@ -432,11 +432,13 @@ export async function fetchOnpointTracking(awbNo: string): Promise<PolledEvent> 
         if (!Number.isNaN(parsed.getTime())) deliveredDate = parsed.toISOString().slice(0, 10);
       }
     }
-    // "AWB No Found." with a status row still means the courier has the parcel.
-    const notFound = /awb no found|not found|no record/i.test(`${details.Message ?? ""}`);
+    // OnPoint's ShipmentDataDetails.Message is always "AWB No Found." even for
+    // valid parcels (the real status is PacketStatus / CurrentStatus, e.g.
+    // "INTRANSIT" or "EXPECTED ARRIVAL ..."). Never treat that message as
+    // "no tracking" — if the shipment block exists, it is at least in transit.
     return {
       awbNo,
-      bucket: bucket !== "OTHER" ? bucket : notFound ? "OTHER" : "IN_TRANSIT",
+      bucket: bucket !== "OTHER" ? bucket : "IN_TRANSIT",
       deliveredDate,
       rawStatusText: statusText,
       logPayload: data,
