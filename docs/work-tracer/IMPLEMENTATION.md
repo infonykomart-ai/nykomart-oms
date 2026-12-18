@@ -67,7 +67,7 @@ Existing Windows Tracker (WPF + SQLite encrypted queue)
 
 ## What is NOT implemented / verified
 
-- Windows desktop agent was NOT changed (no .NET SDK here). It already has offline SQLite queue, DPAPI, retry/idempotent sync, visible pause/stop. New contract fields (e.g. permitted business reference labels) are not emitted by the agent yet; current metadata (`website_domain`, file name, app name, duration) drives the engine.
+- Windows desktop agent (2026-12-18): file events now send `metadata.sku` read from the approved folder display name, relative sub-folder names and file name (C# `SkuRules` in Core). Server accepts only SKU-shaped codes in `metadata.sku`. The agent still reads only the browser host name, so a website `app_active` event carries no SKU. `/api/desktop/sync` and `/api/desktop/events` rebuild work blocks for affected dates right after ingest. This C# change was not compiled here (no .NET SDK on this machine); build/publish the installer on a Windows machine with .NET 10 SDK.
 - `employee_activity_events` (OMS actions) are not yet merged into work blocks; only desktop activity signals feed the engine now.
 - Admin filters/exports (CSV/Excel/PDF) for work blocks, manager dashboard, rule-approval UI and proposal approval workflow are not built. Learning service returns proposals; approval is available as pure functions, no admin screen yet.
 - Duplicate detection is deterministic exact identity-key based; "probable duplicate" is defined in types but not scored by fuzzy matching yet.

@@ -61,6 +61,18 @@ public class ActivityRulesTests
     }
 
     [Fact]
+    public void Sku_rules_extract_codes_from_folder_and_file_names()
+    {
+        Assert.Equal(new[] { "CJ-24" }, SkuRules.Extract("CJ-24 Listing Photos"));
+        Assert.Equal(new[] { "ST-39B" }, SkuRules.Extract("st-39b_main.jpg"));
+        Assert.Equal(new[] { "OCT-01" }, SkuRules.Extract("OCT-01"));
+        Assert.Empty(SkuRules.Extract("Oct-12"));
+        Assert.Empty(SkuRules.Extract("Photo 1 and 2 photos"));
+        Assert.Equal("CJ-24,ST-39B", SkuRules.ExtractJoined("CJ-24 folder", "sub", "ST-39B.jpg"));
+        Assert.Null(SkuRules.ExtractJoined("Orders", "2026", "sheet.xlsx"));
+    }
+
+    [Fact]
     public void Idle_and_duration_rules_do_not_count_idle_or_negative_time()
     {
         Assert.False(ActivityRules.IsIdle(TimeSpan.FromSeconds(299), 300));

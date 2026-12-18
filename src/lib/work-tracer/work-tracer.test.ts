@@ -575,6 +575,39 @@ test("folder, website and OMS work for the same SKU merge into one product repor
   assert.ok(report.entries.some((e) => e.kind === "work" && e.title === "Tracking Check"));
 });
 
+test("folder file event with sku metadata and app activity with the same sku merge into one block", () => {
+  const res = buildWorkBlocks({
+    employeeId: EMP,
+    workDate: DATE,
+    signals: signals([
+      {
+        id: "file-sku",
+        eventType: "file_modified",
+        eventAt: at("10:00"),
+        folderMappingId: "folder-1",
+        folderDisplayName: "Listing Photos",
+        fileName: "main.jpg",
+        metadata: { sku: "CJ-24" },
+      },
+      {
+        id: "app-sku",
+        eventType: "app_active",
+        eventAt: at("10:00"),
+        endAt: at("10:15"),
+        applicationName: "Google Chrome",
+        executableName: "chrome.exe",
+        domain: "etsy.com",
+        metadata: { sku: "CJ-24" },
+      },
+    ]),
+  });
+  const skuBlocks = res.blocks.filter((b) => b.skus.some((s) => s.rawSku === "CJ-24"));
+  assert.equal(skuBlocks.length, 1);
+  assert.equal(skuBlocks[0].portal, "Etsy");
+  assert.equal(skuBlocks[0].activeDurationSeconds, 900);
+  assert.ok(skuBlocks[0].evidence.some((e) => e.evidenceReference === "Folder: Listing Photos"));
+});
+
 test("engine does not link nearby website activity to a folder SKU without SKU evidence", () => {
   const res = buildWorkBlocks({
     employeeId: EMP,

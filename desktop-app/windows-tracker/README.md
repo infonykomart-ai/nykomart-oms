@@ -33,8 +33,9 @@ executable and installer before release.
 ## Privacy
 
 The agent records only metadata for administrator-approved folders and
-applications: file name, extension, event type, app name/executable/duration,
-website domain only (for example pinterest.com, never the full page address),
-and active/idle intervals. It never records file contents, keystrokes,
+applications: file name, extension, event type, SKU code read from the
+approved folder name, sub-folder names or file name (for example CJ-24),
+app name/executable/duration, website domain only (for example pinterest.com,
+never the full page address), and active/idle intervals. It never records file contents, keystrokes,
 clipboard, screenshots, browser content, window titles, passwords, webcam or
 microphone data.

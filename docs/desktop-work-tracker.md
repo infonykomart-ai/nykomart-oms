@@ -123,9 +123,10 @@ works for local testing; use a trusted code-signing certificate for release.
 
 ## 6. Privacy and security rules
 
-- Only approved folder metadata (file name, extension, event type, time),
-  approved application name/executable/duration, and active/idle/paused
-  intervals are collected.
+- Only approved folder metadata (file name, extension, event type, time, and
+  the SKU code read from the folder display name, relative sub-folder names or
+  file name), approved application name/executable/duration, and
+  active/idle/paused intervals are collected. The full file path is never sent.
 - No file contents, document text, keystrokes, clipboard, screenshots,
   browser page contents, window titles, webcam or microphone data.
 - Remote endpoints require HTTPS. Device credentials are per-device, hashed

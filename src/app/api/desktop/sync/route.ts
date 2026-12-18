@@ -12,6 +12,7 @@ import {
 } from "@/lib/desktop-tracker/service";
 import { todayIST } from "@/lib/attendance/ist-date";
 import { MAX_BATCH_EVENTS } from "@/lib/desktop-tracker/types";
+import { rebuildWorkBlocksForDay } from "@/lib/work-tracer/service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -50,6 +51,11 @@ export async function POST(request: Request) {
     }
     for (const date of dates) {
       await regenerateDrafts(auth.device.employeeId, auth.device.companyId, date);
+      // Rebuild unified work blocks as soon as new folder/file/app metadata
+      // arrives so Attendance and Admin Work Tracker show fresh blocks.
+      await rebuildWorkBlocksForDay(auth.device.employeeId, auth.device.companyId, date).catch((error) =>
+        console.error("[desktop] work block rebuild failed:", error)
+      );
     }
 
     const acceptedEvents = eventResult.acceptedEventUuids;

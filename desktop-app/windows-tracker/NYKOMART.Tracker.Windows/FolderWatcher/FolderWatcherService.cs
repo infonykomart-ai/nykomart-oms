@@ -18,6 +18,7 @@ public sealed class FolderWatcherService : IFolderWatcherService
     private readonly ConcurrentDictionary<string, DateTimeOffset> _recent = new();
     private readonly Dictionary<string, Dictionary<string, DateTime>> _snapshots = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _snapshotFolders = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, string> _folderDisplayNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
     private bool _started;
 
@@ -30,6 +31,7 @@ public sealed class FolderWatcherService : IFolderWatcherService
             StopInternal();
             _snapshots.Clear();
             _snapshotFolders.Clear();
+            _folderDisplayNames.Clear();
             _recent.Clear();
 
             foreach (var folder in folders)
@@ -40,6 +42,8 @@ public sealed class FolderWatcherService : IFolderWatcherService
 
                 _snapshots[folder.Id] = Snapshot(path);
                 _snapshotFolders[folder.Id] = path;
+                if (!string.IsNullOrWhiteSpace(folder.DisplayName))
+                    _folderDisplayNames[folder.Id] = folder.DisplayName;
 
                 var watcher = new FileSystemWatcher(path)
                 {
@@ -57,6 +61,16 @@ public sealed class FolderWatcherService : IFolderWatcherService
                     var name = Path.GetFileName(e.FullPath);
                     var ext = ExtensionOf(name);
                     if (Directory.Exists(e.FullPath)) return;
+                    var meta = BuildFileMetadata(folderId, path, e.FullPath, null);
+                    meta ??= new Dictionary<string, object?>();
+                    meta["renamed_from"] = Path.GetFileName(e.OldFullPath);
+                    // The old name may also carry the SKU (for example a renamed listing photo).
+                    var oldSku = SkuRules.ExtractJoined(Path.GetFileName(e.OldFullPath));
+                    if (!string.IsNullOrWhiteSpace(oldSku))
+                    {
+                        var current = meta.TryGetValue("sku", out var existing) ? existing as string : null;
+                        meta["sku"] = string.IsNullOrWhiteSpace(current) ? oldSku : current + "," + oldSku;
+                    }
                     Emit(new DesktopEvent(
                         Guid.NewGuid().ToString(),
                         "file_renamed",
@@ -64,7 +78,7 @@ public sealed class FolderWatcherService : IFolderWatcherService
                         folderId,
                         name,
                         ext,
-                        Metadata: new Dictionary<string, object?> { ["renamed_from"] = Path.GetFileName(e.OldFullPath) }));
+                        Metadata: meta));
                 };
                 watcher.Error += (_, _) => Rescan(folderId, path);
                 watcher.EnableRaisingEvents = true;
@@ -145,7 +159,35 @@ public sealed class FolderWatcherService : IFolderWatcherService
             folderId,
             name,
             ext,
-            Metadata: size.HasValue ? new Dictionary<string, object?> { ["size_bytes"] = size.Value } : null));
+            Metadata: BuildFileMetadata(folderId, folderPath, fullPath, size)));
+    }
+
+    /// <summary>
+    /// Builds permitted metadata for a file event: size plus SKU code(s) read
+    /// from the approved folder display name, relative sub-folder names and the
+    /// file name. The full path itself is never sent.
+    /// </summary>
+    private Dictionary<string, object?>? BuildFileMetadata(
+        string folderId, string folderPath, string fullPath, long? sizeBytes)
+    {
+        var metadata = new Dictionary<string, object?>();
+        if (sizeBytes.HasValue) metadata["size_bytes"] = sizeBytes.Value;
+        var folderName = _folderDisplayNames.TryGetValue(folderId, out var display) ? display : null;
+        string? relativeDir = null;
+        try
+        {
+            var relative = Path.GetRelativePath(folderPath, fullPath);
+            var dir = Path.GetDirectoryName(relative);
+            if (!string.IsNullOrWhiteSpace(dir) && dir != ".") relativeDir = dir;
+        }
+        catch
+        {
+            // Keep folder-name/file-name SKU only when the relative path fails.
+        }
+        var fileName = Path.GetFileName(fullPath);
+        var sku = SkuRules.ExtractJoined(folderName, relativeDir, fileName);
+        if (!string.IsNullOrWhiteSpace(sku)) metadata["sku"] = sku;
+        return metadata.Count > 0 ? metadata : null;
     }
 
     private void Rescan(string folderId, string folderPath)
@@ -176,12 +218,12 @@ public sealed class FolderWatcherService : IFolderWatcherService
             if (!old.TryGetValue(file, out var oldWrite))
             {
                 events.Add(new DesktopEvent(Guid.NewGuid().ToString(), "file_created", DateTimeOffset.UtcNow,
-                    folderId, name, ext));
+                    folderId, name, ext, Metadata: BuildFileMetadata(folderId, folderPath, file, null)));
             }
             else if (oldWrite != lastWrite)
             {
                 events.Add(new DesktopEvent(Guid.NewGuid().ToString(), "file_modified", DateTimeOffset.UtcNow,
-                    folderId, name, ext));
+                    folderId, name, ext, Metadata: BuildFileMetadata(folderId, folderPath, file, null)));
             }
         }
         // Deleted files.
@@ -190,7 +232,7 @@ public sealed class FolderWatcherService : IFolderWatcherService
             if (fresh.ContainsKey(file)) continue;
             var name = Path.GetFileName(file);
             events.Add(new DesktopEvent(Guid.NewGuid().ToString(), "file_deleted", DateTimeOffset.UtcNow,
-                folderId, name, ExtensionOf(name)));
+                folderId, name, ExtensionOf(name), Metadata: BuildFileMetadata(folderId, folderPath, file, null)));
         }
         _snapshots[folderId] = fresh;
         _snapshotFolders[folderId] = folderPath;

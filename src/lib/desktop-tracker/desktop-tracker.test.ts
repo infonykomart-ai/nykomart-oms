@@ -102,6 +102,20 @@ test("event validation rejects bad uuid, unknown type, future/old timestamps and
   }
 });
 
+test("sku metadata keeps only SKU codes and drops anything else", () => {
+  const now = new Date("2026-12-15T06:00:00.000Z");
+  const ok = validateDesktopEvent(
+    baseEvent({ metadata: { size_bytes: 100, sku: "cj-24, ST-39B, RTH-WH-11A, secret words, 12-34" } }),
+    ctx(now)
+  );
+  assert.equal(ok.ok, true);
+  if (ok.ok) assert.equal(ok.value.metadata.sku, "CJ-24,ST-39B,RTH-WH-11A");
+
+  const bad = validateDesktopEvent(baseEvent({ metadata: { sku: "password secret" } }), ctx(now));
+  assert.equal(bad.ok, true);
+  if (bad.ok) assert.equal(bad.value.metadata.sku, undefined);
+});
+
 test("website_domain metadata keeps only a safe host name and drops full URLs", () => {
   const now = new Date("2026-12-15T06:00:00.000Z");
   const ok = validateDesktopEvent(

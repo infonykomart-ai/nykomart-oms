@@ -88,6 +88,25 @@ export function normalizeWebsiteDomain(value: unknown): string | null {
   return WEBSITE_DOMAIN_RE.test(host) ? host : null;
 }
 
+const SKU_TOKEN_RE = /^(?=.*[A-Z])(?=.*\d)[A-Z0-9]{2,8}(?:-[A-Z0-9]{1,8}){0,3}$/;
+
+/**
+ * Keeps only SKU-shaped codes from metadata.sku (for example "CJ-24,ST-39B").
+ * Anything that is not a SKU code is dropped.
+ */
+export function normalizeSkuMetadata(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const tokens = value.toUpperCase().split(/[,\s]+/).filter(Boolean);
+  const out: string[] = [];
+  for (const token of tokens) {
+    if (!SKU_TOKEN_RE.test(token)) continue;
+    if (!out.includes(token)) out.push(token);
+    if (out.length >= 20) break;
+  }
+  const joined = out.join(",").slice(0, 160);
+  return joined || null;
+}
+
 function cleanMetadata(value: unknown): Record<string, string | number | boolean> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const out: Record<string, string | number | boolean> = {};
@@ -96,6 +115,11 @@ function cleanMetadata(value: unknown): Record<string, string | number | boolean
     if (key === "website_domain") {
       const domain = normalizeWebsiteDomain(raw);
       if (domain) out[key] = domain;
+      continue;
+    }
+    if (key === "sku") {
+      const sku = normalizeSkuMetadata(raw);
+      if (sku) out[key] = sku;
       continue;
     }
     if (typeof raw === "string") out[key] = raw.slice(0, 160);

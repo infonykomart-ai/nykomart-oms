@@ -37,6 +37,9 @@ export const ALLOWED_METADATA_KEYS = new Set<string>([
   "interval_type",
   // Host name only (for example pinterest.com). Never a full URL or page text.
   "website_domain",
+  // Product SKU code(s) read from an approved folder name or file name
+  // (for example "CJ-24" or "CJ-24,ST-39B"). Never file or page content.
+  "sku",
 ]);
 
 export const MAX_BATCH_EVENTS = 200;
