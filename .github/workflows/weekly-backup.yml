@@ -2,8 +2,10 @@
 #
 # Calls the deployment's /api/cron/backup-snapshot route with the same bearer
 # token the other cron routes use. The route (src/app/api/cron/backup-snapshot/
-# route.ts) reads every table and writes the snapshot to Google Drive, plus
-# copies every Supabase Storage photo/file to Drive (incremental):
+# route.ts) reads every table and writes the snapshot to Google Drive, plus a
+# bounded batch of every Supabase Storage photo/file. If more files are left,
+# this workflow calls ?storage=1 in a loop (each call has its own timeout
+# budget), so the first full upload never times out one request.
 #   backups/<runId>/snapshot-<runId>.xlsx, .pdf, manifest.json
 #   storage/<bucket>/<path>
 # Nothing is stored in GitHub — this workflow is only the clock.
@@ -19,8 +21,10 @@
 #   BACKUP_APP_URL   defaults to https://www.nykoinfotech.com
 #
 # The Google Drive credentials (GOOGLE_DRIVE_CLIENT_EMAIL /
-# GOOGLE_DRIVE_PRIVATE_KEY / GOOGLE_DRIVE_FOLDER_ID) live on the deployment
-# (Settings -> Environment), never here.
+# GOOGLE_DRIVE_PRIVATE_KEY or GOOGLE_DRIVE_CLIENT_ID /
+# GOOGLE_DRIVE_CLIENT_SECRET / GOOGLE_DRIVE_REFRESH_TOKEN, plus
+# GOOGLE_DRIVE_FOLDER_ID and optional GOOGLE_DRIVE_SHARED_DRIVE_ID) live on
+# the deployment (Settings -> Environment), never here.
 name: Weekly Google Drive Backup
 
 on:
@@ -35,7 +39,7 @@ permissions:
 jobs:
   snapshot:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - name: Trigger the snapshot
         env:
@@ -49,22 +53,67 @@ jobs:
             echo "::error::CRON_SECRET is not set. Add it under Settings -> Secrets and variables -> Actions, using the same value as the deployment's CRON_SECRET."
             exit 1
           fi
+          call_route() {
+            local url="$1"
+            local status
+            status=$(curl -sS --max-time 310 -o response.json -w '%{http_code}' \
+              -H "Authorization: Bearer ${CRON_SECRET}" \
+              "$url")
+            cat response.json || true
+            echo
+            if [ "$status" != "200" ]; then
+              echo "::error::Backup call failed with HTTP ${status} — see the response above."
+              exit 1
+            fi
+          }
+          read_state() {
+            python3 - <<'PY'
+          import json
+          with open("response.json") as fh:
+              data = json.load(fh)
+          storage = data.get("storage") or {}
+          done = bool(storage.get("done"))
+          failed = int(storage.get("failed") or 0)
+          remaining = int(storage.get("remaining") or 0)
+          uploaded = int(storage.get("uploaded") or 0)
+          skipped = int(storage.get("skipped") or 0)
+          total = int(storage.get("totalFiles") or 0)
+          error = storage.get("error") or data.get("error") or ""
+          print(f"{1 if done else 0}|{1 if failed else 0}|{uploaded}|{skipped}|{failed}|{remaining}|{total}|{error}")
+          PY
+          }
           echo "Requesting snapshot from ${base}/api/cron/backup-snapshot"
-          status=$(curl -sS --max-time 300 -o response.json -w '%{http_code}' \
-            -H "Authorization: Bearer ${CRON_SECRET}" \
-            "${base}/api/cron/backup-snapshot")
-          cat response.json || true
-          if [ "$status" != "200" ]; then
-            echo "::error::Backup failed with HTTP ${status} — see the response above."
-            exit 1
+          call_route "${base}/api/cron/backup-snapshot"
+          IFS='|' read -r is_done has_failed uploaded skipped failed remaining total storage_error <<< "$(read_state)"
+          total_uploaded=$uploaded
+          total_skipped=$skipped
+          echo "Snapshot stored. Storage files: ${uploaded} uploaded, ${skipped} already synced, ${remaining} remaining (of ${total})."
+          attempt=0
+          while [ "$is_done" != "1" ] && [ "$has_failed" != "1" ] && [ "$remaining" -gt 0 ] && [ "$attempt" -lt 40 ]; do
+            attempt=$((attempt + 1))
+            echo "Storage batch ${attempt} (${remaining} files remaining)…"
+            call_route "${base}/api/cron/backup-snapshot?storage=1"
+            IFS='|' read -r is_done has_failed uploaded skipped failed remaining total storage_error <<< "$(read_state)"
+            total_uploaded=$((total_uploaded + uploaded))
+            total_skipped=$skipped
+            echo "Batch ${attempt}: +${uploaded} uploaded, ${failed} failed, ${remaining} remaining."
+            if [ "${storage_error}" != "" ]; then
+              echo "::warning::Storage sync error: ${storage_error}"
+            fi
+          done
+          if [ "$has_failed" = "1" ]; then
+            echo "::warning::${failed} file(s) failed to sync to Google Drive this run — they will retry next run. Check the workflow log and manifest for details."
           fi
-          python3 - <<'PY'
+          if [ "$is_done" != "1" ] && [ "$remaining" -gt 0 ]; then
+            echo "::warning::${remaining} file(s) still pending after ${attempt} batches — the next scheduled run will continue."
+          fi
+          python3 - <<PY
           import json
           with open("response.json") as fh:
               data = json.load(fh)
           summary = (
-              f"Backup {data.get('runId')} stored — {data.get('tables')} tables, "
-              f"{data.get('rows')} rows, {data.get('skipped')} skipped."
+              f"Backup {data.get('runId', '(storage-only batch)')} — storage files uploaded this job: ${total_uploaded}, "
+              f"already synced: ${total_skipped}, remaining: ${remaining}."
           )
           print(summary)
           with open("summary.txt", "w") as fh:

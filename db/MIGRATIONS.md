@@ -130,10 +130,13 @@ There is no automated down-migration. The policy is **forward-fix**:
   `storage-index.json`). **Nothing is stored in GitHub.**
 - **Download:** `Admin → Backup` (via `/api/admin/backups/download`).
 - **Required secrets:** `CRON_SECRET` (Actions secret, same value as the
-  deployment's). Google Drive credentials live on the deployment only
-  (`GOOGLE_DRIVE_CLIENT_EMAIL`, `GOOGLE_DRIVE_PRIVATE_KEY`,
-  `GOOGLE_DRIVE_FOLDER_ID`) — never in this repository. Share the Drive folder
-  with the service account email as Editor.
+  deployment's). Google Drive credentials live on the deployment only — never
+  in this repository. Auth is either OAuth user (`GOOGLE_DRIVE_CLIENT_ID`,
+  `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`) or service
+  account (`GOOGLE_DRIVE_CLIENT_EMAIL`, `GOOGLE_DRIVE_PRIVATE_KEY`; share the
+  folder as Editor and use `GOOGLE_DRIVE_SHARED_DRIVE_ID` for Workspace Shared
+  Drives). `GOOGLE_DRIVE_FOLDER_ID` is always required. Storage sync runs in
+  batches (`?storage=1`) so the first full upload does not time out.
 
 **Restore is not the same as backup.** A backup that has never been restored is
 an assumption. Before trusting it: download the newest snapshot, restore it into

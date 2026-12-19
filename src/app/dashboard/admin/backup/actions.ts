@@ -5,6 +5,8 @@ import { requireCapability } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { parseCountryFromAddress } from "@/lib/geo/parse-country";
 import { runSnapshotBackup } from "@/lib/backup/run";
+import { googleDriveConfigFromEnv, missingGoogleDriveEnvVars } from "@/lib/backup/gdrive";
+import { syncStorageToGoogleDrive } from "@/lib/backup/storage-sync";
 
 // Backup Export (2026-08-22) — admin-only, all-companies data export. See
 // db/2026-08-22-backup-export-admin.sql for the capability grant and full
@@ -106,13 +108,41 @@ export async function runBackupNow(): Promise<{ ok: boolean; message: string }> 
   }
   const s = result.manifest.storage;
   const storageText = s
-    ? ` Files: ${s.uploaded} uploaded, ${s.skipped} already synced${s.failed ? `, ${s.failed} failed` : ""}${s.error ? ` (${s.error})` : ""}.`
+    ? ` Files: ${s.uploaded} uploaded, ${s.skipped} already synced${s.failed ? `, ${s.failed} failed` : ""}${s.remaining ? `, ${s.remaining} remaining` : ""}${s.error ? ` (${s.error})` : ""}.${!s.done && s.remaining ? " Click Sync files to Drive to continue." : ""}`
     : "";
   // The stored-run list lives on the page this action is called from.
   revalidatePath("/dashboard/admin/backup");
   return {
     ok: true,
     message: `Backup ${result.runId} saved to Google Drive — ${result.manifest.tables.length} tables, ${result.manifest.totalRows.toLocaleString("en-IN")} rows.${storageText}`,
+  };
+}
+
+// Batched manual storage sync: uploads at most one bounded batch per click, so
+// a large first-time upload never hits a serverless timeout. Click again while
+// files remain; the weekly GitHub Action loops automatically.
+export async function syncDriveFilesNow(): Promise<{ ok: boolean; message: string }> {
+  await requireCapability("data_export_admin");
+  const config = googleDriveConfigFromEnv();
+  if (!config) {
+    return {
+      ok: false,
+      message: `Google Drive backup is not configured. Add ${missingGoogleDriveEnvVars().join(", ")} in Settings -> Environment.`,
+    };
+  }
+  const s = await syncStorageToGoogleDrive(config);
+  revalidatePath("/dashboard/admin/backup");
+  const parts = [
+    `${s.uploaded} uploaded`,
+    `${s.skipped} already synced`,
+    `${s.remaining} remaining`,
+  ];
+  if (s.failed) parts.push(`${s.failed} failed`);
+  if (s.error) parts.push(s.error);
+  const finish = s.done ? " All Supabase files are now on Google Drive." : s.remaining > 0 ? " Click again to continue." : "";
+  return {
+    ok: !s.error && s.failed === 0,
+    message: `Google Drive storage sync — ${parts.join(", ")}.${finish}`,
   };
 }
 

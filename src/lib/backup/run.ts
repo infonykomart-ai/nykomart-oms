@@ -117,6 +117,8 @@ export async function runSnapshotBackup(options?: { trigger?: "cron" | "manual" 
       uploaded: 0,
       skipped: 0,
       failed: 0,
+      remaining: 0,
+      done: false,
       failedFiles: [],
       indexKey: "storage-index.json",
       error: describeError(err),

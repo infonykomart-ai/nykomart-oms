@@ -1,28 +1,48 @@
 // Google Drive storage for the automated backups (2026-12-19).
 //
-// Replaces the old Cloudflare R2 backup store. Uses a Google Cloud service
-// account with the Drive API enabled. The target folder in Google Drive must
-// be shared with the service account email as "Editor"; the folder id goes in
-// GOOGLE_DRIVE_FOLDER_ID.
+// Replaces the old Cloudflare R2 backup store. Two auth modes are supported:
 //
-// Env vars (set in Settings -> Environment, never in the repo):
-//   GOOGLE_DRIVE_CLIENT_EMAIL   service account email (…iam.gserviceaccount.com)
-//   GOOGLE_DRIVE_PRIVATE_KEY    service account private key (PEM, \n allowed)
-//   GOOGLE_DRIVE_FOLDER_ID      Drive folder id from the folder URL
+// 1. OAuth user refresh token (works with personal Gmail; files use the user's
+//    own Drive quota):
+//      GOOGLE_DRIVE_CLIENT_ID, GOOGLE_DRIVE_CLIENT_SECRET, GOOGLE_DRIVE_REFRESH_TOKEN
+//
+// 2. Google Cloud service account:
+//      GOOGLE_DRIVE_CLIENT_EMAIL, GOOGLE_DRIVE_PRIVATE_KEY
+//    A service account has no Drive storage quota of its own. Uploads into a
+//    normal "My Drive" folder shared with it can fail with storageQuotaExceeded.
+//    Use one of these instead:
+//      - a Google Workspace Shared Drive folder + GOOGLE_DRIVE_SHARED_DRIVE_ID
+//        (service account added as Content manager), or
+//      - GOOGLE_DRIVE_IMPERSONATE_USER (Workspace domain-wide delegation).
+//
+// Always required: GOOGLE_DRIVE_FOLDER_ID (folder in Drive; for service
+// accounts share it with the service account email as Editor).
 //
 // Dependency-free: OAuth JWT + Drive REST calls use node:crypto and fetch.
 import { createSign } from "node:crypto";
 
 export const GOOGLE_DRIVE_ENV_VARS = [
+  "GOOGLE_DRIVE_FOLDER_ID",
+  // Option A — OAuth user refresh token
+  "GOOGLE_DRIVE_CLIENT_ID",
+  "GOOGLE_DRIVE_CLIENT_SECRET",
+  "GOOGLE_DRIVE_REFRESH_TOKEN",
+  // Option B — service account
   "GOOGLE_DRIVE_CLIENT_EMAIL",
   "GOOGLE_DRIVE_PRIVATE_KEY",
-  "GOOGLE_DRIVE_FOLDER_ID",
+  "GOOGLE_DRIVE_IMPERSONATE_USER",
+  // Shared Drive (needed for service accounts in Workspace)
+  "GOOGLE_DRIVE_SHARED_DRIVE_ID",
 ] as const;
 
+export type GoogleDriveAuth =
+  | { mode: "oauth"; clientId: string; clientSecret: string; refreshToken: string }
+  | { mode: "service_account"; clientEmail: string; privateKey: string; impersonateUser?: string };
+
 export type GoogleDriveConfig = {
-  clientEmail: string;
-  privateKey: string;
+  auth: GoogleDriveAuth;
   folderId: string;
+  sharedDriveId?: string;
 };
 
 export type DriveFileInfo = {
@@ -36,18 +56,57 @@ export type DriveFileInfo = {
 const DRIVE_API = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3";
 const FOLDER_MIME = "application/vnd.google-apps.folder";
+const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
 
 export function googleDriveConfigFromEnv(): GoogleDriveConfig | null {
+  const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID?.trim();
+  if (!folderId) return null;
+
+  const clientId = process.env.GOOGLE_DRIVE_CLIENT_ID?.trim();
+  const clientSecret = process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim();
+  const refreshToken = process.env.GOOGLE_DRIVE_REFRESH_TOKEN?.trim();
   const clientEmail = process.env.GOOGLE_DRIVE_CLIENT_EMAIL?.trim();
   const rawKey = process.env.GOOGLE_DRIVE_PRIVATE_KEY?.trim();
-  const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID?.trim();
-  if (!clientEmail || !rawKey || !folderId) return null;
-  const privateKey = rawKey.replace(/\\n/g, "\n");
-  return { clientEmail, privateKey, folderId };
+  const sharedDriveId = process.env.GOOGLE_DRIVE_SHARED_DRIVE_ID?.trim() || undefined;
+
+  if (clientId && clientSecret && refreshToken) {
+    return { auth: { mode: "oauth", clientId, clientSecret, refreshToken }, folderId, sharedDriveId };
+  }
+  if (clientEmail && rawKey) {
+    return {
+      auth: {
+        mode: "service_account",
+        clientEmail,
+        privateKey: rawKey.replace(/\\n/g, "\n"),
+        impersonateUser: process.env.GOOGLE_DRIVE_IMPERSONATE_USER?.trim() || undefined,
+      },
+      folderId,
+      sharedDriveId,
+    };
+  }
+  return null;
 }
 
+/** Missing env var names for the mode that is partially configured (or the default service-account mode). */
 export function missingGoogleDriveEnvVars(): string[] {
-  return GOOGLE_DRIVE_ENV_VARS.filter((name) => !process.env[name]?.trim());
+  const missing: string[] = [];
+  if (!process.env.GOOGLE_DRIVE_FOLDER_ID?.trim()) missing.push("GOOGLE_DRIVE_FOLDER_ID");
+
+  const oauthStarted = Boolean(
+    process.env.GOOGLE_DRIVE_CLIENT_ID?.trim() ||
+      process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim() ||
+      process.env.GOOGLE_DRIVE_REFRESH_TOKEN?.trim()
+  );
+  if (oauthStarted) {
+    for (const name of ["GOOGLE_DRIVE_CLIENT_ID", "GOOGLE_DRIVE_CLIENT_SECRET", "GOOGLE_DRIVE_REFRESH_TOKEN"] as const) {
+      if (!process.env[name]?.trim()) missing.push(name);
+    }
+    return missing;
+  }
+  for (const name of ["GOOGLE_DRIVE_CLIENT_EMAIL", "GOOGLE_DRIVE_PRIVATE_KEY"] as const) {
+    if (!process.env[name]?.trim()) missing.push(name);
+  }
+  return missing;
 }
 
 function base64url(input: string): string {
@@ -56,41 +115,61 @@ function base64url(input: string): string {
 
 const tokenCache = new Map<string, { token: string; expiresAt: number }>();
 
+function authCacheKey(config: GoogleDriveConfig): string {
+  return config.auth.mode === "oauth"
+    ? `oauth:${config.auth.clientId}`
+    : `sa:${config.auth.clientEmail}:${config.auth.impersonateUser ?? ""}`;
+}
+
 async function getAccessToken(config: GoogleDriveConfig): Promise<string> {
-  const cacheKey = `${config.clientEmail}:${config.folderId}`;
+  const cacheKey = authCacheKey(config);
   const cached = tokenCache.get(cacheKey);
   if (cached && Date.now() < cached.expiresAt - 60_000) return cached.token;
 
-  const now = Math.floor(Date.now() / 1000);
-  const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const claim = base64url(
-    JSON.stringify({
-      iss: config.clientEmail,
+  let res: Response;
+  if (config.auth.mode === "oauth") {
+    res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: config.auth.clientId,
+        client_secret: config.auth.clientSecret,
+        refresh_token: config.auth.refreshToken,
+      }),
+      cache: "no-store",
+    });
+  } else {
+    const now = Math.floor(Date.now() / 1000);
+    const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+    const claims: Record<string, string | number> = {
+      iss: config.auth.clientEmail,
       scope: "https://www.googleapis.com/auth/drive",
       aud: "https://oauth2.googleapis.com/token",
       iat: now,
       exp: now + 3600,
-    })
-  );
-  const signer = createSign("RSA-SHA256");
-  signer.update(`${header}.${claim}`);
-  let signature: string;
-  try {
-    signature = signer.sign(config.privateKey).toString("base64url");
-  } catch {
-    throw new Error("GOOGLE_DRIVE_PRIVATE_KEY is not a valid PEM private key for the service account.");
+    };
+    if (config.auth.impersonateUser) claims.sub = config.auth.impersonateUser;
+    const claim = base64url(JSON.stringify(claims));
+    const signer = createSign("RSA-SHA256");
+    signer.update(`${header}.${claim}`);
+    let signature: string;
+    try {
+      signature = signer.sign(config.auth.privateKey).toString("base64url");
+    } catch {
+      throw new Error("GOOGLE_DRIVE_PRIVATE_KEY is not a valid PEM private key for the service account.");
+    }
+    res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion: `${header}.${claim}.${signature}`,
+      }),
+      cache: "no-store",
+    });
   }
-  const assertion = `${header}.${claim}.${signature}`;
 
-  const res = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion,
-    }),
-    cache: "no-store",
-  });
   if (!res.ok) {
     throw new Error(`Google Drive auth failed (${res.status}): ${(await res.text()).slice(0, 300)}`);
   }
@@ -102,6 +181,31 @@ async function getAccessToken(config: GoogleDriveConfig): Promise<string> {
   return data.access_token;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Converts a Drive API error into an actionable message (quota, permission, folder). */
+function describeDriveFailure(status: number, bodyText: string): string {
+  const body = bodyText.slice(0, 500);
+  const lower = body.toLowerCase();
+  if (status === 403 && (lower.includes("storagequotaexceeded") || lower.includes("storage quota") || lower.includes("quota"))) {
+    return (
+      "Google Drive storage quota error: a service account has no Drive storage of its own. " +
+      "Use a Google Workspace Shared Drive folder and set GOOGLE_DRIVE_SHARED_DRIVE_ID, " +
+      "or use OAuth user auth (GOOGLE_DRIVE_CLIENT_ID, GOOGLE_DRIVE_CLIENT_SECRET, GOOGLE_DRIVE_REFRESH_TOKEN). " +
+      `Drive said (${status}): ${body}`
+    );
+  }
+  if (status === 404) {
+    return `Google Drive folder or file not found. Check GOOGLE_DRIVE_FOLDER_ID and, for a service account, share the folder with the service account email as Editor. Drive said (${status}): ${body}`;
+  }
+  if (status === 403) {
+    return `Google Drive permission denied. Share the folder with the service account (Editor / Content manager) or check the OAuth account. Drive said (${status}): ${body}`;
+  }
+  return `Google Drive request failed (${status}): ${body}`;
+}
+
 async function driveFetch(
   config: GoogleDriveConfig,
   url: string,
@@ -111,31 +215,41 @@ async function driveFetch(
   const token = await getAccessToken(config);
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${token}`);
-  const res = await fetch(url, { ...init, headers, cache: "no-store" });
+  let res = await fetch(url, { ...init, headers, cache: "no-store" });
   if (res.status === 401 && retryOnUnauthorized) {
-    tokenCache.delete(`${config.clientEmail}:${config.folderId}`);
-    return driveFetch(config, url, init, false);
+    tokenCache.delete(authCacheKey(config));
+    res = await driveFetch(config, url, init, false);
   }
   return res;
 }
 
 async function driveJson<T>(config: GoogleDriveConfig, url: string, init: RequestInit = {}): Promise<T> {
-  const res = await driveFetch(config, url, init);
-  if (!res.ok) {
-    throw new Error(`Google Drive request failed (${res.status}): ${(await res.text()).slice(0, 300)}`);
+  for (let attempt = 0; ; attempt++) {
+    const res = await driveFetch(config, url, init);
+    if (res.ok) return (await res.json()) as T;
+    const text = await res.text();
+    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+      await sleep(1000 * (attempt + 1));
+      continue;
+    }
+    throw new Error(describeDriveFailure(res.status, text));
   }
-  return (await res.json()) as T;
 }
 
 function escapeQueryValue(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 
-function driveListUrl(query: string, extra = ""): string {
+function driveListUrl(config: GoogleDriveConfig, query: string, pageToken?: string): string {
+  let extra =
+    "&supportsAllDrives=true&includeItemsFromAllDrives=true" + (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "");
+  if (config.sharedDriveId) {
+    extra += `&corpora=drive&driveId=${encodeURIComponent(config.sharedDriveId)}`;
+  }
   return (
     `${DRIVE_API}/files?q=${encodeURIComponent(query)}` +
     `&fields=${encodeURIComponent("nextPageToken,files(id,name,mimeType,size,modifiedTime)")}` +
-    `&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true${extra}`
+    `&pageSize=1000${extra}`
   );
 }
 
@@ -144,11 +258,10 @@ async function listChildren(config: GoogleDriveConfig, parentId: string): Promis
   let pageToken: string | undefined;
   for (let guard = 0; guard < 100; guard++) {
     const query = `'${escapeQueryValue(parentId)}' in parents and trashed = false`;
-    const extra = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
     const data = await driveJson<{
       nextPageToken?: string;
       files?: Array<{ id: string; name: string; mimeType: string; size?: string; modifiedTime?: string }>;
-    }>(config, driveListUrl(query, extra));
+    }>(config, driveListUrl(config, query, pageToken));
     for (const f of data.files ?? []) {
       out.push({
         id: f.id,
@@ -173,7 +286,7 @@ async function findFolder(config: GoogleDriveConfig, parentId: string, name: str
   const query =
     `name = '${escapeQueryValue(name)}' and '${escapeQueryValue(parentId)}' in parents ` +
     `and mimeType = '${FOLDER_MIME}' and trashed = false`;
-  const data = await driveJson<{ files?: Array<{ id: string }> }>(config, driveListUrl(query));
+  const data = await driveJson<{ files?: Array<{ id: string }> }>(config, driveListUrl(config, query));
   const found = data.files?.[0]?.id ?? null;
   if (found) folderCache.set(cacheKey, found);
   return found;
@@ -219,7 +332,7 @@ async function findFileInFolder(config: GoogleDriveConfig, parentId: string, nam
     `and mimeType != '${FOLDER_MIME}' and trashed = false`;
   const data = await driveJson<{
     files?: Array<{ id: string; name: string; mimeType: string; size?: string; modifiedTime?: string }>;
-  }>(config, driveListUrl(query));
+  }>(config, driveListUrl(config, query));
   const f = data.files?.[0];
   if (!f) return null;
   return {
@@ -234,7 +347,8 @@ async function findFileInFolder(config: GoogleDriveConfig, parentId: string, nam
 /**
  * Uploads a file to Drive at a logical path under the configured root folder.
  * Existing files with the same name are updated in place (new revision).
- * Uses a resumable upload session, so any file size works.
+ * Uses a chunked resumable upload session (8 MB chunks), so large files are
+ * not sent as one fragile request. Retries transient 429/5xx failures.
  */
 export async function drivePutObject(
   config: GoogleDriveConfig,
@@ -260,30 +374,84 @@ export async function drivePutObject(
     body: JSON.stringify(existing ? { name } : { name, parents: [parentId] }),
   });
   if (!initRes.ok) {
-    throw new Error(`Google Drive upload session failed (${initRes.status}): ${(await initRes.text()).slice(0, 300)}`);
+    throw new Error(describeDriveFailure(initRes.status, await initRes.text()));
   }
   const location = initRes.headers.get("location");
   if (!location) throw new Error("Google Drive upload session returned no upload URL.");
 
-  const uploadRes = await fetch(location, {
-    method: "PUT",
-    headers: {
-      "Content-Type": contentType,
-      "Content-Length": String(body.byteLength),
-    },
-    body: new Uint8Array(body),
-    cache: "no-store",
-  });
-  if (!uploadRes.ok) {
-    throw new Error(`Google Drive upload failed (${uploadRes.status}): ${(await uploadRes.text()).slice(0, 300)}`);
+  if (body.byteLength === 0) {
+    const emptyRes = await fetch(location, {
+      method: "PUT",
+      headers: { "Content-Type": contentType, "Content-Range": "bytes */0", "Content-Length": "0" },
+      cache: "no-store",
+    });
+    if (!emptyRes.ok) throw new Error(describeDriveFailure(emptyRes.status, await emptyRes.text()));
+    const file = (await emptyRes.json()) as { id: string; name: string; mimeType?: string; size?: string; modifiedTime?: string };
+    return {
+      id: file.id,
+      name: file.name ?? name,
+      mimeType: file.mimeType ?? contentType,
+      size: Number(file.size ?? 0),
+      modifiedTime: file.modifiedTime ?? null,
+    };
   }
-  const file = (await uploadRes.json()) as { id: string; name: string; mimeType?: string; size?: string; modifiedTime?: string };
+
+  let offset = 0;
+  let finalFile: { id: string; name: string; mimeType?: string; size?: string; modifiedTime?: string } | null = null;
+  while (offset < body.byteLength) {
+    const end = Math.min(offset + UPLOAD_CHUNK_BYTES, body.byteLength) - 1;
+    const chunk = Uint8Array.from(body.subarray(offset, end + 1));
+    const rangeHeader = `bytes ${offset}-${end}/${body.byteLength}`;
+    let chunkDone = false;
+    for (let attempt = 0; attempt < 4 && !chunkDone; attempt++) {
+      let res: Response;
+      try {
+        res = await fetch(location, {
+          method: "PUT",
+          headers: {
+            "Content-Type": contentType,
+            "Content-Range": rangeHeader,
+            "Content-Length": String(chunk.byteLength),
+          },
+          body: chunk,
+          cache: "no-store",
+        });
+      } catch (err) {
+        if (attempt === 3) throw err;
+        await sleep(1500 * (attempt + 1));
+        continue;
+      }
+      if (res.status === 308) {
+        // Resume Incomplete — server tells how much it stored.
+        const range = res.headers.get("Range");
+        const match = range ? /bytes=(\d+)-(\d+)/.exec(range) : null;
+        offset = match ? Number(match[2]) + 1 : end + 1;
+        chunkDone = true;
+        break;
+      }
+      if (res.ok) {
+        finalFile = (await res.json()) as { id: string; name: string; mimeType?: string; size?: string; modifiedTime?: string };
+        offset = body.byteLength;
+        chunkDone = true;
+        break;
+      }
+      const text = await res.text();
+      if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+        await sleep(1500 * (attempt + 1));
+        continue;
+      }
+      throw new Error(describeDriveFailure(res.status, text));
+    }
+    if (!chunkDone) throw new Error("Google Drive chunk upload failed after retries.");
+  }
+
+  if (!finalFile) throw new Error("Google Drive upload finished without a file response.");
   return {
-    id: file.id,
-    name: file.name ?? name,
-    mimeType: file.mimeType ?? contentType,
-    size: Number(file.size ?? body.byteLength),
-    modifiedTime: file.modifiedTime ?? null,
+    id: finalFile.id,
+    name: finalFile.name ?? name,
+    mimeType: finalFile.mimeType ?? contentType,
+    size: Number(finalFile.size ?? body.byteLength),
+    modifiedTime: finalFile.modifiedTime ?? null,
   };
 }
 
@@ -312,7 +480,7 @@ export async function driveGetFileMeta(config: GoogleDriveConfig, fileId: string
     `${DRIVE_API}/files/${encodeURIComponent(fileId)}?supportsAllDrives=true&fields=id,name,mimeType,size,modifiedTime`
   );
   if (!res.ok) {
-    throw new Error(`Google Drive file lookup failed (${res.status}): ${(await res.text()).slice(0, 300)}`);
+    throw new Error(describeDriveFailure(res.status, await res.text()));
   }
   const f = (await res.json()) as { id: string; name: string; mimeType: string; size?: string; modifiedTime?: string };
   return {
@@ -327,7 +495,7 @@ export async function driveGetFileMeta(config: GoogleDriveConfig, fileId: string
 export async function driveDownloadFile(config: GoogleDriveConfig, fileId: string): Promise<Buffer> {
   const res = await driveFetch(config, `${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`);
   if (!res.ok) {
-    throw new Error(`Google Drive download failed (${res.status}): ${(await res.text()).slice(0, 300)}`);
+    throw new Error(describeDriveFailure(res.status, await res.text()));
   }
   return Buffer.from(await res.arrayBuffer());
 }

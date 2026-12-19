@@ -27,6 +27,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { isCronAuthorized } from "@/lib/auth/cron-auth";
 import { collectSnapshot } from "@/lib/backup/snapshot";
 import { runSnapshotBackup } from "@/lib/backup/run";
+import { googleDriveConfigFromEnv, missingGoogleDriveEnvVars } from "@/lib/backup/gdrive";
+import { syncStorageToGoogleDrive } from "@/lib/backup/storage-sync";
 
 export const maxDuration = 300;
 
@@ -54,6 +56,32 @@ async function run(req: NextRequest) {
     }
   }
 
+  // Batched storage-only continuation: the weekly workflow (or a manual
+  // retry) calls ?storage=1 until storage.done is true. Each call handles a
+  // bounded batch so the first full upload never times out one request.
+  if (req.nextUrl.searchParams.get("storage") === "1") {
+    const config = googleDriveConfigFromEnv();
+    if (!config) {
+      return NextResponse.json(
+        {
+          ok: false,
+          stage: "config",
+          error: `Google Drive backup is not configured. Add ${missingGoogleDriveEnvVars().join(", ")} in Settings -> Environment.`,
+        },
+        { status: 500 }
+      );
+    }
+    try {
+      const storage = await syncStorageToGoogleDrive(config);
+      return NextResponse.json({ ok: !storage.error, storage });
+    } catch (err) {
+      return NextResponse.json(
+        { ok: false, stage: "storage", error: err instanceof Error ? err.message : String(err) },
+        { status: 500 }
+      );
+    }
+  }
+
   const result = await runSnapshotBackup({ trigger: "cron" });
   if (!result.ok) {
     return NextResponse.json(result, { status: 500 });
@@ -65,10 +93,7 @@ async function run(req: NextRequest) {
     tables: result.manifest.tables.length,
     rows: result.manifest.totalRows,
     skipped: result.manifest.skipped.length,
-    storageUploaded: result.manifest.storage?.uploaded ?? 0,
-    storageSkipped: result.manifest.storage?.skipped ?? 0,
-    storageFailed: result.manifest.storage?.failed ?? 0,
-    storageError: result.manifest.storage?.error ?? null,
+    storage: result.manifest.storage ?? null,
     durationMs: result.manifest.durationMs,
   });
 }

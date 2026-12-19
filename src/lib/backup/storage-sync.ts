@@ -2,10 +2,12 @@
 // documents, certificates, installers) into the same Google Drive backup
 // folder as the weekly database snapshot, under <root>/storage/<bucket>/<path>.
 //
-// Incremental: "storage-index.json" in Drive remembers each synced object's
-// size and updated_at. Unchanged files are skipped, so weekly runs only upload
-// new or changed files. The database itself stays in Supabase; this sync only
-// copies the files to Google Drive.
+// Batched + incremental: each call processes a bounded number of files or a
+// time budget (so the first full run never times out a serverless request).
+// "storage-index.json" in Drive remembers each synced object's size and
+// updated_at. Unchanged files are skipped; the next batch or weekly run picks
+// up the remaining files. The database itself stays in Supabase; this sync
+// only copies the files to Google Drive.
 import { createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { driveDownloadFile, driveFindObjectByKey, drivePutObject, type GoogleDriveConfig } from "@/lib/backup/gdrive";
 
@@ -15,6 +17,10 @@ export type StorageSyncResult = {
   uploaded: number;
   skipped: number;
   failed: number;
+  /** Files still waiting for a later batch (not yet attempted). */
+  remaining: number;
+  /** True when nothing is left (all files already synced or uploaded in this batch). */
+  done: boolean;
   failedFiles: string[];
   indexKey: string;
   error?: string;
@@ -24,7 +30,8 @@ type IndexEntry = { size: number; updatedAt: string | null; fileId: string; sync
 type StorageIndex = { version: 1; updatedAt: string; files: Record<string, IndexEntry> };
 
 const INDEX_KEY = "storage-index.json";
-const CONCURRENCY = 3;
+export const DEFAULT_STORAGE_BATCH_FILES = 80;
+export const DEFAULT_STORAGE_TIME_BUDGET_MS = 170_000;
 
 function contentTypeFor(path: string): string {
   const lower = path.toLowerCase();
@@ -43,9 +50,12 @@ function contentTypeFor(path: string): string {
   return "application/octet-stream";
 }
 
-type StorageObject = { bucket: string; path: string; size: number; updatedAt: string | null };
+type StorageObject = { bucket: string; path: string; size: number; updatedAt: string | null; key: string };
 
-async function listBucketObjects(supabase: ReturnType<typeof createServiceRoleClientUnchecked>, bucket: string): Promise<StorageObject[]> {
+async function listBucketObjects(
+  supabase: ReturnType<typeof createServiceRoleClientUnchecked>,
+  bucket: string
+): Promise<StorageObject[]> {
   const out: StorageObject[] = [];
   async function walk(prefix: string) {
     let offset = 0;
@@ -67,6 +77,7 @@ async function listBucketObjects(supabase: ReturnType<typeof createServiceRoleCl
           out.push({
             bucket,
             path: fullPath,
+            key: `${bucket}/${fullPath}`,
             size: Number(metadata.size ?? 0),
             updatedAt: row.updated_at ?? null,
           });
@@ -80,9 +91,15 @@ async function listBucketObjects(supabase: ReturnType<typeof createServiceRoleCl
   return out;
 }
 
-export async function syncStorageToGoogleDrive(config: GoogleDriveConfig): Promise<StorageSyncResult> {
+export async function syncStorageToGoogleDrive(
+  config: GoogleDriveConfig,
+  options?: { maxFiles?: number; timeBudgetMs?: number }
+): Promise<StorageSyncResult> {
+  const startedAt = Date.now();
+  const maxFiles = Math.max(1, options?.maxFiles ?? DEFAULT_STORAGE_BATCH_FILES);
+  const timeBudgetMs = Math.max(5_000, options?.timeBudgetMs ?? DEFAULT_STORAGE_TIME_BUDGET_MS);
   const supabase = createServiceRoleClientUnchecked();
-  const indexKey = INDEX_KEY;
+
   let index: StorageIndex = { version: 1, updatedAt: new Date().toISOString(), files: {} };
   try {
     const existing = await driveFindObjectByKey(config, INDEX_KEY);
@@ -106,64 +123,67 @@ export async function syncStorageToGoogleDrive(config: GoogleDriveConfig): Promi
     objects.push(...items);
   }
 
+  const pending = objects.filter((obj) => {
+    const known = index.files[obj.key];
+    return !(known && known.size === obj.size && known.updatedAt === obj.updatedAt);
+  });
+  const alreadySynced = objects.length - pending.length;
+
   const result: StorageSyncResult = {
     buckets: (buckets ?? []).length,
     totalFiles: objects.length,
     uploaded: 0,
-    skipped: 0,
+    skipped: alreadySynced,
     failed: 0,
+    remaining: pending.length,
+    done: pending.length === 0,
     failedFiles: [],
-    indexKey,
+    indexKey: INDEX_KEY,
   };
 
-  let cursor = 0;
-  let saveChain: Promise<void> = Promise.resolve();
-  function queueIndexSave() {
-    const snapshot = JSON.stringify({ ...index, updatedAt: new Date().toISOString() } satisfies StorageIndex);
-    saveChain = saveChain.then(async () => {
-      await drivePutObject(config, INDEX_KEY, Buffer.from(snapshot, "utf8"), "application/json");
-    });
-  }
+  if (pending.length === 0) return result;
 
-  async function worker() {
-    for (;;) {
-      const i = cursor++;
-      if (i >= objects.length) return;
-      const obj = objects[i];
-      const key = `${obj.bucket}/${obj.path}`;
-      const known = index.files[key];
-      if (known && known.size === obj.size && known.updatedAt === obj.updatedAt) {
-        result.skipped++;
-        continue;
+  const saveIndex = async () => {
+    const snapshot = JSON.stringify({ ...index, updatedAt: new Date().toISOString() } satisfies StorageIndex);
+    await drivePutObject(config, INDEX_KEY, Buffer.from(snapshot, "utf8"), "application/json");
+  };
+
+  let attempted = 0;
+  let dirty = false;
+  for (const obj of pending) {
+    if (attempted >= maxFiles || Date.now() - startedAt >= timeBudgetMs) break;
+    attempted++;
+    try {
+      const { data: blob, error } = await supabase.storage.from(obj.bucket).download(obj.path);
+      if (error || !blob) throw new Error(error?.message ?? "empty download");
+      const buffer = Buffer.from(await blob.arrayBuffer());
+      const uploaded = await drivePutObject(config, `storage/${obj.key}`, buffer, contentTypeFor(obj.path));
+      index.files[obj.key] = {
+        size: buffer.byteLength,
+        updatedAt: obj.updatedAt,
+        fileId: uploaded.id,
+        syncedAt: new Date().toISOString(),
+      };
+      result.uploaded++;
+      dirty = true;
+      // Save progress periodically so a killed request does not re-upload files.
+      if (dirty && result.uploaded % 10 === 0) {
+        await saveIndex().catch(() => undefined);
       }
-      try {
-        const { data: blob, error } = await supabase.storage.from(obj.bucket).download(obj.path);
-        if (error || !blob) throw new Error(error?.message ?? "empty download");
-        const buffer = Buffer.from(await blob.arrayBuffer());
-        const uploaded = await drivePutObject(config, `storage/${key}`, buffer, contentTypeFor(obj.path));
-        index.files[key] = {
-          size: buffer.byteLength,
-          updatedAt: obj.updatedAt,
-          fileId: uploaded.id,
-          syncedAt: new Date().toISOString(),
-        };
-        result.uploaded++;
-        if (result.uploaded % 20 === 0) queueIndexSave();
-      } catch (err) {
-        result.failed++;
-        if (result.failedFiles.length < 20) {
-          result.failedFiles.push(`${key}: ${err instanceof Error ? err.message : String(err)}`);
-        }
+    } catch (err) {
+      result.failed++;
+      if (result.failedFiles.length < 20) {
+        result.failedFiles.push(`${obj.key}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
   }
 
-  try {
-    await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
-  } finally {
-    queueIndexSave();
+  result.remaining = Math.max(0, pending.length - attempted);
+  result.done = result.remaining === 0 && result.failed === 0;
+
+  if (dirty) {
     try {
-      await saveChain;
+      await saveIndex();
     } catch (err) {
       result.error = `Storage index save failed: ${err instanceof Error ? err.message : String(err)}`;
     }

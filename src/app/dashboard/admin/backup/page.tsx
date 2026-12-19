@@ -1,9 +1,8 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { BACKUP_STALE_AFTER_HOURS, backupFreshness, listBackupRuns, type BackupRunList } from "@/lib/backup/run";
-import { GOOGLE_DRIVE_ENV_VARS } from "@/lib/backup/gdrive";
 import { BackupExportButton } from "./backup-export-button";
 import { BuyerCountryBackfillButton } from "./buyer-country-backfill-button";
-import { CloudBackupButton } from "./cloud-backup-panel";
+import { CloudBackupButton, DriveStorageSyncButton } from "./cloud-backup-panel";
 
 // Backup Export (2026-08-22) — admin-only. One button, one Excel
 // workbook: every order across ALL companies joined with its
@@ -88,22 +87,37 @@ function StoredRuns({ state }: { state: BackupRunList }) {
       <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
         <p className="font-medium">Google Drive backup is not configured yet</p>
         <p className="mt-1">
-          Create a Google Cloud service account, enable the Google Drive API, create a folder in Google Drive and share it
-          with the service account email as <b>Editor</b>. Then add these keys in Settings → Environment:
+          Add these missing keys in Settings → Environment:
         </p>
         <ul className="mt-2 list-inside list-disc font-mono text-xs">
-          {GOOGLE_DRIVE_ENV_VARS.map((name) => (
-            <li key={name}>
-              {name}
-              {state.missing.includes(name) ? " (missing)" : ""}
-            </li>
+          {state.missing.map((name) => (
+            <li key={name}>{name}</li>
           ))}
         </ul>
-        <p className="mt-2 text-xs">
-          Use the folder id from the Drive folder link (the part after <span className="font-mono">/folders/</span>). Keep{" "}
-          <span className="font-mono">SUPABASE_SERVICE_ROLE_KEY</span> set — the same backup also copies every Supabase Storage
-          photo/file to Drive.
-        </p>
+        <div className="mt-3 space-y-2 text-xs">
+          <p>
+            <b>Recommended (personal Gmail): OAuth refresh token.</b> Create an OAuth client in Google Cloud (enable Google
+            Drive API), get a refresh token for your Google account, and set{" "}
+            <span className="font-mono">GOOGLE_DRIVE_CLIENT_ID</span>,{" "}
+            <span className="font-mono">GOOGLE_DRIVE_CLIENT_SECRET</span>,{" "}
+            <span className="font-mono">GOOGLE_DRIVE_REFRESH_TOKEN</span> and{" "}
+            <span className="font-mono">GOOGLE_DRIVE_FOLDER_ID</span>.
+          </p>
+          <p>
+            <b>Service account:</b> set <span className="font-mono">GOOGLE_DRIVE_CLIENT_EMAIL</span>,{" "}
+            <span className="font-mono">GOOGLE_DRIVE_PRIVATE_KEY</span>, <span className="font-mono">GOOGLE_DRIVE_FOLDER_ID</span> and
+            share the folder with the service account email as Editor. Service accounts have no Drive storage quota, so a
+            personal &quot;My Drive&quot; folder can fail with a quota error — use a Google Workspace Shared Drive folder and add{" "}
+            <span className="font-mono">GOOGLE_DRIVE_SHARED_DRIVE_ID</span> (service account as Content manager), or set{" "}
+            <span className="font-mono">GOOGLE_DRIVE_IMPERSONATE_USER</span> with domain-wide delegation.
+          </p>
+          <p>
+            The folder id is the part after <span className="font-mono">/folders/</span> in the Drive folder link. Keep{" "}
+            <span className="font-mono">SUPABASE_SERVICE_ROLE_KEY</span> set — the same backup also copies every Supabase Storage
+            photo/file to Drive. Use the <b>Sync files to Google Drive</b> button below for large uploads: each click uploads one
+            bounded batch.
+          </p>
+        </div>
       </div>
     );
   }
@@ -200,10 +214,12 @@ export default async function BackupExportPage() {
           </div>
           <p className="mb-2 text-xs text-slate-500">
             Database snapshot (Excel + PDF + manifest) and all Supabase Storage photos/files are saved to Google Drive.
-            Files are synced incrementally — only new or changed files are uploaded after the first run. The database
-            itself stays in Supabase. Needs the Google Drive keys below; the one-click ZIP above does not.
+            Storage files are synced in bounded batches and incrementally — only new or changed files are uploaded after the
+            first run, so a large first upload never times out. The database itself stays in Supabase. Needs the Google Drive
+            keys below; the one-click ZIP above does not.
           </p>
           <CloudBackupButton disabled={!runs.configured} />
+          <DriveStorageSyncButton disabled={!runs.configured} />
           <div className="mt-4">
             <StalenessWarning state={runs} />
             <StoredRuns state={runs} />
