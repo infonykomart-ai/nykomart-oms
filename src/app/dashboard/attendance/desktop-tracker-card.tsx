@@ -60,6 +60,13 @@ export function DesktopTrackerCard({
           </p>
         </div>
       </div>
+      <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-900">
+        <span className="font-semibold">Antivirus or Windows Defender blocked the installer?</span> This is a false warning because the app uses
+        a company test certificate. Do not turn off antivirus. Open Windows Security → Virus &amp; threat protection → Protection history,
+        choose the blocked item, and click <span className="font-semibold">Allow on device</span> (or Actions → Restore). If the file was
+        removed, download it again. Your admin can also add an exclusion for the installer and for the app folder{" "}
+        <span className="font-mono">%LOCALAPPDATA%\\Programs\\NYKOMART Work Tracker</span>. Then run the installer again.
+      </div>
       <p className="mt-2 text-[11px] text-slate-500">
         Old versions (1.0.0 / 1.0.1 / 1.0.2) are not supported. If the app shows &ldquo;device revoked or blocked&rdquo;, click Sign out and
         register again with your OMS login.

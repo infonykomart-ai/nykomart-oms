@@ -164,6 +164,31 @@ Not checked / release caveats:
   offline sync or admin revoke was performed. Use the Phase 7 pilot checklist
   below.
 
+## 7b. Antivirus / Windows Defender false warnings
+
+The app tracks approved folders and foreground apps and starts with Windows,
+and it is signed with a self-signed test certificate. Because of that,
+Microsoft Defender, SmartScreen or third-party antivirus can flag or remove
+`NYKOMART-Work-Tracker-Setup-<version>.exe` or `NYKOMART.Tracker.exe`. This is
+a false warning.
+
+Do not turn off antivirus. On the affected PC:
+
+1. Windows Security → Virus & threat protection → Protection history → select
+   the blocked item → **Allow on device** (or Actions → Restore).
+2. If the file was removed, download the installer again and run it.
+3. If the block repeats, add an exclusion for the installer and for the app
+   folder `%LOCALAPPDATA%\Programs\NYKOMART Work Tracker` (Virus & threat
+   protection → Manage settings → Exclusions → Add an exclusion → Folder).
+4. For a SmartScreen prompt on the installer: More info → Run anyway. For a
+   third-party antivirus, allow the same two paths in its quarantine/exclusion
+   settings.
+5. Optional: submit a false-positive report to Microsoft at
+   https://www.microsoft.com/en-us/wdsi/filesubmission.
+
+A CA-issued code-signing certificate (see the caveat in section 7) is the
+permanent fix; rerun `scripts\publish.ps1` with that certificate thumbprint.
+
 ## 8. Pilot checklist
 
 1. Apply migration, deploy OMS, open Work Tracker admin, configure policy,

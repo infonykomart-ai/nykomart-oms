@@ -12596,7 +12596,7 @@ CREATE TABLE IF NOT EXISTS notification_settings (
 -- 4. Organization notification policy (one row per company)
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS notification_policies (
-  company_id                    uuid PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
+  company_id                    uuid NOT NULL PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
   mandatory_task_reminders      boolean NOT NULL DEFAULT true,
   min_reminder_interval_minutes int NOT NULL DEFAULT 15
                                   CHECK (min_reminder_interval_minutes >= 5 AND min_reminder_interval_minutes <= 1440),

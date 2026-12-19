@@ -242,6 +242,18 @@ export default async function WorkTrackerAdminPage({
             </p>
           </div>
         </div>
+        <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900">
+          <div className="font-semibold">Antivirus or Windows Defender blocks the tracker (false warning)</div>
+          <p className="mt-1">
+            The installer and app are signed with the company test certificate, so Windows Defender, SmartScreen or third-party antivirus can
+            flag or remove them. Do not turn off antivirus. On the affected PC: Windows Security → Virus &amp; threat protection → Protection
+            history → select the blocked item → Allow on device (or Actions → Restore), then download the installer again if the file was
+            removed. If the block repeats, add an exclusion for the installer file and for the app folder{" "}
+            <span className="font-mono">%LOCALAPPDATA%\\Programs\\NYKOMART Work Tracker</span> (Windows Security → Virus &amp; threat
+            protection → Manage settings → Exclusions → Add an exclusion → Folder), then install again. For SmartScreen on the installer, choose
+            More info → Run anyway. A CA-issued code-signing certificate removes these warnings for all PCs.
+          </p>
+        </div>
         <p className="mt-3 text-[11px] text-slate-400">
           Installer signer: NYKO MART Work Tracker (Test Signing) · Certificate thumbprint:{" "}
           <span className="font-mono">{downloadLinks.certThumbprint}</span>. This test certificate is trusted only on PCs where step 1 is done.
