@@ -187,7 +187,7 @@ export const MIGRATION_FILES: MigrationManifestEntry[] = [
   { file: "db/2026-11-25-whatsapp-order-status.sql", sha256: "cdbac4247f550a28a1dc79652328e8dc7d2ccf4a74895df5a53129fa37a76427", seq: 176 },
   { file: "db/2026-11-26-purchase-bill-share-resplit.sql", sha256: "8b4a60d616be3b3444904b567624ab2842193bbb9c119882ba9f184e0a19f224", seq: 177 },
   { file: "db/2026-11-26-schema-migrations-ledger.sql", sha256: "6ed823dedbcdbf516d275f483d9b7030bdcada00daec93dc99aefd7cbeea83f4", seq: 178 },
-  { file: "db/2026-11-27-company-scoped-rls.sql", sha256: "e49f3baffc5063cdad126da19cf6f1ed8e8afc001e042e31cbc5794626b877b3", seq: 179 },
+  { file: "db/2026-11-27-company-scoped-rls.sql", sha256: "74aa22319562802497899a23935f67b7dd103a17d2c816ca52430e0c18956929", seq: 179 },
   { file: "db/2026-11-27-orders-whatsapp-sent-at-deprecated.sql", sha256: "af62cfc9b7792251b426f822356d9c79c89e5bf9d5f4217df088a7cdc2314f06", seq: 180 },
   { file: "db/2026-11-27-schema-migrations-sequence.sql", sha256: "02ecc43fe98bfabadf352c61cfac3d4bbf29ac3095d5c187c4eacae6c31de62b", seq: 181 },
   { file: "db/2026-12-02a-activity-events.sql", sha256: "614e1ad5ed7ef3ebac49710e82f81da80a2507e07ca3ef75ced4aee5a5dbe106", seq: 182 },
@@ -205,6 +205,7 @@ export const MIGRATION_FILES: MigrationManifestEntry[] = [
   { file: "db/2026-12-17-unified-work-tracer.sql", sha256: "56f00a1044a78d1a5b244f8e638ddb6f6f800fe8d480d9fcb34b3d836ec4279d", seq: 194 },
   { file: "db/2026-12-17b-employee-notifications.sql", sha256: "b28113c9b6aa796b078b8ec22b7136acf3784946bb53fa0a1fbb1c0b32ea1a17", seq: 195 },
   { file: "db/2026-12-18-dedupe-daily-work-logs.sql", sha256: "57bef80cdd01b86c4acedf37341155aac4e4043bcd6318ca69e581e93d428381", seq: 196 },
+  { file: "db/2026-12-19-rls-notification-policies-scope.sql", sha256: "f9adc66147505f17f9cd53c292a4fa82267925bcbcd00f9348de47f23d50a3f7", seq: 197 },
 ];
 
 /** Lookup for the ledger comparison; null when the file is not in the manifest. */

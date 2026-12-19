@@ -1667,6 +1667,14 @@ export async function probeMigrations(
     probe("db/2026-12-18-dedupe-daily-work-logs.sql", "Daily Work Logs: remove duplicate unsubmitted drafts (one-off repair)",
       "Duplicate unsubmitted daily_work_logs rows stay visible as extra draft copies until the PREVIEW and DELETE blocks in this file are run once.",
       [{ name: "one-off data repair (PREVIEW then DELETE by hand)", promise: manualProbe() }]),
+
+    // 2026-12-19 — scope notification_policies. The 2026-12-17b table shipped
+    // with a permissive `notification_policies_read USING (true)`, and the
+    // 2026-11-27 loop never dropped it. RLS policies are not API-visible, so
+    // this is manual-only; the RLS regression test pins its shape.
+    probe("db/2026-12-19-rls-notification-policies-scope.sql", "Scope notification_policies RLS to the linked-company group",
+      "Every signed-in user can read every company's notification policy through the REST API because the old notification_policies_read policy allows all rows.",
+      [{ name: "no API-visible object (RLS policy)", promise: manualProbe() }]),
   ]);
 }
 

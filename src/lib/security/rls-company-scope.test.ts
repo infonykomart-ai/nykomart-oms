@@ -16,7 +16,13 @@ import { readFileSync } from "node:fs";
 //     someone decides what its NULL means,
 //   * no company table keeps `USING (true)`.
 const MIGRATION = "db/2026-11-27-company-scoped-rls.sql";
+// 2026-12-19 — later nullable-company_id decisions live in this follow-up
+// file so the already-applied 2026-11-27 file (and its ledger hash) stays
+// untouched. The coverage test reads the decision list from both files.
+const FOLLOWUP_MIGRATION = "db/2026-12-19-rls-notification-policies-scope.sql";
 const sql = readFileSync(MIGRATION, "utf8");
+const followupSql = readFileSync(FOLLOWUP_MIGRATION, "utf8");
+const followupCode = followupSql.replace(/--[^\r\n]*/g, "");
 // The rollback recipe in the trailing comments deliberately shows the old
 // blanket policy; structural assertions must look at executable SQL only.
 const code = sql.replace(/--[^\r\n]*/g, "");
@@ -37,8 +43,9 @@ const tables = companyTables();
 const notNull = [...tables].filter(([, info]) => !info.nullable).map(([name]) => name).sort();
 const nullable = [...tables].filter(([, info]) => info.nullable).map(([name]) => name).sort();
 
-const notScopedBlock =
-  sql.match(/DELIBERATELY NOT SCOPED HERE[\s\S]*?(?=\n-- Idempotent)/)?.[0] ?? "";
+const notScopedBlock = [sql, followupSql]
+  .map((text) => text.match(/DELIBERATELY NOT SCOPED HERE[\s\S]*?(?=\n-- Idempotent)/)?.[0] ?? "")
+  .join("\n");
 const notScoped = [...notScopedBlock.matchAll(/\b([a-z][a-z_0-9]+)\b/g)]
   .map((match) => match[1])
   .filter((name) => tables.has(name))
@@ -113,6 +120,23 @@ test("nullable company_id tables are an explicit, reviewed list", () => {
     nullable.filter((name) => name !== "order_whatsapp_messages").sort(),
     "a nullable company_id table changed without a decision — scope it or list it under DELIBERATELY NOT SCOPED"
   );
+});
+
+test("notification_policies is scoped and the old USING (true) policy is dropped", () => {
+  // 2026-12-19 follow-up: the table shipped in 2026-12-17b with
+  // notification_policies_read USING (true), which the 2026-11-27 loop never
+  // dropped. The follow-up must remove it on existing databases and replace it
+  // with the same linked-company scope, and be safe to re-run.
+  assert.match(followupCode, /DROP POLICY IF EXISTS notification_policies_read ON public\.notification_policies/i);
+  assert.match(followupCode, /DROP POLICY IF EXISTS allow_authenticated_all ON public\.notification_policies/i);
+  assert.match(followupCode, /CREATE POLICY company_scope_all ON public\.notification_policies/i);
+  assert.match(followupCode, /company_id = any \(public\.auth_company_ids\(\)\)/);
+  assert.match(followupCode, /WITH CHECK \(company_id = any \(public\.auth_company_ids\(\)\)\)/);
+  assert.match(followupCode, /to_regclass\('public\.notification_policies'\)/i, "must skip cleanly when the table does not exist yet");
+  assert.match(followupCode, /to_regprocedure\('public\.auth_company_ids\(\)'\)/i, "must stop clearly when 2026-11-27 was not run");
+  const created = followupCode.match(/CREATE POLICY company_scope_all ON public\.notification_policies[\s\S]*?auth_company_ids\(\)\)\)'/)?.[0] ?? "";
+  assert.ok(created.length > 0, "notification_policies needs a company-scoped company_scope_all policy");
+  assert.ok(!/USING \(true\)/i.test(followupCode), "no permissive USING (true) policy may remain in the follow-up");
 });
 
 test("the WhatsApp log policy does not open NULL-company rows to everyone", () => {
