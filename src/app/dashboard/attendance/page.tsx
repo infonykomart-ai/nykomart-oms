@@ -40,6 +40,8 @@ import { DailyWorkSummaryPanel } from "./daily-work-summary-panel";
 import { WorkBlocksPanel } from "./work-blocks-panel";
 import { WorkDoneReportPanel } from "./work-done-report-panel";
 import { getDailyWorkSummary, getDraftsForEmployee, materializeDesktopDraftsForDate, regenerateDrafts } from "@/lib/desktop-tracker/service";
+import { buildDesktopTrackerDownloadLinks, DESKTOP_TRACKER_OFFICE_SERVER_URL } from "@/lib/desktop-tracker/download-links";
+import { DesktopTrackerCard } from "./desktop-tracker-card";
 import { getWorkBlocksForEmployee, getWorkReportForEmployee, rebuildWorkBlocksForDay } from "@/lib/work-tracer/service";
 
 const CATEGORY_BADGE: Record<DayCategory, string> = {
@@ -90,6 +92,15 @@ export default async function AttendancePage({
   // every query below already scopes to .eq("employee_id", employee.id)
   // (own data only).
   const dwlSupabase = createServiceRoleClient();
+  const downloadLinks = buildDesktopTrackerDownloadLinks(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  // 2026-12-19 — show the employee install card only while this employee has
+  // no active registered tracker computer.
+  const { data: myTrackerDevices } = await createServiceRoleClientUnchecked()
+    .from("desktop_devices")
+    .select("status")
+    .eq("employee_id", employee.id)
+    .then((r) => (r.error ? { data: [] as { status: string }[], error: r.error } : r));
+  const hasActiveTrackerDevice = (myTrackerDevices ?? []).some((d) => d.status === "active");
   const today = todayIST();
   const [year, month] = today.split("-").map(Number);
   // 2026-12-16 — rebuild today's tracker drafts from the latest synced events
@@ -784,6 +795,10 @@ export default async function AttendancePage({
       <div className="mb-6">
         <h1 className="text-2xl font-semibold text-slate-900">🕒 Attendance, Tasks &amp; Daily Report</h1>
       </div>
+
+      {!hasActiveTrackerDevice && (
+        <DesktopTrackerCard links={downloadLinks} serverUrl={DESKTOP_TRACKER_OFFICE_SERVER_URL} />
+      )}
 
       <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-4">
