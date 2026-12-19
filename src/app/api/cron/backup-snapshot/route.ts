@@ -1,12 +1,14 @@
-// Weekly full data snapshot -> Cloudflare R2 (2026-10-23).
+// Weekly full data snapshot + storage mirror -> Google Drive (2026-12-19).
 //
 //   GET /api/cron/backup-snapshot
 //   Authorization: Bearer $CRON_SECRET
 //
-// Writes, under R2_PREFIX (default "backups"):
-//   <prefix>/<runId>/snapshot-<runId>.xlsx   every table, every row
-//   <prefix>/<runId>/snapshot-<runId>.pdf    readable report + core records
-//   <prefix>/<runId>/manifest.json           receipt: counts + SHA-256 hashes
+// Writes into the configured Google Drive folder:
+//   backups/<runId>/snapshot-<runId>.xlsx    every table, every row
+//   backups/<runId>/snapshot-<runId>.pdf     readable report + core records
+//   backups/<runId>/manifest.json            receipt: counts + SHA-256 hashes
+//   storage/<bucket>/<path>                  every Supabase Storage photo/file
+//   storage-index.json                       incremental sync receipt
 //
 // SCHEDULING: deliberately NOT in vercel.json — this project's Hobby plan is
 // already at its hard cap of two cron entries (see the note at the top of
@@ -16,8 +18,8 @@
 // this route with the same bearer token the other cron routes use.
 //
 // `?dry=1` collects and reports what WOULD be backed up (table/row counts)
-// without touching R2 — the way to prove discovery + database access work
-// before the first real upload.
+// without touching Google Drive — the way to prove discovery + database access
+// work before the first real upload.
 //
 // The same code path is also run manually from Admin -> Backup Export
 // (see src/app/dashboard/admin/backup), so a missed week is one button away.
@@ -26,7 +28,7 @@ import { isCronAuthorized } from "@/lib/auth/cron-auth";
 import { collectSnapshot } from "@/lib/backup/snapshot";
 import { runSnapshotBackup } from "@/lib/backup/run";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 async function run(req: NextRequest) {
   if (!isCronAuthorized(req)) {
@@ -63,6 +65,10 @@ async function run(req: NextRequest) {
     tables: result.manifest.tables.length,
     rows: result.manifest.totalRows,
     skipped: result.manifest.skipped.length,
+    storageUploaded: result.manifest.storage?.uploaded ?? 0,
+    storageSkipped: result.manifest.storage?.skipped ?? 0,
+    storageFailed: result.manifest.storage?.failed ?? 0,
+    storageError: result.manifest.storage?.error ?? null,
     durationMs: result.manifest.durationMs,
   });
 }

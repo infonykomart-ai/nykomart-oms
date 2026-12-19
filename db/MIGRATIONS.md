@@ -124,13 +124,16 @@ There is no automated down-migration. The policy is **forward-fix**:
   (`30 20 * * 6`), plus `workflow_dispatch` for a manual run.
 - **What it does:** calls `/api/cron/backup-snapshot` with the `CRON_SECRET`
   bearer token. The route reads every table and writes
-  `snapshot-<runId>.xlsx`, `snapshot-<runId>.pdf`, `manifest.json` to
-  Cloudflare R2. **Nothing is stored in GitHub.**
+  `backups/<runId>/snapshot-<runId>.xlsx`, `.pdf` and `manifest.json` to
+  Google Drive, and copies every Supabase Storage photo/file to
+  `storage/<bucket>/<path>` in the same Drive folder (incremental via
+  `storage-index.json`). **Nothing is stored in GitHub.**
 - **Download:** `Admin → Backup` (via `/api/admin/backups/download`).
 - **Required secrets:** `CRON_SECRET` (Actions secret, same value as the
-  deployment's). R2 credentials live on the deployment only
-  (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`,
-  optional `R2_PREFIX`) — never in this repository.
+  deployment's). Google Drive credentials live on the deployment only
+  (`GOOGLE_DRIVE_CLIENT_EMAIL`, `GOOGLE_DRIVE_PRIVATE_KEY`,
+  `GOOGLE_DRIVE_FOLDER_ID`) — never in this repository. Share the Drive folder
+  with the service account email as Editor.
 
 **Restore is not the same as backup.** A backup that has never been restored is
 an assumption. Before trusting it: download the newest snapshot, restore it into

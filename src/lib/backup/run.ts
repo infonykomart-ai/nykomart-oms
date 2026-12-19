@@ -1,25 +1,28 @@
-// One weekly snapshot = three objects in Cloudflare R2, under a
-// date-stamped run folder (2026-10-23):
+// One weekly backup = database snapshot + every Supabase Storage file, stored
+// in Google Drive under the configured root folder (2026-12-19, replaces the
+// old Cloudflare R2 bucket):
 //
-//   <prefix>/<runId>/snapshot.xlsx    every table, every row
-//   <prefix>/<runId>/snapshot.pdf     human-readable report + core records
-//   <prefix>/<runId>/manifest.json    what was captured, sizes, SHA-256
+//   backups/<runId>/snapshot-<runId>.xlsx    every table, every row
+//   backups/<runId>/snapshot-<runId>.pdf     human-readable report + core records
+//   backups/<runId>/manifest.json            what was captured, sizes, SHA-256
+//   storage/<bucket>/<path>                  every photo, document, attachment
+//   storage-index.json                       incremental sync receipt (size/time)
 //
-// The manifest is the run's receipt: the admin page and any future automation
-// read it to know exactly which tables/rows a given backup contains, without
-// downloading the workbook. Restore is intentionally DOWNLOAD-ONLY (the scope
-// chosen for this feature) — nothing in the app can overwrite live data from a
-// backup, so a compromised or buggy backup can never corrupt the database.
+// The database stays in Supabase. The manifest is the run's receipt: the admin
+// page reads it to know exactly which tables/rows/files a backup contains
+// without downloading the workbook. Restore is intentionally DOWNLOAD-ONLY —
+// nothing in the app can overwrite live data from a backup.
 import { createHash } from "node:crypto";
 import { collectSnapshot, buildSnapshotWorkbook, type SnapshotData } from "@/lib/backup/snapshot";
 import { renderSnapshotReportPdf } from "@/lib/backup/report-pdf";
 import {
-  missingR2EnvVars,
-  r2ConfigFromEnv,
-  r2ListObjects,
-  r2PutObject,
-  type R2Config,
-} from "@/lib/backup/r2";
+  driveListBackupRuns,
+  drivePutObject,
+  googleDriveConfigFromEnv,
+  missingGoogleDriveEnvVars,
+  type GoogleDriveConfig,
+} from "@/lib/backup/gdrive";
+import { syncStorageToGoogleDrive, type StorageSyncResult } from "@/lib/backup/storage-sync";
 
 export type BackupManifest = {
   version: 1;
@@ -32,6 +35,8 @@ export type BackupManifest = {
   skipped: Array<{ name: string; reason: string }>;
   /** The two data files. Their hashes are what a restore can verify against. */
   files: Record<"xlsx" | "pdf", { key: string; bytes: number; sha256: string }>;
+  /** Google Drive storage-file mirror result for this run. */
+  storage?: StorageSyncResult;
   /** Where this receipt lives (a manifest cannot hash itself). */
   manifestKey: string;
 };
@@ -55,14 +60,14 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Builds and uploads one complete snapshot. Never throws — the route reports `ok:false`. */
+/** Builds and uploads one complete backup. Never throws — the route reports `ok:false`. */
 export async function runSnapshotBackup(options?: { trigger?: "cron" | "manual" }): Promise<BackupRunResult> {
-  const config = r2ConfigFromEnv();
+  const config = googleDriveConfigFromEnv();
   if (!config) {
     return {
       ok: false,
       stage: "config",
-      error: `Backup storage is not configured. Add ${missingR2EnvVars().join(", ") || "R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET"} in Settings -> Environment.`,
+      error: `Google Drive backup is not configured. Add ${missingGoogleDriveEnvVars().join(", ") || "GOOGLE_DRIVE_CLIENT_EMAIL, GOOGLE_DRIVE_PRIVATE_KEY, GOOGLE_DRIVE_FOLDER_ID"} in Settings -> Environment.`,
     };
   }
 
@@ -95,12 +100,28 @@ export async function runSnapshotBackup(options?: { trigger?: "cron" | "manual" 
     return { ok: false, stage: "render", error: describeError(err) };
   }
 
-  const base = `${config.prefix}/${runId}`;
+  const base = `backups/${runId}`;
   const keys = {
     xlsx: `${base}/${files.xlsx}`,
     pdf: `${base}/${files.pdf}`,
     manifest: `${base}/manifest.json`,
   };
+
+  let storage: StorageSyncResult;
+  try {
+    storage = await syncStorageToGoogleDrive(config);
+  } catch (err) {
+    storage = {
+      buckets: 0,
+      totalFiles: 0,
+      uploaded: 0,
+      skipped: 0,
+      failed: 0,
+      failedFiles: [],
+      indexKey: "storage-index.json",
+      error: describeError(err),
+    };
+  }
 
   const manifest: BackupManifest = {
     version: 1,
@@ -115,6 +136,7 @@ export async function runSnapshotBackup(options?: { trigger?: "cron" | "manual" 
       xlsx: { key: keys.xlsx, bytes: xlsx.byteLength, sha256: sha256(xlsx) },
       pdf: { key: keys.pdf, bytes: pdf.byteLength, sha256: sha256(pdf) },
     },
+    storage,
     manifestKey: keys.manifest,
   };
   const manifestBuffer = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");
@@ -123,14 +145,14 @@ export async function runSnapshotBackup(options?: { trigger?: "cron" | "manual" 
     // xlsx/pdf first, manifest LAST: a listed run without a manifest is a
     // visible partial upload, while a manifest without files would claim a
     // backup that isn't actually there.
-    await r2PutObject(
+    await drivePutObject(
       config,
       keys.xlsx,
       xlsx,
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     );
-    await r2PutObject(config, keys.pdf, pdf, "application/pdf");
-    await r2PutObject(config, keys.manifest, manifestBuffer, "application/json");
+    await drivePutObject(config, keys.pdf, pdf, "application/pdf");
+    await drivePutObject(config, keys.manifest, manifestBuffer, "application/json");
   } catch (err) {
     return { ok: false, stage: "upload", error: describeError(err) };
   }
@@ -150,34 +172,27 @@ export type BackupRunList =
   | { configured: true; error: string; runs: [] }
   | { configured: true; error: null; runs: BackupRun[] };
 
-/** Groups the stored objects by run folder. Newest run first. */
-export async function listBackupRuns(config: R2Config | null = r2ConfigFromEnv()): Promise<BackupRunList> {
+/** Groups the stored Drive files by run folder. Newest run first. */
+export async function listBackupRuns(config: GoogleDriveConfig | null = googleDriveConfigFromEnv()): Promise<BackupRunList> {
   if (!config) {
-    return { configured: false, missing: missingR2EnvVars(), runs: [] };
+    return { configured: false, missing: missingGoogleDriveEnvVars(), runs: [] };
   }
   try {
-    const objects = await r2ListObjects(config, `${config.prefix}/`);
-    const byRun = new Map<string, BackupRunFile[]>();
-    for (const object of objects) {
-      const rest = object.key.slice(config.prefix.length + 1);
-      const [runId, ...fileParts] = rest.split("/");
-      if (!runId || fileParts.length === 0) continue;
-      const files = byRun.get(runId) ?? [];
-      files.push({
-        name: fileParts.join("/"),
-        key: object.key,
-        size: object.size,
-        lastModified: object.lastModified,
-      });
-      byRun.set(runId, files);
-    }
-    const runs: BackupRun[] = Array.from(byRun.entries())
-      .map(([runId, files]) => ({
-        runId,
-        files: files.sort((a, b) => a.name.localeCompare(b.name)),
-      }))
-      .sort((a, b) => b.runId.localeCompare(a.runId));
-    return { configured: true, error: null, runs };
+    const runs = await driveListBackupRuns(config);
+    return {
+      configured: true,
+      error: null,
+      runs: runs.map((run) => ({
+        runId: run.runId,
+        files: run.files.map((f) => ({
+          name: f.name,
+          // For Google Drive the key is the Drive file id used by the download route.
+          key: f.id,
+          size: f.size,
+          lastModified: f.modifiedTime,
+        })),
+      })),
+    };
   } catch (err) {
     return { configured: true, error: describeError(err), runs: [] };
   }
@@ -190,10 +205,10 @@ export async function listBackupRuns(config: R2Config | null = r2ConfigFromEnv()
 // (.github/workflows/weekly-backup.yml) because this plan's two cron slots are
 // taken. That has one failure mode this code can see and nobody else would:
 // the workflow gets disabled, loses its CRON_SECRET, or its run fails, and the
-// bucket simply stops growing — silently. So freshness is computed from the
-// stored runs themselves (the bucket is the only source of truth; a local
-// "last backup" flag could disagree with it) and shown as a warning, and the
-// daily sync-orders cron re-runs a due backup as a fallback.
+// backup folder simply stops growing — silently. So freshness is computed from
+// the stored runs themselves (Google Drive is the only source of truth) and
+// shown as a warning, and the daily sync-orders cron re-runs a due backup as a
+// fallback.
 // ---------------------------------------------------------------------------
 
 /** Weekly target + one day of grace before the newest snapshot counts as stale. */

@@ -261,7 +261,7 @@ function CoverPage({ input }: { input: ReportPdfInput }) {
       <Text style={styles.coverNote}>
         This report is the readable summary. The companion Excel workbook contains every row of every table, exactly as
         it existed at the moment above - use it to restore or re-import data. Both files are stored in the
-        organisation&apos;s Cloudflare R2 bucket and can be downloaded again from Admin → Backup Export.
+        organisation&apos;s Google Drive backup folder and can be downloaded again from Admin → Backup Export.
       </Text>
     </Page>
   );

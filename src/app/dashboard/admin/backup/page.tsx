@@ -1,6 +1,6 @@
 import { requireCapability } from "@/lib/auth/require-capability";
 import { BACKUP_STALE_AFTER_HOURS, backupFreshness, listBackupRuns, type BackupRunList } from "@/lib/backup/run";
-import { R2_ENV_VARS } from "@/lib/backup/r2";
+import { GOOGLE_DRIVE_ENV_VARS } from "@/lib/backup/gdrive";
 import { BackupExportButton } from "./backup-export-button";
 import { BuyerCountryBackfillButton } from "./buyer-country-backfill-button";
 import { CloudBackupButton } from "./cloud-backup-panel";
@@ -14,13 +14,14 @@ import { CloudBackupButton } from "./cloud-backup-panel";
 // "reports" or "invoicing".
 //
 // 2026-10-23 — Cloud Backup: the weekly full snapshot stored in Cloudflare
-// R2 (every table as Excel + a readable PDF), plus the list of stored runs.
+// R2; 2026-12-19 — Google Drive now stores the Excel/PDF snapshot, the run
+// manifests AND a mirror of every Supabase Storage photo/file.
 //
 // 2026-11-21 — "pure oms me jo data hai uska backup one click me download …
-// pura excel me zip file me chahiye": a direct, R2-free download of the SAME
-// full snapshot as a ZIP of Excel workbooks (Summary + one workbook per
-// domain + MANIFEST.json), plus the extra backup sections merged into one
-// card instead of three competing ones. The weekly R2 snapshot and the quick
+// pura excel me zip file me chahiye": a direct download of the SAME full
+// snapshot as a ZIP of Excel workbooks (Summary + one workbook per domain +
+// MANIFEST.json), plus the extra backup sections merged into one card instead
+// of three competing ones. The weekly Google Drive backup and the quick
 // orders-only workbook stay, as secondary actions inside that card.
 
 // The stored-run list is read from R2 on every visit (the list calls use
@@ -85,13 +86,13 @@ function StoredRuns({ state }: { state: BackupRunList }) {
   if (!state.configured) {
     return (
       <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-        <p className="font-medium">Storage not configured yet</p>
+        <p className="font-medium">Google Drive backup is not configured yet</p>
         <p className="mt-1">
-          Add these keys in Settings → Environment (Cloudflare R2 → bucket → &quot;Manage R2 API Tokens&quot; creates the
-          first three):
+          Create a Google Cloud service account, enable the Google Drive API, create a folder in Google Drive and share it
+          with the service account email as <b>Editor</b>. Then add these keys in Settings → Environment:
         </p>
         <ul className="mt-2 list-inside list-disc font-mono text-xs">
-          {R2_ENV_VARS.map((name) => (
+          {GOOGLE_DRIVE_ENV_VARS.map((name) => (
             <li key={name}>
               {name}
               {state.missing.includes(name) ? " (missing)" : ""}
@@ -99,8 +100,9 @@ function StoredRuns({ state }: { state: BackupRunList }) {
           ))}
         </ul>
         <p className="mt-2 text-xs">
-          Optional: <span className="font-mono">R2_PREFIX</span> (defaults to{" "}
-          <span className="font-mono">backups</span>).
+          Use the folder id from the Drive folder link (the part after <span className="font-mono">/folders/</span>). Keep{" "}
+          <span className="font-mono">SUPABASE_SERVICE_ROLE_KEY</span> set — the same backup also copies every Supabase Storage
+          photo/file to Drive.
         </p>
       </div>
     );
@@ -197,8 +199,9 @@ export default async function BackupExportPage() {
             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">Every Sunday, 02:00 IST</span>
           </div>
           <p className="mb-2 text-xs text-slate-500">
-            The same snapshot stored in Cloudflare R2 (Excel + PDF) and kept between deploys. Needs the R2 keys below;
-            the one-click ZIP above does not.
+            Database snapshot (Excel + PDF + manifest) and all Supabase Storage photos/files are saved to Google Drive.
+            Files are synced incrementally — only new or changed files are uploaded after the first run. The database
+            itself stays in Supabase. Needs the Google Drive keys below; the one-click ZIP above does not.
           </p>
           <CloudBackupButton disabled={!runs.configured} />
           <div className="mt-4">

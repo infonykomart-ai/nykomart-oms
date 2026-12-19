@@ -64,12 +64,13 @@ export async function GET(req: NextRequest) {
   // The weekly snapshot's clock lives outside Vercel
   // (.github/workflows/weekly-backup.yml) because this plan's two cron slots
   // are spent. If that workflow is disabled, loses CRON_SECRET, or its run
-  // fails, nothing in the app noticed before — the bucket just stopped
-  // growing. So each daily run checks the newest stored run and takes one when
+  // fails, nothing in the app noticed before — the Drive backup folder just stopped
+  // growing. So each daily run checks the newest Drive backup and takes one when
   // it is overdue. Runs FIRST and in its own try/catch: a backup failure must
   // never stop the sync, and the sync must never stop the backup.
   //
-  // It costs one R2 LIST per day, and the full snapshot at most once a week.
+  // It costs one Google Drive foldered listing per day, and the full backup at
+  // most once a week.
   // On the days it does run, this route's remaining time is smaller — the
   // WhatsApp retry budget below (20s) still leaves room inside maxDuration 60.
   let backup: Record<string, unknown>;

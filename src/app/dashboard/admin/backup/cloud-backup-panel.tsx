@@ -36,7 +36,7 @@ export function CloudBackupButton({ disabled }: { disabled: boolean }) {
         disabled={isPending || disabled}
         className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-50"
       >
-        {isPending ? "Backing up…" : "☁️ Run backup now"}
+        {isPending ? "Backing up…" : "☁️ Run Google Drive backup now"}
       </button>
       {notice && (
         <p className={`mt-2 text-xs ${failed ? "text-red-600" : "text-slate-500"}`}>{notice}</p>

@@ -95,19 +95,24 @@ async function fetchAllPages<T>(
 // Cloud Backup (2026-10-23) — manual run of the same weekly snapshot the
 // GitHub Actions schedule triggers (see api/cron/backup-snapshot/route.ts and
 // src/lib/backup/run.ts). Same `data_export_admin` capability as everything
-// else on this page; the pipeline reads the whole database but only ever
-// WRITES new objects to R2 (restore is deliberately download-only).
+// else on this page; the pipeline reads the whole database and all Supabase
+// Storage files and only ever WRITES new files to Google Drive (restore is
+// deliberately download-only).
 export async function runBackupNow(): Promise<{ ok: boolean; message: string }> {
   await requireCapability("data_export_admin");
   const result = await runSnapshotBackup({ trigger: "manual" });
   if (!result.ok) {
     return { ok: false, message: `Backup failed (${result.stage}): ${result.error}` };
   }
+  const s = result.manifest.storage;
+  const storageText = s
+    ? ` Files: ${s.uploaded} uploaded, ${s.skipped} already synced${s.failed ? `, ${s.failed} failed` : ""}${s.error ? ` (${s.error})` : ""}.`
+    : "";
   // The stored-run list lives on the page this action is called from.
   revalidatePath("/dashboard/admin/backup");
   return {
     ok: true,
-    message: `Backup ${result.runId} saved — ${result.manifest.tables.length} tables, ${result.manifest.totalRows.toLocaleString("en-IN")} rows.`,
+    message: `Backup ${result.runId} saved to Google Drive — ${result.manifest.tables.length} tables, ${result.manifest.totalRows.toLocaleString("en-IN")} rows.${storageText}`,
   };
 }
 

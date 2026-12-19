@@ -1,9 +1,11 @@
-# Weekly full data snapshot -> Cloudflare R2 (2026-10-23).
+# Weekly full data snapshot + storage mirror -> Google Drive (2026-12-19).
 #
 # Calls the deployment's /api/cron/backup-snapshot route with the same bearer
 # token the other cron routes use. The route (src/app/api/cron/backup-snapshot/
-# route.ts) reads every table and writes three objects per run to R2:
-#   snapshot-<runId>.xlsx, snapshot-<runId>.pdf, manifest.json
+# route.ts) reads every table and writes the snapshot to Google Drive, plus
+# copies every Supabase Storage photo/file to Drive (incremental):
+#   backups/<runId>/snapshot-<runId>.xlsx, .pdf, manifest.json
+#   storage/<bucket>/<path>
 # Nothing is stored in GitHub — this workflow is only the clock.
 #
 # WHY GITHUB ACTIONS: the project's host is on the Vercel Hobby plan, which
@@ -16,10 +18,10 @@
 # OPTIONAL repository variable/secret:
 #   BACKUP_APP_URL   defaults to https://www.nykoinfotech.com
 #
-# The R2 credentials (R2_ACCOUNT_ID / R2_ACCESS_KEY_ID /
-# R2_SECRET_ACCESS_KEY / R2_BUCKET, optional R2_PREFIX) live on the deployment
+# The Google Drive credentials (GOOGLE_DRIVE_CLIENT_EMAIL /
+# GOOGLE_DRIVE_PRIVATE_KEY / GOOGLE_DRIVE_FOLDER_ID) live on the deployment
 # (Settings -> Environment), never here.
-name: Weekly Cloud Backup
+name: Weekly Google Drive Backup
 
 on:
   schedule:

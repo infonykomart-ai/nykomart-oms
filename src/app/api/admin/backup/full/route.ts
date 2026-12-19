@@ -2,7 +2,7 @@
 // GET /api/admin/backup/full
 //
 // Every table the database exposes, as Excel workbooks inside ONE ZIP. This is
-// deliberately independent of the Cloudflare R2 configuration the weekly
+// deliberately independent of the Google Drive configuration the weekly
 // snapshot needs: it only uses the Supabase keys the app already runs on, so
 // the button works on a fresh deployment. Both paths read the same
 // collectSnapshot(), so the tables covered are identical.
