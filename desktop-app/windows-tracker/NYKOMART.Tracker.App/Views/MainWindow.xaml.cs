@@ -86,7 +86,9 @@ public partial class MainWindow : Window
         EmployeeText.Text = session.EmployeeName;
         DeviceStatusText.Text = cfg is not null
             ? $"{cfg.Device.Name} · {cfg.Device.Type} computer · device status: {cfg.Device.Status}"
-            : $"{session.EmployeeName} · offline or awaiting consent";
+            : _coordinator.RemoteBlocked
+                ? $"{session.EmployeeName} · device revoked — sign out and register again"
+                : $"{session.EmployeeName} · {_coordinator.SyncStatusText}";
 
         TrackingBanner.Visibility = Visibility.Visible;
         if (_coordinator.RemoteBlocked)
@@ -94,7 +96,21 @@ public partial class MainWindow : Window
             TrackingBanner.Background = Brush("#FEE2E2");
             TrackingBanner.BorderBrush = Brush("#FCA5A5");
             BannerText.Foreground = Brush("#991B1B");
-            BannerText.Text = "■ Tracking stopped — this device was revoked or blocked by an administrator.";
+            BannerText.Text = "■ This device was revoked or blocked. Click Sign out (top right), then register this computer again.";
+        }
+        else if (cfg is not null && !cfg.Consent.Granted)
+        {
+            TrackingBanner.Background = Brush("#FEF3C7");
+            TrackingBanner.BorderBrush = Brush("#FCD34D");
+            BannerText.Foreground = Brush("#78350F");
+            BannerText.Text = "⏳ Consent pending — open Sync & Settings, click Review privacy notice, tick the consent box and press I Consent to start tracking.";
+        }
+        else if (cfg is not null && cfg.Device.Status != "active")
+        {
+            TrackingBanner.Background = Brush("#FEF3C7");
+            TrackingBanner.BorderBrush = Brush("#FCD34D");
+            BannerText.Foreground = Brush("#78350F");
+            BannerText.Text = "⏳ Waiting for device activation — accept the privacy consent to activate this computer.";
         }
         else if (state == TrackerState.Active)
         {
@@ -115,14 +131,17 @@ public partial class MainWindow : Window
             TrackingBanner.Background = Brush("#E2E8F0");
             TrackingBanner.BorderBrush = Brush("#CBD5E1");
             BannerText.Foreground = Brush("#334155");
-            BannerText.Text = "■ Tracking stopped — no activity is recorded.";
+            BannerText.Text = cfg is null
+                ? "■ Offline — cannot reach OMS. Check the internet connection and click Refresh."
+                : "■ Tracking stopped — no activity is recorded.";
         }
         BannerPauseButton.Visibility = state == TrackerState.Active ? Visibility.Visible : Visibility.Collapsed;
         BannerResumeButton.Visibility = state == TrackerState.Paused ? Visibility.Visible : Visibility.Collapsed;
         BannerStopButton.Visibility = state != TrackerState.Stopped ? Visibility.Visible : Visibility.Collapsed;
 
         var consentGranted = cfg?.Consent.Granted == true;
-        StartButton.IsEnabled = !_busy && state == TrackerState.Stopped && consentGranted && !_coordinator.RemoteBlocked;
+        var deviceActive = cfg?.Device.Status == "active";
+        StartButton.IsEnabled = !_busy && state == TrackerState.Stopped && consentGranted && deviceActive && !_coordinator.RemoteBlocked;
         PauseButton.IsEnabled = !_busy && state == TrackerState.Active;
         ResumeButton.IsEnabled = !_busy && state == TrackerState.Paused;
         StopButton.IsEnabled = !_busy && state != TrackerState.Stopped;
@@ -135,7 +154,11 @@ public partial class MainWindow : Window
         {
             TrackerState.Active => "Status: active. Idle time is excluded automatically.",
             TrackerState.Paused => "Status: paused. Paused time is never counted as work.",
-            _ => consentGranted ? "Status: stopped." : "Status: stopped — consent is required before tracking starts.",
+            _ => consentGranted && deviceActive
+                ? "Status: stopped."
+                : cfg is null
+                    ? "Status: offline — retry when the internet is back."
+                    : "Status: stopped — consent is required before tracking starts.",
         };
 
         var today = _coordinator.TodayActivity;

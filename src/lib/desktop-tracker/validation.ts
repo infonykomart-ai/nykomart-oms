@@ -333,6 +333,31 @@ export function trackerRowBody(d: {
   return text.replace(/\s+/g, " ").trim();
 }
 
+// 2026-12-19 — tracker report rows are now saved as clean human lines
+// ("Website work — x" / "Application work — x" / "Work in x") without the
+// old "[Work Tracker]" prefix, so submitted reports read like a normal
+// employee report. Old rows keep the prefix and are still recognised.
+export const TRACKER_LOG_PREFIX = "[Work Tracker]";
+const TRACKER_ROW_TITLE_PREFIXES = [
+  "Website work — ",
+  "Application work — ",
+  "Work in ",
+  "General Desktop Activity",
+  "Desktop file activity outside a mapped folder",
+];
+
+/** Returns the generated draft title for a tracker-created report row, or null for a manual row. */
+export function trackerRowTitle(description: string | null | undefined): string | null {
+  const first = (description ?? "").split("\n")[0]?.trim() ?? "";
+  if (!first) return null;
+  if (first.startsWith(`${TRACKER_LOG_PREFIX} `)) return first.slice(TRACKER_LOG_PREFIX.length + 1).trim() || null;
+  return TRACKER_ROW_TITLE_PREFIXES.some((p) => first.startsWith(p)) ? first : null;
+}
+
+export function isTrackerRowDescription(description: string | null | undefined): boolean {
+  return trackerRowTitle(description) !== null;
+}
+
 export function resolveSupersededBrowserDraft(
   d: { title: string; status: string; employee_description: string | null },
   browserNames: Set<string>

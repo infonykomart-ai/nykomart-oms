@@ -238,6 +238,7 @@ export default async function WorkTrackerAdminPage({
               Run <span className="font-mono">{downloadLinks.installerFilename}</span>, open NYKOMART Work Tracker, keep the OMS Server URL as{" "}
               <span className="font-mono">{DESKTOP_TRACKER_OFFICE_SERVER_URL}</span>, sign in with the OMS email and password, choose computer type{" "}
               <span className="font-semibold">office</span> for a single office PC, accept the privacy consent, then turn on “Start with Windows” in Sync &amp; Settings.
+              If the app shows “device revoked or blocked”, click <span className="font-semibold">Sign out</span> and register again with the OMS login. Old installers (1.0.0 / 1.0.1 / 1.0.2) should be replaced with this one.
             </p>
           </div>
         </div>

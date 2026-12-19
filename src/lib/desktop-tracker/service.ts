@@ -15,6 +15,9 @@ import {
   summarizeDailyWork,
   validateApprovedFolderPath,
   trackerRowBody,
+  trackerRowTitle,
+  isTrackerRowDescription,
+  TRACKER_LOG_PREFIX,
   validateDesktopEvent,
   type DraftSourceEvent,
   type StoredInterval,
@@ -965,7 +968,7 @@ export async function getDraftReportLines(employeeId: string, date: string): Pro
 // Daily Work Report drafts (daily_work_logs)
 // ---------------------------------------------------------------------------
 
-export const TRACKER_LOG_PREFIX = "[Work Tracker]";
+export { TRACKER_LOG_PREFIX };
 
 function trackerLogCategory(title: string, description: string): string {
   const text = `${title} ${description}`.toLowerCase();
@@ -1012,14 +1015,15 @@ export async function materializeDesktopDraftsForDate(
     if (draftError) return;
     const active = (drafts ?? []).filter((d) => d.status !== "excluded");
 
-    const { data: existingRows, error: existingError } = await supabase
+    const { data: dayRows, error: existingError } = await supabase
       .from("daily_work_logs")
-      .select("id, description, submitted_at, category, time_spent_seconds")
+      .select("id, description, submitted_at, category, time_spent_seconds, work_status")
       .eq("employee_id", employeeId)
-      .eq("log_date", date)
-      .like("description", `${TRACKER_LOG_PREFIX}%`);
+      .eq("log_date", date);
     if (existingError) return;
-    const existing = existingRows ?? [];
+    // Tracker rows are recognised by their generated title line (old rows
+    // also carry the "[Work Tracker]" prefix). Manual rows are never touched.
+    const existing = (dayRows ?? []).filter((r) => isTrackerRowDescription(r.description));
     const nowIso = new Date().toISOString();
     const usedIds = new Set<string>();
 
@@ -1044,22 +1048,27 @@ export async function materializeDesktopDraftsForDate(
     }
 
     for (const d of active) {
-      const header = `${TRACKER_LOG_PREFIX} ${d.title}`.slice(0, 200);
+      const header = d.title.slice(0, 200);
       const body = trackerRowBody(d);
+      // Clean row text (no internal prefix): the report shows Work Type,
+      // Completed status, Time Consumed and this description, so the employee
+      // only checks the rows and presses Submit report.
       const description = `${header}\n${body}`.slice(0, 4000);
       const category = trackerLogCategory(d.title, body);
       const minutes = Math.max(0, Math.min(24 * 60, Math.round(d.suggested_duration_minutes || 0)));
       const seconds = minutes * 60;
-      const match = existing.find((r) => !usedIds.has(r.id) && (r.description ?? "").startsWith(header));
+      const match = existing.find((r) => !usedIds.has(r.id) && trackerRowTitle(r.description) === header);
 
       if (match) {
         usedIds.add(match.id);
+        const matchTitle = trackerRowTitle(match.description) ?? "";
+        const titleLine = (match.description ?? "").split("\n")[0]?.trim() ?? "";
+        const oldBody = (match.description ?? "").replace(titleLine, "").trim();
         if (match.submitted_at) {
           // A tracker row submitted earlier in the day is only a snapshot.
           // Keep its auto text and time in sync with the current draft so it
           // does not show old time next to the new website rows. A real
           // hand-written employee text is never replaced.
-          const oldBody = (match.description ?? "").slice(header.length).trim();
           if (oldBody && !isAutoDraftText(oldBody)) continue;
           const changed =
             (match.description ?? "") !== description ||
@@ -1068,15 +1077,26 @@ export async function materializeDesktopDraftsForDate(
           if (changed) {
             await supabase
               .from("daily_work_logs")
-              .update({ description, category, time_spent_seconds: seconds, updated_at: nowIso })
+              .update({ description, category, work_status: "Completed", time_spent_seconds: seconds, updated_at: nowIso })
               .eq("id", match.id)
               .eq("employee_id", employeeId);
           }
           continue;
         }
+        // A hand-written replacement keeps its text; if the row was edited
+        // before, never clobber the employee's wording.
+        if (oldBody && !isAutoDraftText(oldBody) && matchTitle === header) {
+          await supabase
+            .from("daily_work_logs")
+            .update({ time_spent_seconds: seconds, work_status: "Completed", updated_at: nowIso })
+            .eq("id", match.id)
+            .eq("employee_id", employeeId)
+            .is("submitted_at", null);
+          continue;
+        }
         await supabase
           .from("daily_work_logs")
-          .update({ description, category, time_spent_seconds: seconds, updated_at: nowIso })
+          .update({ description, category, work_status: "Completed", time_spent_seconds: seconds, updated_at: nowIso })
           .eq("id", match.id)
           .eq("employee_id", employeeId)
           .is("submitted_at", null);
@@ -1087,7 +1107,7 @@ export async function materializeDesktopDraftsForDate(
           log_date: date,
           category,
           description,
-          work_status: "In Progress",
+          work_status: "Completed",
           priority: "Medium",
           time_spent_seconds: seconds,
           updated_at: nowIso,
@@ -1100,13 +1120,14 @@ export async function materializeDesktopDraftsForDate(
     // row this was already removed below. A submitted auto row has no current
     // draft left to match, so remove it too and stop it from adding old time
     // beside the website rows. A hand-written note stays with zero time.
-    const browserPrefix = `${TRACKER_LOG_PREFIX} Application work — `;
+    const browserPrefix = "Application work — ";
     for (const r of existing) {
       if (usedIds.has(r.id) || !r.submitted_at) continue;
-      const desc = r.description ?? "";
-      if (!desc.startsWith(browserPrefix)) continue;
-      const name = desc.slice(browserPrefix.length).split("\n")[0].trim();
+      const title = trackerRowTitle(r.description) ?? "";
+      if (!title.startsWith(browserPrefix)) continue;
+      const name = title.slice(browserPrefix.length).trim();
       if (!supersededBrowserNames.has(name)) continue;
+      const desc = r.description ?? "";
       const nl = desc.indexOf("\n");
       const oldBody = nl >= 0 ? desc.slice(nl + 1).trim() : "";
       if (!oldBody || isAutoDraftText(oldBody)) {
@@ -1138,12 +1159,23 @@ export async function materializeDesktopDraftsForDate(
 export async function submitTrackerDailyLogs(employeeId: string, date: string): Promise<void> {
   const supabase = createServiceRoleClientUnchecked();
   const nowIso = new Date().toISOString();
+  const { data: rows, error: readError } = await supabase
+    .from("daily_work_logs")
+    .select("id, description")
+    .eq("employee_id", employeeId)
+    .eq("log_date", date)
+    .is("submitted_at", null);
+  if (readError) {
+    console.error("[desktop] submitTrackerDailyLogs read failed:", readError.message);
+    return;
+  }
+  const ids = (rows ?? []).filter((r) => isTrackerRowDescription(r.description)).map((r) => r.id);
+  if (ids.length === 0) return;
   const { error } = await supabase
     .from("daily_work_logs")
     .update({ work_status: "Completed", submitted_at: nowIso, updated_at: nowIso })
+    .in("id", ids)
     .eq("employee_id", employeeId)
-    .eq("log_date", date)
-    .like("description", `${TRACKER_LOG_PREFIX}%`)
     .is("submitted_at", null);
   if (error) console.error("[desktop] submitTrackerDailyLogs failed:", error.message);
 }

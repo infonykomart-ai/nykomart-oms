@@ -146,9 +146,7 @@ public sealed class TrackingCoordinator : IDisposable
         }
         catch (DesktopApiException ex) when (ex.StatusCode == 401 || ex.StatusCode == 403)
         {
-            RemoteBlocked = true;
-            LastError = ex.Message;
-            SyncStatusText = "Device blocked or revoked.";
+            ApplyAuthFailure(ex);
             Notify();
         }
         catch (Exception)
@@ -180,14 +178,37 @@ public sealed class TrackingCoordinator : IDisposable
         }
         catch (DesktopApiException ex) when (ex.StatusCode == 401 || ex.StatusCode == 403)
         {
-            RemoteBlocked = true;
-            LastError = ex.Message;
+            ApplyAuthFailure(ex);
             await StopInternalAsync();
             Notify();
         }
         catch (Exception)
         {
             // Keep old config when offline.
+        }
+    }
+
+    /// <summary>
+    /// Splits real device revocation/unknown-token errors from a device that
+    /// simply has not accepted consent yet (HTTP 403 "Device is not active").
+    /// The old code called both "revoked or blocked", which scared employees
+    /// on a freshly installed PC. Only revoked/unknown sets RemoteBlocked.
+    /// </summary>
+    private void ApplyAuthFailure(DesktopApiException ex)
+    {
+        var revoked = ex.StatusCode == 401 ||
+            ex.Message.Contains("revoked", StringComparison.OrdinalIgnoreCase) ||
+            ex.Message.Contains("unknown device", StringComparison.OrdinalIgnoreCase);
+        LastError = ex.Message;
+        if (revoked)
+        {
+            RemoteBlocked = true;
+            SyncStatusText = "Device revoked or blocked. Click Sign out, then register this computer again.";
+        }
+        else
+        {
+            RemoteBlocked = false;
+            SyncStatusText = "Consent pending — accept the privacy notice to activate this computer.";
         }
     }
 
@@ -388,8 +409,7 @@ public sealed class TrackingCoordinator : IDisposable
         }
         catch (DesktopApiException ex) when (ex.StatusCode == 401 || ex.StatusCode == 403)
         {
-            RemoteBlocked = true;
-            LastError = ex.Message;
+            ApplyAuthFailure(ex);
             await StopInternalAsync();
             Notify();
         }
@@ -674,9 +694,7 @@ public sealed class TrackingCoordinator : IDisposable
                 }
                 catch (DesktopApiException ex) when (ex.StatusCode == 401 || ex.StatusCode == 403)
                 {
-                    RemoteBlocked = true;
-                    LastError = ex.Message;
-                    SyncStatusText = "Device blocked or revoked by admin.";
+                    ApplyAuthFailure(ex);
                     await StopInternalAsync();
                     Notify();
                     return;
@@ -743,9 +761,7 @@ public sealed class TrackingCoordinator : IDisposable
         }
         catch (DesktopApiException ex) when (ex.StatusCode == 401 || ex.StatusCode == 403)
         {
-            RemoteBlocked = true;
-            LastError = ex.Message;
-            SyncStatusText = "Device blocked or revoked by admin.";
+            ApplyAuthFailure(ex);
             await StopInternalAsync();
             Notify();
         }

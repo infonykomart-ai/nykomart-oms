@@ -142,6 +142,15 @@ export type TaskRow = {
   completed_at: string | null;
 };
 
+// Auto-generated desktop tracker rows (old "[Work Tracker]" prefix and the
+// current clean title lines) are evidence, not employee-reported work items.
+function isAutoTrackerRow(text: string): boolean {
+  return (
+    text.startsWith("[Work Tracker]") ||
+    /^(Website work — |Application work — |Work in |General Desktop Activity|Desktop file activity outside a mapped folder)/.test(text)
+  );
+}
+
 export function emptyWorkReport(date: string): WorkReport {
   return {
     date,
@@ -424,7 +433,7 @@ export function buildWorkReport(params: {
   // 1. OMS Daily Work Report rows are the employee's own statement of work.
   for (const row of collapseDuplicateLogs(params.logs)) {
     const text = (row.description ?? "").trim();
-    if (text.startsWith("[Work Tracker]")) continue; // auto-derived from desktop drafts
+    if (isAutoTrackerRow(text)) continue; // auto-derived from desktop drafts
     const item = buildWorkItemFromLog(row);
     if (!item) continue;
     reportedItems.push(item);
@@ -559,7 +568,7 @@ export function buildAdminWorkDoneSummary(params: {
 
   for (const row of collapseDuplicateLogs(params.logs, true)) {
     const text = (row.description ?? "").trim();
-    if (text.startsWith("[Work Tracker]")) continue;
+    if (isAutoTrackerRow(text)) continue;
     const item = buildWorkItemFromLog(row);
     if (!item) continue;
     const typeEntry = typeMap.get(item.workType) ?? {

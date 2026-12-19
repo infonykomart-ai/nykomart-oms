@@ -10,6 +10,7 @@ import { todayIST, addDaysToDateStr } from "@/lib/attendance/ist-date";
 // TELEGRAM SE CONNECT KARO"). These two actions back the self-serve
 // connect/Test card on this page (telegram-connect-card.tsx).
 import { connectEmployeeTelegram, sendTestTelegram } from "@/lib/attendance/telegram-notify";
+import { trackerRowTitle } from "@/lib/desktop-tracker/validation";
 
 export type SimpleActionState = { error: string | null; success: boolean };
 
@@ -334,9 +335,9 @@ export async function deleteDailyLog(id: string): Promise<SimpleActionState> {
   const { error } = await supabase.from("daily_work_logs").delete().eq("id", id).eq("employee_id", employee.id).is("submitted_at", null);
   if (error) return { error: error.message, success: false };
   const description = row?.description ?? "";
-  if (row && !row.submitted_at && description.startsWith("[Work Tracker] ")) {
-    const firstLine = description.split("\n")[0] ?? "";
-    const title = firstLine.slice("[Work Tracker] ".length).trim();
+  const trackerTitle = trackerRowTitle(description);
+  if (row && !row.submitted_at && trackerTitle) {
+    const title = trackerTitle;
     if (title) {
       // desktop_* tables are not in the generated database types yet.
       await createServiceRoleClientUnchecked()

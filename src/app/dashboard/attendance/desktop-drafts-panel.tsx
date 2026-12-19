@@ -29,8 +29,8 @@ export function DesktopDraftsPanel({ drafts }: { drafts: DesktopDraftRow[] }) {
         <div>
           <div className="text-sm font-semibold text-slate-800">Desktop work drafts (Windows Work Tracker)</div>
           <p className="mt-0.5 text-xs text-slate-500">
-            Suggested from approved folder and application activity, with time consumed and the PC name when another computer was used.
-            These lines are already added as draft rows in the Daily Work Report below with Work Type, Description and Time Consumed filled. Edit or Exclude a line here only if it is wrong — then press Submit report.
+            Ye lines approved folder, website and application activity se bani hain. Work Type, Description, Time Consumed aur status <strong>Completed</strong> already Daily Work Report rows me bhar diya gaya hai.
+            Sirf galat line ko Exclude ya Edit karo, phir neeche <strong>Submit report</strong> dabao — kuch type karne ki zaroorat nahi.
           </p>
         </div>
       </div>
