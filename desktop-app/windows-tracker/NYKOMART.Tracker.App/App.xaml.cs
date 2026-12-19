@@ -23,9 +23,36 @@ public partial class App : System.Windows.Application
 
     public TrackingCoordinator Coordinator => _coordinator!;
 
+    private static string CrashLogPath => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "NYKOMART", "Tracker", "crash.log");
+
+    private static void WriteCrashLog(Exception ex)
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(CrashLogPath)!);
+            System.IO.File.AppendAllText(CrashLogPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex}\n\n");
+        }
+        catch
+        {
+            // Logging must never hide the original error.
+        }
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        DispatcherUnhandledException += (_, args) =>
+        {
+            WriteCrashLog(args.Exception);
+            MessageBox.Show("NYKOMART Work Tracker hit an error: " + args.Exception.Message +
+                "\n\nDetails were saved to: " + CrashLogPath,
+                "NYKOMART Work Tracker", MessageBoxButton.OK, MessageBoxImage.Error);
+            args.Handled = true;
+        };
+        try
+        {
         _singleInstance = new Mutex(true, "NYKOMART.Tracker.SingleInstance", out var createdNew);
         _ownsMutex = createdNew;
         if (!createdNew)
@@ -51,7 +78,16 @@ public partial class App : System.Windows.Application
             _mainWindow?.Dispatcher.BeginInvoke(new Action(() => _mainWindow.ShowUpdateStatus(message)));
         _updateService.UpdateAvailable += (manifest, required) =>
             _mainWindow?.Dispatcher.BeginInvoke(new Action(() => _mainWindow.OnUpdateAvailable(manifest, required)));
-        _updateService.Start();
+            _updateService.Start();
+        }
+        catch (Exception ex)
+        {
+            WriteCrashLog(ex);
+            MessageBox.Show("NYKOMART Work Tracker could not start: " + ex.Message +
+                "\n\nDetails were saved to: " + CrashLogPath,
+                "NYKOMART Work Tracker", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+        }
     }
 
     public async void ExitApplication()

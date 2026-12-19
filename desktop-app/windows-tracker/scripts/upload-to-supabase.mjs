@@ -25,7 +25,7 @@ if (!url || !serviceKey) {
 }
 
 const BUCKET = "desktop-tracker";
-const INSTALLER_FILE = "NYKOMART-Work-Tracker-Setup-1.0.3.exe";
+const INSTALLER_FILE = "NYKOMART-Work-Tracker-Setup-1.0.4.exe";
 const CERT_FILE = "NYKOMART-Work-Tracker-Test-Signing.cer";
 
 const installerPath = env.TRACKER_INSTALLER_PATH
@@ -37,7 +37,7 @@ const certPath = env.TRACKER_CERT_PATH
 
 // Versioned installer name: NYKOMART-Work-Tracker-Setup-<version>.exe
 // Falls back to 1.0.0 when TRACKER_VERSION is not set.
-const version = env.TRACKER_VERSION || "1.0.3";
+const version = env.TRACKER_VERSION || "1.0.4";
 const versionedInstaller = `NYKOMART-Work-Tracker-Setup-${version}.exe`;
 const versionedPath = join(trackerRoot, "installer", "output", versionedInstaller);
 

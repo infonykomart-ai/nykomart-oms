@@ -10,9 +10,9 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>NYKOMART.Tracker</AssemblyName>
     <RootNamespace>NYKOMART.Tracker.App</RootNamespace>
-    <Version>1.0.3</Version>
-    <FileVersion>1.0.3.0</FileVersion>
-    <AssemblyVersion>1.0.3.0</AssemblyVersion>
+    <Version>1.0.4</Version>
+    <FileVersion>1.0.4.0</FileVersion>
+    <AssemblyVersion>1.0.4.0</AssemblyVersion>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Product>NYKOMART Work Tracker</Product>

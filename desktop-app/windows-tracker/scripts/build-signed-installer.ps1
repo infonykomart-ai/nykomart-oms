@@ -1,5 +1,5 @@
 param(
-  [string]$Version = "1.0.3",
+  [string]$Version = "1.0.4",
   [string]$MinRequiredVersion = "",
   [string]$ReleaseNotes = "",
   [switch]$MandatoryUpdate
@@ -54,19 +54,22 @@ Get-ChildItem $publishDir -Directory | Where-Object { $_.Name -ne "en" } | ForEa
 }
 
 # Supabase Storage rejects objects over 50 MB, so keep the installer lean:
-# design-time WinForms assemblies and XML docs are never needed at runtime.
+# design-time WinForms assemblies, debugger-only files and XML docs are never
+# needed at runtime. Never drop System.Windows.Forms.Primitives.dll: the tray
+# icon (NotifyIcon) needs it and the app crashes on start without it.
 $dropNames = @(
   "System.Windows.Forms.Design.dll",
   "System.Windows.Forms.Design.Editors.dll",
-  "System.Windows.Forms.Primitives.dll",
   "Microsoft.DiaSymReader.Native.amd64.dll",
   "System.Design.dll",
-  "System.Drawing.Design.dll"
+  "System.Drawing.Design.dll",
+  "mscordbi.dll"
 )
 foreach ($name in $dropNames) {
   $p = Join-Path $publishDir $name
   if (Test-Path $p) { Remove-Item -Force $p }
 }
+Get-ChildItem $publishDir -Filter "mscordaccore*.dll" -File | ForEach-Object { Remove-Item -Force $_.FullName }
 Get-ChildItem $publishDir -Filter "*.xml" -File | ForEach-Object { Remove-Item -Force $_.FullName }
 
 $publishedExe = Join-Path $publishDir "NYKOMART.Tracker.exe"
