@@ -205,7 +205,8 @@ export const MIGRATION_FILES: MigrationManifestEntry[] = [
   { file: "db/2026-12-17-unified-work-tracer.sql", sha256: "56f00a1044a78d1a5b244f8e638ddb6f6f800fe8d480d9fcb34b3d836ec4279d", seq: 194 },
   { file: "db/2026-12-17b-employee-notifications.sql", sha256: "b28113c9b6aa796b078b8ec22b7136acf3784946bb53fa0a1fbb1c0b32ea1a17", seq: 195 },
   { file: "db/2026-12-18-dedupe-daily-work-logs.sql", sha256: "57bef80cdd01b86c4acedf37341155aac4e4043bcd6318ca69e581e93d428381", seq: 196 },
-  { file: "db/2026-12-19-rls-notification-policies-scope.sql", sha256: "f9adc66147505f17f9cd53c292a4fa82267925bcbcd00f9348de47f23d50a3f7", seq: 197 },
+  { file: "db/2026-12-19-purchase-bills-sq-feet-precision.sql", sha256: "a24ad7497f29452d5a9ce85f4a1ec6305d152b8302057b57483131e7f267a994", seq: 197 },
+  { file: "db/2026-12-19-rls-notification-policies-scope.sql", sha256: "f9adc66147505f17f9cd53c292a4fa82267925bcbcd00f9348de47f23d50a3f7", seq: 198 },
 ];
 
 /** Lookup for the ledger comparison; null when the file is not in the manifest. */

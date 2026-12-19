@@ -32,6 +32,9 @@ export type SheetRow = {
   unit_rate: number | string;
   gst_rate_pct: number | string | null;
   gst_type: string | null;
+  /** Stored generated columns (present because callers select *). */
+  total_amount?: number | string | null;
+  g_total_plus_gst?: number | string | null;
   round_off_amt?: number | string | null;
   size_mode?: string | null;
   length_value?: number | string | null;
@@ -134,6 +137,8 @@ const LENGTH_UNITS = new Set(["FT", "MTR", "INCH", "CM", "YARD"]);
 const SQ_UNIT_WORD: Record<string, string> = { FT: "ft", MTR: "mtr", INCH: "in", YARD: "yd", CM: "cm" };
 const money2 = (n: number) => Math.round(n * 100) / 100;
 const fmt = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** Size/area: up to 6 decimals (2.083333) so the sheet's qty × size × rate ties out. */
+const fmtSize = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
 
 /**
  * Every number on the Purchase Bill sheet, from the invoice's own rows.
@@ -153,10 +158,19 @@ export function computePurchaseBillSheet(args: {
     const qty = Number(r.qty);
     const size = Number(r.sq_feet ?? 0);
     const rate = Number(r.unit_rate);
-    const amount = qty * size * rate;
     const storedRate = r.gst_rate_pct != null ? Number(r.gst_rate_pct) : null;
     const totalRatePct = storedRate != null ? (r.gst_type === "IGST" ? storedRate : storedRate * 2) : 5;
-    const gstAmount = Math.round(amount * totalRatePct) / 100;
+    // 2026-12-19 — prefer the stored generated total_amount / g_total_plus_gst so
+    // the sheet matches Finance to the paisa; fall back to the same formula
+    // (with area_value winning over sq_feet) only when a caller omits them.
+    const area = r.area_value != null ? Number(r.area_value) : size;
+    const rawAmount = qty * area * rate;
+    const roundOff = Number(r.round_off_amt ?? 0);
+    const amount = r.total_amount != null ? Number(r.total_amount) : money2(rawAmount);
+    const gstAmount =
+      r.g_total_plus_gst != null
+        ? money2(Number(r.g_total_plus_gst) - roundOff - amount)
+        : Math.round(rawAmount * totalRatePct) / 100;
     const fig = r.order_id ? figures.get(r.order_id) : undefined;
     const orderValue = fig?.orderValueInr ?? 0;
     const measured = r.length_value != null && r.width_value != null && r.area_value != null;
@@ -171,16 +185,16 @@ export function computePurchaseBillSheet(args: {
     let sizeSubNote: string | null = null;
     if (measured) {
       const converted = convertArea(Number(r.area_value), areaUnit, reportUnit);
-      sizeDisplay = fmt(money2(converted));
+      sizeDisplay = fmtSize(money2(converted));
       const orig = `${Number(r.length_value)} ${LENGTH_WORD[r.length_unit as string] ?? r.length_unit} × ${Number(r.width_value)} ${
         LENGTH_WORD[r.width_unit as string] ?? r.width_unit
       }`;
       sizeSubNote = `${AREA_UNIT_LABEL[reportUnit as AreaUnit]} · ${orig}`;
     } else if (asBilled) {
-      sizeDisplay = `${fmt(money2(size))} ${unitWord}`;
+      sizeDisplay = `${fmtSize(money2(size))} ${unitWord}`;
     } else if (sqFt != null) {
-      sizeDisplay = fmt(money2(sqFt));
-      if ((r.qty_unit ?? "FT") !== "FT") sizeSubNote = `(${fmt(money2(size))} sq ${unitWord})`;
+      sizeDisplay = fmtSize(money2(sqFt));
+      if ((r.qty_unit ?? "FT") !== "FT") sizeSubNote = `(${fmtSize(money2(size))} sq ${unitWord})`;
     } else {
       sizeDisplay = "—";
     }
@@ -200,7 +214,7 @@ export function computePurchaseBillSheet(args: {
               LENGTH_WORD[r.width_unit as string] ?? r.width_unit
             }`
           : size > 0
-            ? `${fmt(money2(size))} ${unitWord}`
+            ? `${fmtSize(money2(size))} ${unitWord}`
             : "—"),
       description: r.work_description ?? "—",
       qty,
@@ -225,7 +239,7 @@ export function computePurchaseBillSheet(args: {
       gstRatePct: storedRate,
       gstType: r.gst_type,
       gstAmount,
-      lineTotal: amount + gstAmount,
+      lineTotal: money2(amount + gstAmount),
       orderValue,
       ourShipping: fig?.ourShippingInr ?? null,
       courierShipping: fig?.courierGrossInr ?? null,
@@ -234,10 +248,10 @@ export function computePurchaseBillSheet(args: {
     };
   });
 
-  const subtotal = lines.reduce((s, l) => s + l.amount, 0);
-  const gstTotal = lines.reduce((s, l) => s + l.gstAmount, 0);
-  const roundOff = rows.reduce((s, r) => s + Number(r.round_off_amt ?? 0), 0);
-  const grossTotal = subtotal + gstTotal + roundOff;
+  const subtotal = money2(lines.reduce((s, l) => s + l.amount, 0));
+  const gstTotal = money2(lines.reduce((s, l) => s + l.gstAmount, 0));
+  const roundOff = money2(rows.reduce((s, r) => s + Number(r.round_off_amt ?? 0), 0));
+  const grossTotal = money2(subtotal + gstTotal + roundOff);
 
   const anyAsBilled = lines.some((l) => l.asBilled);
   const anyArea = lines.some((l) => !l.asBilled);

@@ -59,10 +59,22 @@ export function PurchaseBillEditForm({
   bill,
   parties,
   onDone,
+  invoiceRoundOff,
+  invoiceOtherBase = 0,
+  invoiceOtherPreRound = 0,
+  isInvoiceRoundOffOwner = true,
 }: {
   bill: EditablePurchaseBill;
   parties: PartyOption[];
   onDone: () => void;
+  /** 2026-12-19 — whole-invoice round-off (stored on ONE item row, not each). */
+  invoiceRoundOff?: number;
+  /** Sum of the OTHER items' taxable amounts (without GST, before round-off). */
+  invoiceOtherBase?: number;
+  /** Sum of the OTHER items' gross-before-round-off totals (incl. GST). */
+  invoiceOtherPreRound?: number;
+  /** False for a non-owner row of a multi-item invoice: its round-off stays 0. */
+  isInvoiceRoundOffOwner?: boolean;
 }) {
   const [state, formAction, pending] = useActionState(updatePurchaseBill, initialState);
   const partyGroups = groupPartyOptions(parties);
@@ -141,9 +153,22 @@ export function PurchaseBillEditForm({
   // roundoff sabhi": the same three numbers the save action derives, so the
   // edit form can show Amount (without GST) → GST → Total with GST → round
   // off → NET PAYABLE instead of one opaque "payable" figure.
-  const editBaseAmount = Math.round((Number(qtyInput) || 0) * (measured ? measured.area : Number(sqFeetInput) || 0) * effectiveRate * 100) / 100;
+  // 2026-12-19 — mirror the DB generated columns per row:
+  //   total_amount     = round(qty × area × rate, 2)
+  //   g_total_plus_gst = round(raw + raw × GST% + round_off, 2)
+  // Round Off belongs to the WHOLE invoice for a multi-item invoice (it is
+  // saved on the invoice's round-off owner row). The owner's control therefore
+  // works on all items' totals, not just this row, and every other row keeps
+  // round_off = 0 so the invoice is never rounded twice.
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const editRaw = (Number(qtyInput) || 0) * (measured ? measured.area : Number(sqFeetInput) || 0) * effectiveRate;
+  const editBaseAmount = r2(editRaw);
   const editGstPct = gstRatePct == null ? 0 : gstType === "IGST" ? gstRatePct : gstRatePct * 2;
-  const editGstAmount = Math.round(editBaseAmount * editGstPct) / 100;
+  const editPreRoundTotal = r2(editRaw + (editRaw * editGstPct) / 100);
+  const editGstAmount = r2(editPreRoundTotal - editBaseAmount);
+  const invoiceBase = r2(invoiceOtherBase + editBaseAmount);
+  const invoicePreRound = r2(invoiceOtherPreRound + editPreRoundTotal);
+  const invoiceGst = r2(invoicePreRound - invoiceBase);
 
   return (
     <form action={formAction} className="space-y-3 rounded-lg border border-amber-200 bg-amber-50/40 p-3">
@@ -215,9 +240,9 @@ export function PurchaseBillEditForm({
               <input
                 id={`pb_sqfeet_${bill.id}`}
                 type="number"
-                step="0.01"
+                step="any"
                 readOnly={!!measured}
-                value={measured ? formatMeasurement(measured.storedArea, 4) : sqFeetInput}
+                value={measured ? formatMeasurement(measured.storedArea, 6) : sqFeetInput}
                 onChange={(e) => setSqFeetInput(e.target.value)}
                 className={`${inputClass} ${measured ? "bg-slate-50 text-slate-500" : ""}`}
               />
@@ -297,14 +322,24 @@ export function PurchaseBillEditForm({
         </div>
         {/* 2026-08-17: see purchase-bill-form.tsx's Round Off field comment.
             2026-10-28 — the shared +/− control. */}
-        <RoundOffField
-          id={`pb_round_off_${bill.id}`}
-          payable={Math.round((editBaseAmount + editGstAmount) * 100) / 100}
-          baseAmount={editBaseAmount}
-          gstAmount={editGstAmount}
-          gstLabel={gstRatePct == null ? "GST (0%)" : `GST ${editGstPct}%${gstType === "IGST" ? " (IGST)" : " (CGST + SGST)"}`}
-          defaultValue={Number(bill.round_off_amt ?? 0)}
-        />
+        {isInvoiceRoundOffOwner ? (
+          <RoundOffField
+            id={`pb_round_off_${bill.id}`}
+            payable={invoicePreRound}
+            baseAmount={invoiceBase}
+            gstAmount={invoiceGst}
+            gstLabel={gstRatePct == null ? "GST (0%)" : `GST ${editGstPct}%${gstType === "IGST" ? " (IGST)" : " (CGST + SGST)"}`}
+            defaultValue={invoiceRoundOff ?? Number(bill.round_off_amt ?? 0)}
+            label={invoiceOtherBase > 0 || invoiceOtherPreRound > 0 ? "Round Off (on the invoice total)" : "Round Off"}
+            hint={
+              invoiceOtherBase > 0 || invoiceOtherPreRound > 0
+                ? "Rounds the WHOLE invoice once — saved on this invoice item and reflected on the invoice card, view, sheet, reports and Finance."
+                : undefined
+            }
+          />
+        ) : (
+          <input type="hidden" name="round_off_amt" value={Number(bill.round_off_amt ?? 0)} />
+        )}
       </div>
 
       <button

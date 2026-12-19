@@ -1192,7 +1192,10 @@ CREATE TABLE purchase_bills (
   vendor_invoice_no        text NOT NULL,
   vendor_invoice_date       date,
   qty                        integer NOT NULL DEFAULT 1,
-  sq_feet                     numeric(10,2) NOT NULL DEFAULT 0,
+  -- 2026-12-19: 6dp (was numeric(10,2)) — a repeating per-piece size such as
+  -- 2.083333 was rounded to 2.08 on save, so qty × sq_feet × unit_rate gave
+  -- a different total from the entry form (invoice 120: 21616 vs 21598.92).
+  sq_feet                     numeric(18,6) NOT NULL DEFAULT 0,
   -- 2026-08-17: which unit `sq_feet` (and thus unit_rate) is actually in —
   -- vendor's rate is always quoted per whatever unit THEY billed in, so
   -- this must travel with the quantity rather than always assuming feet

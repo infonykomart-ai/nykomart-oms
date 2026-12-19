@@ -51,6 +51,8 @@ export type DocEntrySpec = {
 };
 
 const fmt = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** Size/area: keep up to 6 decimals (e.g. 2.083333) so qty × size × rate ties out. */
+const fmtSize = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
 const inr = (n: number) => `₹${fmt(n)}`;
 const num = (n: number | null | undefined) => (n == null ? "—" : fmt(n));
 const dash = (v: string | number | null | undefined) => (v == null || v === "" ? "—" : String(v));
@@ -286,7 +288,7 @@ export function purchaseBillDoc(
       { label: "Vendor", value: r.vendorName || "—", full: true },
       { label: "Work Description", value: dash(r.work_description), full: true },
       { label: "Quantity", value: num(r.qty) },
-      { label: `Size (${r.qty_unit ?? "FT"})`, value: num(r.sq_feet) },
+      { label: `Size (${r.qty_unit ?? "FT"})`, value: fmtSize(Number(r.sq_feet)) },
       { label: "Unit Rate", value: inr(r.unit_rate) },
       { label: "Taxable Amount", value: inr(Number(r.total_amount)) },
       ...(hasGst ? [{ label: gstLabel, value: "Included in grand total", full: true } as DocEntryField] : []),
@@ -333,19 +335,31 @@ export function purchaseBillInvoiceDoc<
   const first = invoice.items[0];
   const multi = invoice.items.length > 1;
 
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const roundOffTotal = r2(invoice.items.reduce((s, it) => s + Number(it.round_off_amt ?? 0), 0));
   const itemFields: DocEntryField[] = invoice.items.map((it, i) => {
     const taxable = Number(it.total_amount ?? 0);
-    const gst = purchaseGstAmount(it, taxable);
+    const roundOff = Number(it.round_off_amt ?? 0);
+    // Prefer the stored g_total_plus_gst (it is what Finance/list/sheet use),
+    // so this line's GST and final total tie out to the invoice total to the
+    // paisa even when raw qty × size × rate has repeating decimals.
+    const storedGross = it.g_total_plus_gst != null ? Number(it.g_total_plus_gst) : null;
+    const gst = storedGross != null ? r2(storedGross - taxable - roundOff) : purchaseGstAmount(it, taxable);
+    const lineTotal = storedGross != null ? storedGross : r2(taxable + gst + roundOff);
     const unit = it.qty_unit ?? "FT";
-    const size = unit === "PCS" ? `${it.qty} Pcs` : `${it.qty} × ${fmt(Number(it.sq_feet))} ${unit}`;
+    const size = unit === "PCS" ? `${it.qty} Pcs` : `${it.qty} × ${fmtSize(Number(it.sq_feet))} ${unit}`;
     const desc = it.work_description?.trim() || `Item ${i + 1}`;
+    const roundOffText =
+      roundOff !== 0 ? ` ${roundOff > 0 ? "+" : "−"} Round Off ${inr(Math.abs(roundOff))}` : "";
     return {
       label: multi ? `Item ${i + 1} — ${desc}` : `${desc}`,
       value:
         `${size} @ ${inr(Number(it.unit_rate))} = ${inr(taxable)}` +
         (purchaseHasGst(it.gst_rate_pct)
-          ? ` + GST ${purchaseGstTotalPct(it.gst_rate_pct, it.gst_type)}% (${inr(gst)}) = ${inr(taxable + gst)}`
-          : " (No GST)"),
+          ? ` + GST ${purchaseGstTotalPct(it.gst_rate_pct, it.gst_type)}% (${inr(gst)})`
+          : " (No GST)") +
+        roundOffText +
+        ` = ${inr(lineTotal)}`,
       full: true,
     };
   });
@@ -359,6 +373,14 @@ export function purchaseBillInvoiceDoc<
     fields: [
       { label: "Vendor", value: invoice.vendorName || "—", full: true },
       { label: "Items on this invoice", value: String(invoice.items.length) },
+      ...(roundOffTotal !== 0
+        ? [
+            {
+              label: "Round Off (on the invoice total)",
+              value: `${roundOffTotal > 0 ? "+" : "−"} ${inr(Math.abs(roundOffTotal))}`,
+            },
+          ]
+        : []),
       { label: "Invoice Total", value: inr(invoice.grandTotal) },
       ...itemFields,
     ],

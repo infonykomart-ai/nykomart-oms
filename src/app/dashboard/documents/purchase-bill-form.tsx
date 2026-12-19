@@ -133,10 +133,15 @@ export function PurchaseBillForm({
   // the vendor's invoice actually lands on. A null pick is "No GST" and saves
   // 0% (2026-10-20 rule) — the preview must not add the old 5% default.
   // Passed to the shared round-off control, which owns round_off_amt itself.
-  const preRoundAmount =
+  // 2026-12-19 — same per-row rounding as the DB generated columns:
+  // total_amount = round(qty × area × rate, 2); g_total = round(raw + raw × GST%, 2).
+  // The round-off preview therefore lands on the exact saved total.
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const preRoundRaw =
     (Number(qtyInput) || 0) * (measured ? measured.area : Number(sqFeetInput) || 0) * effectiveRate;
+  const preRoundAmount = r2(preRoundRaw);
   const totalGstPct = gstRatePct == null ? 0 : gstType === "IGST" ? gstRatePct : gstRatePct * 2;
-  const preRoundPayable = preRoundAmount + Math.round(preRoundAmount * totalGstPct) / 100;
+  const preRoundPayable = r2(preRoundRaw + (preRoundRaw * totalGstPct) / 100);
 
   function handleFound(r: OrderLookup) {
     setOrderId(r.order?.id ?? "");
@@ -242,9 +247,9 @@ export function PurchaseBillForm({
               <input
                 id="pb_sqfeet"
                 type="number"
-                step="0.01"
+                step="any"
                 readOnly={!!measured}
-                value={measured ? formatMeasurement(measured.storedArea, 4) : sqFeetInput}
+                value={measured ? formatMeasurement(measured.storedArea, 6) : sqFeetInput}
                 onChange={(e) => setSqFeetInput(e.target.value)}
                 className={`${inputClass} ${measured ? "bg-slate-50 text-slate-500" : ""}`}
               />

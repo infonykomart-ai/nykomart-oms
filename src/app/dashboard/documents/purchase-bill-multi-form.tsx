@@ -207,15 +207,26 @@ export function PurchaseBillMultiForm({
   // pick is "No GST" (the action saves 0%), so this preview matches exactly
   // what gets stored; the starred `pct` below uses the same rule.
   const invoiceGstPct = gstRatePct == null ? 0 : gstType === "IGST" ? gstRatePct : gstRatePct * 2;
+  // 2026-12-19 — mirror the DB generated columns exactly, per row:
+  //   total_amount      = round(qty × area × rate, 2)
+  //   g_total_plus_gst  = round(qty × area × rate + its GST + round_off, 2)
+  // Using unrounded JS floats earlier made the round-off preview differ from
+  // the saved rows by paise; the per-row rounding below keeps both identical.
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const lineMoney = (rawAmount: number, pct: number) => {
+    const base = r2(rawAmount);
+    const total = r2(rawAmount + (rawAmount * pct) / 100);
+    return { amount: base, gst: r2(total - base), total };
+  };
   const invoicePreRoundTotal = orders.reduce((sum, o) => {
-    const amount = (o.qty || 0) * (isPcs ? 1 : Number(o.sqFeetDisplay) || 0) * (Number(o.unitRateInput) || 0);
-    return sum + amount + Math.round(amount * invoiceGstPct) / 100;
+    const raw = (o.qty || 0) * (isPcs ? 1 : Number(o.sqFeetDisplay) || 0) * (Number(o.unitRateInput) || 0);
+    return r2(sum + lineMoney(raw, invoiceGstPct).total);
   }, 0);
   // 2026-10-31 — the same total split into Amount (without GST) and GST, so
   // the round-off control can print the full working (see round-off-field.tsx).
   const invoicePreRoundBase = orders.reduce((sum, o) => {
-    const amount = (o.qty || 0) * (isPcs ? 1 : Number(o.sqFeetDisplay) || 0) * (Number(o.unitRateInput) || 0);
-    return sum + amount;
+    const raw = (o.qty || 0) * (isPcs ? 1 : Number(o.sqFeetDisplay) || 0) * (Number(o.unitRateInput) || 0);
+    return r2(sum + lineMoney(raw, invoiceGstPct).amount);
   }, 0);
 
   const linesJson = JSON.stringify(
@@ -381,7 +392,7 @@ export function PurchaseBillMultiForm({
                     </label>
                     <input
                       type="number"
-                      step="0.01"
+                      step="any"
                       value={o.sqFeetDisplay}
                       onChange={(e) => updateLine(o.orderId, { sqFeetDisplay: e.target.value, sqFeetAuto: false })}
                       className={inputClass}
@@ -405,14 +416,14 @@ export function PurchaseBillMultiForm({
               {(() => {
                 const qty = o.qty || 0;
                 const size = isPcs ? 1 : Number(o.sqFeetDisplay) || 0;
-                const amount = qty * size * (Number(o.unitRateInput) || 0);
+                const raw = qty * size * (Number(o.unitRateInput) || 0);
                 const pct = gstRatePct == null ? 0 : gstType === "IGST" ? gstRatePct : gstRatePct * 2;
-                const gst = Math.round(amount * pct) / 100;
-                if (amount <= 0) return null;
+                const m = lineMoney(raw, pct);
+                if (m.amount <= 0) return null;
                 return (
                   <p className="mt-1.5 rounded bg-slate-50 px-2 py-1 text-[11px] text-slate-600">
-                    Amount ₹{amount.toFixed(2)} · GST {pct}% ₹{gst.toFixed(2)} ·{" "}
-                    <strong className="text-slate-900">PO total ₹{(amount + gst).toFixed(2)}</strong>
+                    Amount ₹{m.amount.toFixed(2)} · GST {pct}% ₹{m.gst.toFixed(2)} ·{" "}
+                    <strong className="text-slate-900">PO total ₹{m.total.toFixed(2)}</strong>
                   </p>
                 );
               })()}
@@ -461,15 +472,14 @@ export function PurchaseBillMultiForm({
         (() => {
           const pct = gstRatePct == null ? 0 : gstType === "IGST" ? gstRatePct : gstRatePct * 2;
           const lines = orders.map((o) => {
-            const amount = (o.qty || 0) * (isPcs ? 1 : Number(o.sqFeetDisplay) || 0) * (Number(o.unitRateInput) || 0);
-            const gst = Math.round(amount * pct) / 100;
-            return { refNo: o.refNo, amount, gst, total: amount + gst };
+            const raw = (o.qty || 0) * (isPcs ? 1 : Number(o.sqFeetDisplay) || 0) * (Number(o.unitRateInput) || 0);
+            const m = lineMoney(raw, pct);
+            return { refNo: o.refNo, amount: m.amount, gst: m.gst, total: m.total };
           });
-          const t = lines.reduce((s, l) => ({ amount: s.amount + l.amount, gst: s.gst + l.gst, total: s.total + l.total }), {
-            amount: 0,
-            gst: 0,
-            total: 0,
-          });
+          const t = lines.reduce(
+            (s, l) => ({ amount: r2(s.amount + l.amount), gst: r2(s.gst + l.gst), total: r2(s.total + l.total) }),
+            { amount: 0, gst: 0, total: 0 }
+          );
           return (
             <div className="rounded-lg border border-slate-200">
               <table className="w-full border-collapse text-left text-[11px]">

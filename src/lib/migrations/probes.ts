@@ -1675,6 +1675,14 @@ export async function probeMigrations(
     probe("db/2026-12-19-rls-notification-policies-scope.sql", "Scope notification_policies RLS to the linked-company group",
       "Every signed-in user can read every company's notification policy through the REST API because the old notification_policies_read policy allows all rows.",
       [{ name: "no API-visible object (RLS policy)", promise: manualProbe() }]),
+
+    // 2026-12-19 — purchase_bills.sq_feet precision (2dp -> 6dp). The API
+    // cannot read a column's numeric scale, so this stays a manual check;
+    // until it runs, lines like 25 × 2.083333 × 80 are still saved rounded to
+    // 2.08 and their amount differs from the entry form.
+    probe("db/2026-12-19-purchase-bills-sq-feet-precision.sql", "Purchase bill sq_feet precision (6 decimals)",
+      "purchase_bills.sq_feet is still numeric(10,2): repeating sizes are rounded to 2 decimals on save, so the saved amount can differ from the entry form preview (invoice 120: 21,616 vs 21,598.92). Run the file in the Supabase SQL editor, then re-save affected lines with the full size.",
+      [{ name: "no API-visible object (column numeric scale 18,6)", promise: manualProbe() }]),
   ]);
 }
 

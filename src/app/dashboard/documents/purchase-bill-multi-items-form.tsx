@@ -160,18 +160,28 @@ export function PurchaseBillMultiItemsForm({
   // 2026-10-29 — live invoice total for the round-off control below. A null
   // GST pick is "No GST" (saved as 0%), so the preview equals the stored total.
   const invoiceGstPct = gstRatePct == null ? 0 : gstType === "IGST" ? gstRatePct : gstRatePct * 2;
+  // 2026-12-19 — per-row rounding identical to purchase_bills'
+  // generated total_amount / g_total_plus_gst, so the live invoice total and
+  // round-off preview equal the saved rows (no paisa drift).
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const lineMoney = (rawAmount: number, pct: number) => {
+    const base = r2(rawAmount);
+    const total = r2(rawAmount + (rawAmount * pct) / 100);
+    return { amount: base, gst: r2(total - base), total };
+  };
   const invoicePreRoundTotal = items.reduce((sum, it) => {
     const eff = effectiveLine(it);
     const area = eff.qtyUnit === "PCS" ? 1 : eff.area;
-    const amount = (Number(it.qty) || 0) * area * eff.rate;
-    return sum + amount + Math.round(amount * invoiceGstPct) / 100;
+    const raw = (Number(it.qty) || 0) * area * eff.rate;
+    return r2(sum + lineMoney(raw, invoiceGstPct).total);
   }, 0);
   // 2026-10-31 — same split as the Multiple-Orders form, for the round-off
   // control's full working (Amount without GST / GST / Total / Round off / Net).
   const invoicePreRoundBase = items.reduce((sum, it) => {
     const eff = effectiveLine(it);
     const area = eff.qtyUnit === "PCS" ? 1 : eff.area;
-    return sum + (Number(it.qty) || 0) * area * eff.rate;
+    const raw = (Number(it.qty) || 0) * area * eff.rate;
+    return r2(sum + lineMoney(raw, invoiceGstPct).amount);
   }, 0);
 
   const itemsJson = JSON.stringify(
@@ -286,9 +296,9 @@ export function PurchaseBillMultiItemsForm({
                         {!isPcs && (
                           <input
                             type="number"
-                            step="0.01"
+                            step="any"
                             readOnly={!!eff.measured}
-                            value={eff.measured ? formatMeasurement(eff.measured.storedArea, 4) : it.sqFeetInput}
+                            value={eff.measured ? formatMeasurement(eff.measured.storedArea, 6) : it.sqFeetInput}
                             onChange={(e) => updateItem(it.clientId, { sqFeetInput: e.target.value })}
                             className={`${inputClass} ${eff.measured ? "bg-slate-50 text-slate-500" : ""}`}
                           />

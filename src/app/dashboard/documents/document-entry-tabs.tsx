@@ -59,7 +59,7 @@ import { A4Dialog } from "@/components/a4-dialog";
 import { DocStatementDialog } from "@/components/doc-statement-dialog";
 import type { DocType } from "@/lib/doc-statement";
 import type { PurchaseBillInvoiceGroup } from "@/lib/bill-grouping";
-import { formatAuditStamp, purchaseBillAmountLabel, purchaseHasGst } from "@/lib/purchase-bill-money";
+import { formatAuditStamp, purchaseBillAmountLabel, purchaseBillGrandTotal, purchaseHasGst } from "@/lib/purchase-bill-money";
 import { AREA_UNIT_LABEL, LENGTH_UNIT_LABEL, formatMeasurement, type AreaUnit, type LengthUnit } from "@/lib/measurement";
 import { PurchaseFinanceBox } from "./finance-post-box";
 
@@ -819,7 +819,31 @@ function PurchaseBillInvoiceList({
 
   const viewing = invoices.find((i) => i.key === viewingKey) ?? null;
   const editingItem = invoices.flatMap((i) => i.items).find((it) => it.id === editingItemId) ?? null;
+  const editingInvoice = editingItem
+    ? invoices.find((i) => i.items.some((it) => it.id === editingItem.id)) ?? null
+    : null;
   const history = invoices.find((i) => i.key === historyKey) ?? null;
+
+  // 2026-12-19 — a multi-item invoice stores its single round-off on ONE item
+  // row (the first item, or whichever row currently carries it). The edit form
+  // for that owner row gets the WHOLE invoice's pre-round totals so its
+  // round-figure control rounds the full invoice and every other row stays 0.
+  const editingInvoiceMoney = (() => {
+    if (!editingItem || !editingInvoice) return null;
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const preRoundOf = (it: PurchaseBillItem) =>
+      Number(it.g_total_plus_gst ?? purchaseBillGrandTotal(it)) - Number(it.round_off_amt ?? 0);
+    const totalBase = r2(editingInvoice.items.reduce((s, it) => s + Number(it.total_amount ?? 0), 0));
+    const totalPreRound = r2(editingInvoice.items.reduce((s, it) => s + preRoundOf(it), 0));
+    const totalRoundOff = r2(editingInvoice.items.reduce((s, it) => s + Number(it.round_off_amt ?? 0), 0));
+    const owner = editingInvoice.items.find((it) => Number(it.round_off_amt ?? 0) !== 0) ?? editingInvoice.items[0];
+    return {
+      invoiceRoundOff: totalRoundOff,
+      invoiceOtherBase: r2(totalBase - Number(editingItem.total_amount ?? 0)),
+      invoiceOtherPreRound: r2(totalPreRound - preRoundOf(editingItem)),
+      isInvoiceRoundOffOwner: owner?.id === editingItem.id,
+    };
+  })();
 
   function toggle(key: string) {
     setExpanded((prev) => {
@@ -1106,7 +1130,12 @@ function PurchaseBillInvoiceList({
           title={`Edit — ${editingItem.vendor_invoice_no}`}
           subtitle="A4-size dialog — edit this entry and press Save."
         >
-          <PurchaseBillEditForm bill={editingItem} parties={parties} onDone={() => setEditingItemId(null)} />
+          <PurchaseBillEditForm
+            bill={editingItem}
+            parties={parties}
+            onDone={() => setEditingItemId(null)}
+            {...(editingInvoiceMoney ?? {})}
+          />
         </A4Dialog>
       )}
 
