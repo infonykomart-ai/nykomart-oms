@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { connection } from "next/server";
 import Link from "next/link";
 import Image from "next/image";
 import "./landing.css";
@@ -74,7 +75,12 @@ const GROUP_ACCENT: Record<LandingGroup["tone"], string> = {
   rose: "from-rose-500/25 to-rose-500/0 text-rose-200",
 };
 
-export default function LandingPage() {
+export default async function LandingPage() {
+  // 2026-12-21 — the CSP nonce from src/proxy.ts can only be applied to a
+  // dynamically rendered page. A prerendered page has no request, so its HTML
+  // carries no nonce and every script is reported as a CSP violation (5400+
+  // noise rows in the Error Tab). Wait for the request so the nonce is stamped.
+  await connection();
   // Reads public/landing/ (if it exists) — see lib/landing-media.ts. The
   // section below renders only when the owner has dropped artwork in.
   const showcase = landingImages();

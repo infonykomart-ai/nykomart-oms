@@ -27,6 +27,10 @@ function withCookies(to: NextResponse, from: NextResponse): NextResponse {
 // the request's CSP header (either the enforcing or the report-only one) and
 // stamps it on its own scripts and inline styles automatically — no per-tag work
 // here. `x-nonce` is exposed too for any Server Component that needs it.
+// This only works on DYNAMICALLY rendered pages: a prerendered page has no
+// request, so its scripts carry no nonce and every script is reported as a
+// violation. Pages that must carry the nonce opt in with `await connection()`
+// (see src/app/page.tsx and src/app/login/layout.tsx).
 //
 // Vercel hosts this app behind HSTS, so `upgrade-insecure-requests` is left out;
 // `style-src 'unsafe-inline'` stays because React inline style props and the
