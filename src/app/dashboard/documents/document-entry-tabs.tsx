@@ -938,6 +938,11 @@ function PurchaseBillInvoiceList({
                 </div>
                 <div className="shrink-0 text-right">
                   <div className="font-medium text-slate-800">₹{inv.grandTotal.toFixed(2)}</div>
+                  {/* 2026-12-19 — invoice-level round-off: stored on the owner item row;
+                      total round-off across all items (only owner typically has non-zero). */}
+                  <div className="mt-0.5 text-[11px] text-slate-500">
+                    Round Off: ₹{inv.items.reduce((s, it) => s + Number(it.round_off_amt ?? 0), 0).toFixed(2)}
+                  </div>
                   <div className="text-slate-400">{inv.vendor_invoice_date ?? "—"}</div>
                 </div>
               </div>
