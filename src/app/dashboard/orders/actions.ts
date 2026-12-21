@@ -240,7 +240,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
   // 2026-12-04e — auto-create a Daily Work Report draft for the order update activity
   // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable
   const logDate = todayIST();
-  await autoCreateDailyWorkLog(supabase, employee.id, "Order Update", `Order updated: ${existing.ref_no}`, logDate);
+  await autoCreateDailyWorkLog(supabase, existing.company_id, employee.id, "Order Update", `Order updated: ${existing.ref_no}`, logDate);
 
   // 2026-11-22b — Phase 3. orders.photo_urls stays authoritative; this
   // mirrors its close-up entries into order_attachments so every reader has
@@ -504,7 +504,7 @@ export async function holdOrder(orderId: string): Promise<SimpleResult> {
   // 2026-12-04e — auto-create a Daily Work Report draft for the hold activity
   // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable
   const logDate = todayIST();
-  await autoCreateDailyWorkLog(supabase, employee.id, "Hold", `Order put on hold: ${order.ref_no}`, logDate);
+  await autoCreateDailyWorkLog(supabase, order.company_id, employee.id, "Hold", `Order put on hold: ${order.ref_no}`, logDate);
 
   revalidatePath("/dashboard/orders");
   revalidatePath("/dashboard/inventory");
@@ -656,7 +656,7 @@ export async function cancelOrder(orderId: string): Promise<SimpleResult> {
     // 2026-12-04e — auto-create a Daily Work Report draft for the cancellation activity
   // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable
   const logDate = todayIST();
-  await autoCreateDailyWorkLog(supabase, employee.id, "Cancellation", `Order cancelled: ${order.ref_no}`, logDate);
+  await autoCreateDailyWorkLog(supabase, order.company_id, employee.id, "Cancellation", `Order cancelled: ${order.ref_no}`, logDate);
 
   revalidatePath("/dashboard/orders");
   revalidatePath("/dashboard/inventory");
@@ -721,7 +721,7 @@ export async function returnOrder(orderId: string): Promise<SimpleResult> {
   // 2026-12-04e — auto-create a Daily Work Report draft for the return activity
   // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable
   const logDate = todayIST();
-  await autoCreateDailyWorkLog(supabase, employee.id, "Return", `Order returned: ${order.ref_no}`, logDate);
+  await autoCreateDailyWorkLog(supabase, order.company_id, employee.id, "Return", `Order returned: ${order.ref_no}`, logDate);
 
   revalidatePath("/dashboard/orders");
   revalidatePath("/dashboard/inventory");

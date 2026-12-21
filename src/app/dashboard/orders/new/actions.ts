@@ -756,7 +756,7 @@ export async function createOrder(_prev: OrderFormState, formData: FormData): Pr
 
     // 2026-12-04e — after creating the order, auto-create a Daily Work Report draft
   try {
-    await autoCreateDailyWorkLogForOrder(supabase, employee.id, result.refNo!, orderDate);
+    await autoCreateDailyWorkLogForOrder(supabase, employee.currentCompanyId, employee.id, result.refNo!, orderDate);
   } catch (e) {
     // Never block the order creation; log and continue
     console.error("autoCreateDailyWorkLogForOrder failed", { refNo: result.refNo, error: e });
@@ -782,11 +782,12 @@ export async function createOrder(_prev: OrderFormState, formData: FormData): Pr
  */
 export async function autoCreateDailyWorkLogForOrder(
   supabase: ReturnType<typeof createServiceRoleClient>,
+  companyId: string,
   employeeId: string,
   orderRefNo: string,
   orderDate: string
 ): Promise<void> {
-  await autoCreateDailyWorkLog(supabase, employeeId, "Order Entry", `[OMS] Order entered: ${orderRefNo}`, orderDate);
+  await autoCreateDailyWorkLog(supabase, companyId, employeeId, "Order Entry", `Order entered: ${orderRefNo}`, orderDate);
 }
 
 /**
@@ -809,78 +810,86 @@ export async function autoCreateDailyWorkLogForOrder(
  */
 export async function autoCreateDailyWorkLog(
   supabase: ReturnType<typeof createServiceRoleClient>,
+  companyId: string,
   employeeId: string,
   category: string,
   description: string,
   logDate?: string
 ): Promise<void> {
-  // Use proper IST date helpers from codebase
-  const isoToday = todayIST();
-  const todayLogDate = logDate || isoToday;
+  // Never block the caller: the order save is already done, and a failed
+  // draft log must not turn Hold/Cancel/Update into a page error.
+  try {
+    // Use proper IST date helpers from codebase
+    const isoToday = todayIST();
+    const todayLogDate = logDate || isoToday;
 
-  // Validate date is within backdate window (last 7 days including today)
-  const minDate = addDaysToDateStr(isoToday, -6);
-  if (todayLogDate > isoToday) {
-    // Can't log for future dates - just return silently
-    return;
-  }
-  if (todayLogDate < minDate) {
-    // Outside backdate window - just return silently
-    return;
-  }
+    // Validate date is within backdate window (last 7 days including today)
+    const minDate = addDaysToDateStr(isoToday, -6);
+    if (todayLogDate > isoToday) {
+      // Can't log for future dates - just return silently
+      return;
+    }
+    if (todayLogDate < minDate) {
+      // Outside backdate window - just return silently
+      return;
+    }
 
-  const nowIso = new Date().toISOString();
-  const reportDescription = `[OMS] ${description}`;
+    const nowIso = new Date().toISOString();
+    const reportDescription = description.startsWith("[OMS]") ? description : `[OMS] ${description}`;
 
-  // Check if a draft already exists for this employee+date+description
-  const { data: existingRow } = await supabase
-    .from("daily_work_logs")
-    .select("id, submitted_at")
-    .eq("employee_id", employeeId)
-    .eq("log_date", todayLogDate)
-    .eq("description", reportDescription)
-    .maybeSingle();
-
-  if (existingRow && existingRow.submitted_at) {
-    // Already finalized - don't create another
-    return;
-  }
-
-  if (existingRow) {
-    // Update existing draft
-    const { error } = await supabase
+    // Check if a draft already exists for this employee+date+description
+    const { data: existingRow } = await supabase
       .from("daily_work_logs")
-      .update({
-        work_status: "In Progress",
-        time_spent_seconds: 0,
-        updated_at: nowIso,
-      })
-      .eq("id", existingRow.id)
+      .select("id, submitted_at")
       .eq("employee_id", employeeId)
-      .is("submitted_at", null);
+      .eq("log_date", todayLogDate)
+      .eq("description", reportDescription)
+      .maybeSingle();
+
+    if (existingRow && existingRow.submitted_at) {
+      // Already finalized - don't create another
+      return;
+    }
+
+    if (existingRow) {
+      // Update existing draft
+      const { error } = await supabase
+        .from("daily_work_logs")
+        .update({
+          work_status: "In Progress",
+          time_spent_seconds: 0,
+          updated_at: nowIso,
+        })
+        .eq("id", existingRow.id)
+        .eq("employee_id", employeeId)
+        .is("submitted_at", null);
+      if (error) throw error;
+      return;
+    }
+
+    // Insert new draft Daily Work Report — company_id is the real company
+    // (it has a foreign key to companies.id; the employee id is not valid here).
+    const { error } = await supabase.from("daily_work_logs").insert({
+      employee_id: employeeId,
+      company_id: companyId,
+      log_date: todayLogDate,
+      category,
+      description: reportDescription,
+      target_qty: null,
+      qty_done: null,
+      work_status: "In Progress",
+      priority: "Medium",
+      estimated_time_minutes: null,
+      time_spent_seconds: 0,
+      first_started_at: null,
+      last_paused_at: null,
+      updated_at: nowIso,
+    });
+
     if (error) throw error;
-    return;
+  } catch (error) {
+    console.error("autoCreateDailyWorkLog failed", { employeeId, category, error });
   }
-
-  // Insert new draft Daily Work Report
-  const { error } = await supabase.from("daily_work_logs").insert({
-    employee_id: employeeId,
-    company_id: employeeId,
-    log_date: todayLogDate,
-    category,
-    description: reportDescription,
-    target_qty: null,
-    qty_done: null,
-    work_status: "In Progress",
-    priority: "Medium",
-    estimated_time_minutes: null,
-    time_spent_seconds: 0,
-    first_started_at: null,
-    last_paused_at: null,
-    updated_at: nowIso,
-  });
-
-  if (error) throw error;
 }
 
 /**

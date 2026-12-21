@@ -58,7 +58,7 @@ export function OrderHoldCancelActions({
     startTransition(async () => {
       const result = await holdOrder(order.id);
       if (result.error) setError(result.error);
-      else setSavedNote(`Order put on hold — WhatsApp message to the customer queued.`);
+      else setSavedNote(`Order put on hold — WhatsApp message to the order group queued.`);
     });
   }
 
@@ -68,7 +68,7 @@ export function OrderHoldCancelActions({
       const result = await cancelOrder(order.id);
       if (result.error) setError(result.error);
       else {
-        setSavedNote("Order cancelled — WhatsApp message to the customer queued.");
+        setSavedNote("Order cancelled — WhatsApp message to the order group queued.");
         setShowRefundForm(true);
       }
     });
