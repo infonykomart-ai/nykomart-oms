@@ -243,10 +243,12 @@ export async function saveAdSpendAction(_prev: AdSpendFormState, formData: FormD
  * Update an existing row in place (the Edit button).
  *
  * Keeps created_at/created_by AND entry_by_employee_id (the original submitter),
- * so editing an old entry — even 7+ days later or as an admin — never moves the
- * entry to another employee id. Records who changed it and what it was before,
- * and refuses to move the row onto another existing day instead of silently
- * merging two entries.
+ * so editing an old entry — even 7+ days later or by another login — never
+ * moves the entry to another employee id. Any login that can work on the
+ * row's store may edit it (the store-access check above still applies); the
+ * audit entry records who changed it and what it was before. It also refuses
+ * to move the row onto another existing day instead of silently merging two
+ * entries.
  */
 export async function updateAdSpendEntryAction(_prev: AdSpendFormState, formData: FormData): Promise<AdSpendFormState> {
   const employee = await requireCapability("ad_spend_entry");
@@ -267,10 +269,6 @@ export async function updateAdSpendEntryAction(_prev: AdSpendFormState, formData
 
   const resolved = await resolveStore(supabase, employee, str(formData, "store_id") || current.store_id);
   if ("error" in resolved) return fail(resolved.error);
-
-  if (!mayChangeOthers(employee, current)) {
-    return fail("Only the login that entered this row (or an admin) can edit it.");
-  }
 
   const validated = validateEntry(formData, resolved.store);
   if ("error" in validated) return fail(validated.error);
