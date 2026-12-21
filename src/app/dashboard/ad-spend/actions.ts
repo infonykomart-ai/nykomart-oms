@@ -242,7 +242,9 @@ export async function saveAdSpendAction(_prev: AdSpendFormState, formData: FormD
 /**
  * Update an existing row in place (the Edit button).
  *
- * Keeps created_at/created_by, records who changed it and what it was before,
+ * Keeps created_at/created_by AND entry_by_employee_id (the original submitter),
+ * so editing an old entry — even 7+ days later or as an admin — never moves the
+ * entry to another employee id. Records who changed it and what it was before,
  * and refuses to move the row onto another existing day instead of silently
  * merging two entries.
  */
@@ -296,7 +298,9 @@ export async function updateAdSpendEntryAction(_prev: AdSpendFormState, formData
 
   const update = {
     ...entry.base,
-    entry_by_employee_id: employee.id,
+    // Keep the original submitter's employee id — editing the entry later must
+    // not change who the entry belongs to.
+    entry_by_employee_id: current.entry_by_employee_id,
     updated_at: new Date().toISOString(),
     ad_orders: entry.adOrders,
     ...entry.metrics,
