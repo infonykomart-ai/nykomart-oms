@@ -161,7 +161,19 @@ async function handleRequest(request: NextRequest) {
   // cleared — logging every user straight back out right after login.
   let response = NextResponse.next({ request });
 
+  // 2026-12-23 — Supabase outage guard. When Supabase is unreachable (e.g.
+  // 522/timeout), the auth call inside this proxy hung long enough for Vercel
+  // to kill the whole request with 504 MIDDLEWARE_INVOCATION_TIMEOUT. Every
+  // Supabase call made from the proxy now aborts after 4s, so a request can
+  // fail fast or fall through instead of hanging the middleware.
+  const fetchWithTimeout: typeof fetch = (input, init) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    return fetch(input, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+  };
+
   const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+    global: { fetch: fetchWithTimeout },
     cookies: {
       getAll() {
         return request.cookies.getAll();
@@ -178,8 +190,13 @@ async function handleRequest(request: NextRequest) {
   // Supabase's cached signing key instead of calling the Auth server on every
   // request (getUser() is a network round-trip). With a legacy symmetric key
   // it falls back to getUser() internally, so behaviour stays the same.
-  const { data: claimsData } = await supabase.auth.getClaims();
-  const userId = claimsData?.claims?.sub ?? null;
+  let userId: string | null = null;
+  try {
+    const { data: claimsData } = await supabase.auth.getClaims();
+    userId = claimsData?.claims?.sub ?? null;
+  } catch (err) {
+    console.error("[proxy] auth check failed (Supabase unreachable?):", err);
+  }
 
   if (!userId && request.nextUrl.pathname.startsWith("/dashboard")) {
     const loginUrl = new URL("/login", request.url);
@@ -204,15 +221,21 @@ async function handleRequest(request: NextRequest) {
   // every page load and API call was one extra database round-trip in front
   // of the whole app. It now runs only for /login.
   if (userId && request.nextUrl.pathname === "/login") {
-    const { data: employee } = await supabase
+    const { data: employee, error: employeeError } = await supabase
       .from("employees")
       .select("id")
       .eq("auth_user_id", userId)
       .eq("active", true)
       .maybeSingle();
 
+    // Only sign out when the lookup SUCCEEDED and found no active employee.
+    // A network/DB error must never sign a valid employee out.
+    if (employeeError) {
+      console.error("[proxy] employee lookup failed:", employeeError.message);
+      return response;
+    }
     if (!employee) {
-      await supabase.auth.signOut();
+      await supabase.auth.signOut().catch(() => {});
       return response;
     }
 
