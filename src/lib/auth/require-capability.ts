@@ -105,11 +105,13 @@ export type AuthedEmployee = {
  */
 export const getAuthedEmployee = cache(async (): Promise<AuthedEmployee> => {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // 2026-12-23 (speed) — verify the session JWT locally (cached signing key)
+  // instead of calling the Auth server on every page load. Falls back to
+  // getUser() internally when the project uses a symmetric signing key.
+  const { data: claimsData } = await supabase.auth.getClaims();
+  const userId = claimsData?.claims?.sub ?? null;
 
-  if (!user) throw new UnauthorizedError();
+  if (!userId) throw new UnauthorizedError();
 
   // 2026-08-24 — 2FA enforcement. A password-only sign-in leaves the
   // session at AAL1; if this account has since enrolled a verified TOTP
@@ -132,7 +134,7 @@ export const getAuthedEmployee = cache(async (): Promise<AuthedEmployee> => {
   const { data: employee, error } = await supabase
     .from("employees")
     .select("id, company_id, name, role_id, active, photo_url")
-    .eq("auth_user_id", user.id)
+    .eq("auth_user_id", userId)
     .single();
 
   if (error || !employee || employee.active === false) {
@@ -158,19 +160,12 @@ export const getAuthedEmployee = cache(async (): Promise<AuthedEmployee> => {
   // db/2026-11-21b-ad-spend-report-upgrades.sql. Read it when the column
   // exists and fall back to the old two-column read before that migration is
   // run, so no page can break on it.
-  const storeAccessRows = await (async () => {
-    const res = await supabase
-      .from("employee_store_access")
-      .select("store_id, valid_until")
-      .eq("employee_id", employee.id);
-    if (!res.error) return res.data ?? [];
-    const fallback = await supabase.from("employee_store_access").select("store_id").eq("employee_id", employee.id);
-    return (fallback.data ?? []).map((r) => ({ ...r, valid_until: null as string | null }));
-  })();
-  // An expired grant stops granting access on its own — no cleanup job.
-  const activeStoreAccess = storeAccessRows.filter((r) => !r.valid_until || r.valid_until >= today);
-
-  const [{ data: role }, { data: caps }, { data: access }, { data: coverage }] = await Promise.all([
+  // 2026-12-23 (speed) — store access rides in the SAME Promise.all as the
+  // role/capability/company/coverage reads instead of its own earlier
+  // round-trip. The valid_until column is still tolerated: on a database
+  // without the migration the older two-column read is retried.
+  const [storeAccessRes, { data: role }, { data: caps }, { data: access }, { data: coverage }] = await Promise.all([
+    supabase.from("employee_store_access").select("store_id, valid_until").eq("employee_id", employee.id),
     supabase.from("roles").select("name").eq("id", employee.role_id).single(),
     supabase.from("role_capabilities").select("capability_code").eq("role_id", employee.role_id),
     supabase.from("employee_company_access").select("company_id").eq("employee_id", employee.id),
@@ -186,6 +181,16 @@ export const getAuthedEmployee = cache(async (): Promise<AuthedEmployee> => {
       .lte("from_date", today)
       .gte("to_date", today),
   ]);
+
+  let storeAccessRows: { store_id: string; valid_until: string | null }[];
+  if (!storeAccessRes.error) {
+    storeAccessRows = (storeAccessRes.data ?? []) as { store_id: string; valid_until: string | null }[];
+  } else {
+    const fallback = await supabase.from("employee_store_access").select("store_id").eq("employee_id", employee.id);
+    storeAccessRows = (fallback.data ?? []).map((r) => ({ ...r, valid_until: null as string | null }));
+  }
+  // An expired grant stops granting access on its own — no cleanup job.
+  const activeStoreAccess = storeAccessRows.filter((r) => !r.valid_until || r.valid_until >= today);
 
   const coverageStoreIds = Array.from(new Set((coverage ?? []).map((c) => c.store_id)));
   // The store list (ad-spend/page.tsx) is fetched `.in("company_id",

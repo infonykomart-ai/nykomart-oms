@@ -138,10 +138,6 @@ export default async function LeaveAdminPage({
   const requesterIds = Array.from(
     new Set((requests ?? []).flatMap((r) => [r.employee_id, r.approver_employee_id]).filter((v): v is string => Boolean(v)))
   );
-  const { data: requesters } =
-    requesterIds.length > 0 ? await supabase.from("employees").select("id, name").in("id", requesterIds) : { data: [] as { id: string; name: string }[] };
-  const requesterName = new Map((requesters ?? []).map((e) => [e.id, e.name]));
-
   // 2026-10-17 — "leave approve kisne ki hai kis time par ki hai" + the
   // per-request audit timeline. Deciders/cancellers are resolved by name
   // (they may be a different login than any requester); events are grouped
@@ -152,24 +148,6 @@ export default async function LeaveAdminPage({
       (requests ?? []).flatMap((r) => [r.decided_by_employee_id, r.cancelled_by_employee_id]).filter((v): v is string => Boolean(v))
     )
   );
-  const [{ rows: eventsRaw, available: eventsAvailable }, { data: decisionActors }] = await Promise.all([
-    fetchLeaveEvents(finSupabase, allRequestIds),
-    decisionActorIds.length > 0 ? supabase.from("employees").select("id, name").in("id", decisionActorIds) : Promise.resolve({ data: [] as { id: string; name: string }[] }),
-  ]);
-  const decisionActorName = new Map((decisionActors ?? []).map((e) => [e.id, e.name]));
-  const eventsByRequest = new Map<string, { id: string; event_type: string; actor_name: string | null; event_at: string; details: string | null }[]>();
-  for (const ev of eventsRaw ?? []) {
-    const list = eventsByRequest.get(ev.leave_request_id) ?? [];
-    list.push({
-      id: ev.id,
-      event_type: ev.event_type,
-      actor_name: ev.actor_employee_id ? decisionActorName.get(ev.actor_employee_id) ?? null : null,
-      event_at: ev.event_at,
-      details: ev.details,
-    });
-    eventsByRequest.set(ev.leave_request_id, list);
-  }
-
   // 2026-10-17 — "daily bases par bhi record hona chahiye ki kitne logo ki
   // leave application aayi hai or kitno ki approve hui hai": last 14 days,
   // grouped by the IST day the application ARRIVED (requested_at) with the
@@ -210,7 +188,63 @@ export default async function LeaveAdminPage({
       .or(`requested_at.gte.${recordStartIso},decided_at.gte.${recordStartIso}`);
     return (base.data ?? []) as unknown as DailyRecordRow[];
   }
-  const recentRequests = await loadDailyRecordRows();
+  // 2026-10-17 — "admin ko notification dikhta rahna chahiye ki ye bande
+  // itni itni date ko leave par hai" — the ON LEAVE board: today + next 7
+  // days, one row per date, every approved (not cancelled) employee whose
+  // window covers it. This is the standing "don't mark them present" view.
+  const boardEnd = addDaysToDateStr(today, 7);
+  const approvedIds = (requests ?? []).filter((r) => r.status === "Approved").map((r) => r.id);
+
+  // 2026-12-23 (speed) — all of the reads below depend only on `requests`
+  // (already fetched above), so they run in ONE batch instead of six serial
+  // round-trips. Decider names are awaited inside the same batch.
+  const [
+    { data: requesters },
+    [{ rows: eventsRaw, available: eventsAvailable }, { data: decisionActors }],
+    recentRequests,
+    { data: onLeaveRequests },
+    { data: coverageRaw },
+  ] = await Promise.all([
+    requesterIds.length > 0
+      ? supabase.from("employees").select("id, name").in("id", requesterIds)
+      : Promise.resolve({ data: [] as { id: string; name: string }[] }),
+    Promise.all([
+      fetchLeaveEvents(finSupabase, allRequestIds),
+      decisionActorIds.length > 0
+        ? supabase.from("employees").select("id, name").in("id", decisionActorIds)
+        : Promise.resolve({ data: [] as { id: string; name: string }[] }),
+    ]),
+    loadDailyRecordRows(),
+    finSupabase
+      .from("leave_requests")
+      .select("employee_id, from_date, to_date, leave_type_id")
+      .eq("company_id", selectedCompanyId)
+      .eq("status", "Approved")
+      .lte("from_date", boardEnd)
+      .gte("to_date", today),
+    approvedIds.length > 0
+      ? finSupabase
+          .from("leave_coverage_assignments")
+          .select("id, leave_request_id, covering_employee_id, store_id, from_date, to_date")
+          .in("leave_request_id", approvedIds)
+      : Promise.resolve({ data: [] as { id: string; leave_request_id: string; covering_employee_id: string; store_id: string; from_date: string; to_date: string }[] }),
+  ]);
+
+  const requesterName = new Map((requesters ?? []).map((e) => [e.id, e.name]));
+  const decisionActorName = new Map((decisionActors ?? []).map((e) => [e.id, e.name]));
+  const eventsByRequest = new Map<string, { id: string; event_type: string; actor_name: string | null; event_at: string; details: string | null }[]>();
+  for (const ev of eventsRaw ?? []) {
+    const list = eventsByRequest.get(ev.leave_request_id) ?? [];
+    list.push({
+      id: ev.id,
+      event_type: ev.event_type,
+      actor_name: ev.actor_employee_id ? decisionActorName.get(ev.actor_employee_id) ?? null : null,
+      event_at: ev.event_at,
+      details: ev.details,
+    });
+    eventsByRequest.set(ev.leave_request_id, list);
+  }
+
   for (const r of recentRequests ?? []) {
     const key = istDateFromInstant(r.requested_at);
     const bucket = dailyRecord.get(key);
@@ -228,18 +262,6 @@ export default async function LeaveAdminPage({
     }
   }
 
-  // 2026-10-17 — "admin ko notification dikhta rahna chahiye ki ye bande
-  // itni itni date ko leave par hai" — the ON LEAVE board: today + next 7
-  // days, one row per date, every approved (not cancelled) employee whose
-  // window covers it. This is the standing "don't mark them present" view.
-  const boardEnd = addDaysToDateStr(today, 7);
-  const { data: onLeaveRequests } = await finSupabase
-    .from("leave_requests")
-    .select("employee_id, from_date, to_date, leave_type_id")
-    .eq("company_id", selectedCompanyId)
-    .eq("status", "Approved")
-    .lte("from_date", boardEnd)
-    .gte("to_date", today);
   const boardDays: { date: string; isToday: boolean; people: { name: string; typeName: string | null }[] }[] = [];
   for (let d = today; d <= boardEnd; d = addDaysToDateStr(d, 1)) {
     boardDays.push({
@@ -255,15 +277,6 @@ export default async function LeaveAdminPage({
     });
   }
 
-  const approvedIds = (requests ?? []).filter((r) => r.status === "Approved").map((r) => r.id);
-  const { data: coverageRaw } =
-    approvedIds.length > 0
-      ? await finSupabase
-          .from("leave_coverage_assignments")
-          .select("id, leave_request_id, covering_employee_id, store_id, from_date, to_date")
-          .in("leave_request_id", approvedIds)
-      : { data: [] as { id: string; leave_request_id: string; covering_employee_id: string; store_id: string; from_date: string; to_date: string }[] };
-
   const coveringIds = Array.from(new Set((coverageRaw ?? []).map((c) => c.covering_employee_id)));
   const coverageStoreIds = Array.from(new Set((coverageRaw ?? []).map((c) => c.store_id)));
   const [{ data: coveringEmployees }, { data: coverageStores }] = await Promise.all([
@@ -272,7 +285,6 @@ export default async function LeaveAdminPage({
   ]);
   const coveringEmployeeName = new Map((coveringEmployees ?? []).map((e) => [e.id, e.name]));
   const coverageStoreName = new Map((coverageStores ?? []).map((s) => [s.id, s.name]));
-
   const coverageByRequest = new Map<string, CoverageRow[]>();
   for (const c of coverageRaw ?? []) {
     const list = coverageByRequest.get(c.leave_request_id) ?? [];

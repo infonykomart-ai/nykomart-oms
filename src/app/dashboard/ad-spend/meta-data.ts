@@ -80,7 +80,10 @@ export async function loadMetaData(
   };
   if (companyIds.length === 0) return base;
 
-  const [accountsRes, campaignsRes] = await Promise.all([
+  // 2026-12-23 (speed) — accounts, campaigns, stores and entries are all
+  // independent of each other: read them in one batch instead of two serial
+  // ones.
+  const [accountsRes, campaignsRes, storesRes, entriesRes] = await Promise.all([
     supabase
       .from("ad_accounts")
       .select("id, company_id, name, currency")
@@ -93,13 +96,6 @@ export async function loadMetaData(
       .in("company_id", companyIds)
       .is("deleted_at", null)
       .order("name"),
-  ]);
-
-  if (accountsRes.error || campaignsRes.error) {
-    return { ...base, ok: false, error: (accountsRes.error ?? campaignsRes.error)?.message ?? "Meta tables are not ready." };
-  }
-
-  const [storesRes, entriesRes] = await Promise.all([
     supabase.from("stores").select("id, name").in("company_id", companyIds),
     supabase
       .from("ad_spend_entries")
@@ -113,6 +109,10 @@ export async function loadMetaData(
       .order("spend_date", { ascending: false })
       .limit(500),
   ]);
+
+  if (accountsRes.error || campaignsRes.error) {
+    return { ...base, ok: false, error: (accountsRes.error ?? campaignsRes.error)?.message ?? "Meta tables are not ready." };
+  }
 
   if (entriesRes.error) {
     return { ...base, ok: false, error: entriesRes.error.message };
@@ -145,10 +145,34 @@ export async function loadMetaData(
       )
     : allEntries;
   const creatorIds = Array.from(new Set(entries.map((e) => e.created_by_employee_id)));
-  const { data: creators } = creatorIds.length
-    ? await supabase.from("employees").select("id, name").in("id", creatorIds)
-    : { data: [] as { id: string; name: string }[] };
-  const creatorName = new Map((creators ?? []).map((e) => [e.id, e.name]));
+  // 2026-12-23 (speed) — the creator names and the per-store orders (needed
+  // for ROAS) are independent; run them in the same batch as each other.
+  const visibleStoreIds = storeScope
+    ? stores.filter((s) => canAccessMetaStore(s.id, storeScope)).map((s) => s.id)
+    : stores.map((s) => s.id);
+  const [creatorsRes, storeOrders] = await Promise.all([
+    creatorIds.length
+      ? supabase.from("employees").select("id, name").in("id", creatorIds).then((r) => r.data ?? [])
+      : Promise.resolve([] as { id: string; name: string }[]),
+    (async (): Promise<{ id: string; ref_no: string | null; store_id: string; order_date: string | null; po_date: string | null; order_value_usd: number | null }[]> => {
+      if (visibleStoreIds.length === 0) return [];
+      try {
+        const { data: orderRows, error: orderError } = await supabase
+          .from("orders")
+          .select("id, ref_no, store_id, order_date, po_date, order_value_usd")
+          .in("store_id", visibleStoreIds)
+          .or(`and(po_date.gte.${from},po_date.lte.${to}),and(order_date.gte.${from},order_date.lte.${to})`);
+        if (orderError || !orderRows) return [];
+        // Defence in depth: re-check scope here, never trust the DB filter
+        // alone (the unit-test fake client ignores .in()).
+        const visibleSet = new Set(visibleStoreIds);
+        return orderRows.filter((o) => visibleSet.has(o.store_id));
+      } catch {
+        return [];
+      }
+    })(),
+  ]);
+  const creatorName = new Map((creatorsRes ?? []).map((e) => [e.id, e.name]));
 
   const buildRow = (e: EntryDbRow) => {
     const campaign = campaignById.get(e.campaign_id);
@@ -265,27 +289,7 @@ export async function loadMetaData(
   // in range (like page.tsx's reads); buildStoreRoas applies the exact
   // effective-date rule. A failed read degrades to spend-only rows — the
   // dashboard must not blank because of it.
-  const visibleStoreIds = storeScope
-    ? stores.filter((s) => canAccessMetaStore(s.id, storeScope)).map((s) => s.id)
-    : stores.map((s) => s.id);
-  let storeOrders: { id: string; ref_no: string | null; store_id: string; order_date: string | null; po_date: string | null; order_value_usd: number | null }[] = [];
-  if (visibleStoreIds.length > 0) {
-    try {
-      const { data: orderRows, error: orderError } = await supabase
-        .from("orders")
-        .select("id, ref_no, store_id, order_date, po_date, order_value_usd")
-        .in("store_id", visibleStoreIds)
-        .or(`and(po_date.gte.${from},po_date.lte.${to}),and(order_date.gte.${from},order_date.lte.${to})`);
-      if (!orderError && orderRows) {
-        // Defence in depth: re-check scope here, never trust the DB filter
-        // alone (the unit-test fake client ignores .in()).
-        const visibleSet = new Set(visibleStoreIds);
-        storeOrders = orderRows.filter((o) => visibleSet.has(o.store_id));
-      }
-    } catch {
-      storeOrders = [];
-    }
-  }
+  // (The orders were read in the batch above, alongside the creator names.)
   const approvedSpendByStore = new Map<string | null, number>();
   for (const e of entries) {
     if (e.status !== "APPROVED") continue;

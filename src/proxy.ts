@@ -174,11 +174,14 @@ async function handleRequest(request: NextRequest) {
     },
   });
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // 2026-12-23 (speed) — getClaims() verifies the session JWT locally with
+  // Supabase's cached signing key instead of calling the Auth server on every
+  // request (getUser() is a network round-trip). With a legacy symmetric key
+  // it falls back to getUser() internally, so behaviour stays the same.
+  const { data: claimsData } = await supabase.auth.getClaims();
+  const userId = claimsData?.claims?.sub ?? null;
 
-  if (!user && request.nextUrl.pathname.startsWith("/dashboard")) {
+  if (!userId && request.nextUrl.pathname.startsWith("/dashboard")) {
     const loginUrl = new URL("/login", request.url);
     loginUrl.searchParams.set("redirectTo", request.nextUrl.pathname);
     return withCookies(NextResponse.redirect(loginUrl), response);
@@ -193,23 +196,27 @@ async function handleRequest(request: NextRequest) {
   // and THIS middleware would immediately bounce them back to /dashboard —
   // an infinite ERR_TOO_MANY_REDIRECTS loop. Checking here breaks the loop
   // by signing out a session that can never resolve to a real employee.
-  if (user) {
+  // 2026-12-23 (speed) — this employee lookup only matters to bounce an
+  // already-signed-in employee away from /login, and to sign out a session
+  // that has no active employee row (the redirect-loop breaker). Every
+  // /dashboard page and /api handler already re-checks the active employee
+  // through getAuthedEmployee()/requireCapability(), so running this query on
+  // every page load and API call was one extra database round-trip in front
+  // of the whole app. It now runs only for /login.
+  if (userId && request.nextUrl.pathname === "/login") {
     const { data: employee } = await supabase
       .from("employees")
       .select("id")
-      .eq("auth_user_id", user.id)
+      .eq("auth_user_id", userId)
       .eq("active", true)
       .maybeSingle();
 
     if (!employee) {
       await supabase.auth.signOut();
-      if (request.nextUrl.pathname === "/login") return response;
-      return withCookies(NextResponse.redirect(new URL("/login", request.url)), response);
+      return response;
     }
 
-    if (request.nextUrl.pathname === "/login") {
-      return withCookies(NextResponse.redirect(new URL("/dashboard", request.url)), response);
-    }
+    return withCookies(NextResponse.redirect(new URL("/dashboard", request.url)), response);
   }
 
   return response;

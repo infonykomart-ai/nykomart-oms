@@ -4,6 +4,16 @@ import { NavTile, NavTileGrid } from "@/components/nav-tile";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { checkSchemaStatus } from "@/lib/db/schema-status";
 import { SchemaHealthCard } from "@/components/schema-health-card";
+import { unstable_cache } from "next/cache";
+
+// 2026-12-23 (speed) — the schema probe fires ~20 small queries on every
+// Admin/MD home load although migrations only change when someone runs SQL.
+// Cached for 5 minutes so the landing page does not wait on them each time.
+const getCachedSchemaStatus = unstable_cache(
+  async () => checkSchemaStatus(createServiceRoleClient()),
+  ["dashboard-schema-status"],
+  { revalidate: 300 }
+);
 
 /**
  * Post-login landing view — a work-summary tile grid of everything the
@@ -27,7 +37,7 @@ export default async function DashboardHome() {
   // permissions_admin gate the audit stamps on Document Entry use), and it
   // probes existence only — see src/lib/db/schema-status.ts.
   const schemaStatus = employee.capabilities.includes("permissions_admin")
-    ? await checkSchemaStatus(createServiceRoleClient())
+    ? await getCachedSchemaStatus()
     : null;
 
   return (

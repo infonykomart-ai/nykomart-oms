@@ -69,15 +69,8 @@ export default async function AttendancePage({
 }) {
   const employee = await requireCapability("attendance_punch");
   const supabase = await createClient();
-  // 2026-12-09a — today's confirmation of the automatic report. Read through
-  // the unchecked client so a database where 2026-12-09a is not applied yet
-  // shows "not submitted" instead of failing the whole page.
-  const { data: todayReportSubmission } = await createServiceRoleClientUnchecked()
-    .from("employee_daily_report_submissions")
-    .select("status, employee_remarks, review_note")
-    .eq("employee_id", employee.id)
-    .eq("report_date", todayIST())
-    .maybeSingle();
+  const today = todayIST();
+  const [year, month] = today.split("-").map(Number);
   // 2026-08-12 (round 6): "submit ki report submit dikha raha hai lekin
   // admin panal me nahi dikh rahi, logout kar ke vaps login kar rahe to
   // vo report hat ja rahi" — ROOT CAUSE: same class of bug as the task
@@ -93,55 +86,89 @@ export default async function AttendancePage({
   // (own data only).
   const dwlSupabase = createServiceRoleClient();
   const downloadLinks = buildDesktopTrackerDownloadLinks(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  const brkSupabase = createServiceRoleClientUnchecked();
+  const dayStartMs = Date.parse(`${today}T00:00:00+05:30`);
+  const monthStartStr = `${year}-${String(month).padStart(2, "0")}-01`;
+  const monthStartIso = new Date(Date.parse(`${monthStartStr}T00:00:00+05:30`)).toISOString();
+  // 2026-12-23 (speed) — these used to run one after another (13 serial
+  // database round-trips before the page had its data). The independent
+  // reads and today's prep writes now run in one batch, and the reads that
+  // need those writes run in one batch right after them.
+  const prepWrites = Promise.all([
+    // 2026-12-16 — rebuild today's tracker drafts from the latest synced events
+    // BEFORE reading them, so the report rows open with the newest time and
+    // websites instead of waiting for the next tracker sync/refresh.
+    regenerateDrafts(employee.id, employee.currentCompanyId, today).catch((error) =>
+      console.error("[desktop] page-load draft rebuild failed:", error)
+    ),
+    // 2026-12-17 — rebuild unified work blocks for today from the latest synced
+    // events. Missing migration degrades to an empty list, never breaks the page.
+    rebuildWorkBlocksForDay(employee.id, employee.currentCompanyId, today).catch((error) =>
+      console.error("[work-tracer] page-load block rebuild failed:", error)
+    ),
+    // Carry forward still-pending "Next Day Carry On" rows before reading today.
+    carryOverPendingDailyLogs(dwlSupabase, employee.id, today).catch((error) =>
+      console.error("[daily-work] page-load carry-over failed:", error)
+    ),
+    // Daily Work Planner templates: materialize today's missing fixed items.
+    materializeWorkPlanTemplatesForToday(dwlSupabase, employee.id, employee.currentCompanyId, employee.roleName, today).catch(
+      (error) => console.error("[daily-work] page-load template materialize failed:", error)
+    ),
+  ]);
+  // 2026-12-09a — today's confirmation of the automatic report. Read through
+  // the unchecked client so a database where 2026-12-09a is not applied yet
+  // shows "not submitted" instead of failing the whole page.
   // 2026-12-19 — show the employee install card only while this employee has
   // no active registered tracker computer.
-  const { data: myTrackerDevices } = await createServiceRoleClientUnchecked()
-    .from("desktop_devices")
-    .select("status")
-    .eq("employee_id", employee.id)
-    .then((r) => (r.error ? { data: [] as { status: string }[], error: r.error } : r));
+  const [todayReportRes, trackerRes] = await Promise.all([
+    createServiceRoleClientUnchecked()
+      .from("employee_daily_report_submissions")
+      .select("status, employee_remarks, review_note")
+      .eq("employee_id", employee.id)
+      .eq("report_date", today)
+      .maybeSingle(),
+    createServiceRoleClientUnchecked()
+      .from("desktop_devices")
+      .select("status")
+      .eq("employee_id", employee.id)
+      .then((r) => (r.error ? { data: [] as { status: string }[], error: r.error } : r)),
+    prepWrites,
+  ]);
+  const todayReportSubmission = todayReportRes.data;
+  const myTrackerDevices = trackerRes.data;
   const hasActiveTrackerDevice = (myTrackerDevices ?? []).some((d) => d.status === "active");
-  const today = todayIST();
-  const [year, month] = today.split("-").map(Number);
-  // 2026-12-16 — rebuild today's tracker drafts from the latest synced events
-  // BEFORE reading them, so the report rows open with the newest time and
-  // websites instead of waiting for the next tracker sync/refresh.
-  await regenerateDrafts(employee.id, employee.currentCompanyId, today).catch((error) =>
-    console.error("[desktop] page-load draft rebuild failed:", error)
+  // 2026-12-16 — Windows Work Tracker drafts are added as normal draft rows
+  // in the Daily Work Report below (Work Type, Description, Time Consumed
+  // auto-filled). Never breaks this page: errors are caught and logged.
+  await materializeDesktopDraftsForDate(employee.id, employee.currentCompanyId, today).catch((error) =>
+    console.error("[desktop] page-load draft materialize failed:", error)
   );
-  // 2026-12-17 — rebuild unified work blocks for today from the latest synced
-  // events. Missing migration degrades to an empty list, never breaks the page.
-  await rebuildWorkBlocksForDay(employee.id, employee.currentCompanyId, today).catch((error) =>
-    console.error("[work-tracer] page-load block rebuild failed:", error)
-  );
-  const workBlocks = await getWorkBlocksForEmployee(employee.id, today).catch(() => []);
-  // 2026-12-17c — product-wise work report: desktop blocks + OMS Daily Work
-  // Report core fields + assigned tasks, merged by SKU.
-  const workReport = await getWorkReportForEmployee(employee.id, employee.currentCompanyId, today).catch(() => null);
-  // 2026-12-15 — today's Windows Work Tracker drafts. Empty when the desktop
-  // tracker migration is not applied yet; a missing table never breaks this page.
-  const desktopDrafts: DesktopDraftRow[] = (await getDraftsForEmployee(employee.id, today, today).catch(() => [])).map((d) => ({
-    id: d.id,
-    title: d.title,
-    generated_description: d.generated_description,
-    employee_description: d.employee_description,
-    suggested_duration_minutes: d.suggested_duration_minutes,
-    status: d.status,
-  }));
-
   // 2026-12-04a (Phase 5) — today's sessions and breaks, read through the
   // unchecked service-role client (neither table is in the generated Database
   // types yet) and ALWAYS scoped to this employee. The worked figure is
   // derived here, never read from a stored column: sessions minus breaks,
   // with a crashed tab ending at its last heartbeat.
-  const brkSupabase = createServiceRoleClientUnchecked();
-  const dayStartMs = Date.parse(`${today}T00:00:00+05:30`);
   // 2026-12-04b — read the whole month's sessions and breaks in the same
   // pass: the per-day verdicts in "My Performance" are derived from THESE
   // rows, never from the typed "Time Consumed" on the Daily Work Report.
-  const monthStartStr = `${year}-${String(month).padStart(2, "0")}-01`;
-  const monthStartIso = new Date(Date.parse(`${monthStartStr}T00:00:00+05:30`)).toISOString();
-  const [{ data: mySessions }, { data: myBreaks }, { data: openBreak }, { data: myMonthAttendance }] = await Promise.all([
+  const [
+    workBlocks,
+    workReport,
+    draftsRaw,
+    { data: mySessions },
+    { data: myBreaks },
+    { data: openBreak },
+    { data: myMonthAttendance },
+    { data: dayPunchRow },
+    dailyWorkSummary,
+  ] = await Promise.all([
+    getWorkBlocksForEmployee(employee.id, today).catch(() => []),
+    // 2026-12-17c — product-wise work report: desktop blocks + OMS Daily Work
+    // Report core fields + assigned tasks, merged by SKU.
+    getWorkReportForEmployee(employee.id, employee.currentCompanyId, today).catch(() => null),
+    // 2026-12-15 — today's Windows Work Tracker drafts. Empty when the desktop
+    // tracker migration is not applied yet; a missing table never breaks this page.
+    getDraftsForEmployee(employee.id, today, today).catch(() => []),
     brkSupabase
       .from("employee_work_sessions")
       .select("started_at, last_seen_at, ended_at")
@@ -168,23 +195,33 @@ export default async function AttendancePage({
       .eq("employee_id", employee.id)
       .gte("attendance_date", monthStartStr)
       .lte("attendance_date", today),
+    // 2026-12-05 — the day's own boundary, from today's attendance row. A
+    // session left open overnight is clipped into today from midnight otherwise,
+    // which is what showed "Today 11h 35m" for a tab opened yesterday; work
+    // also stops at the punch out. Only the two timestamps are read here.
+    supabase
+      .from("attendance")
+      .select("punch_in, punch_out")
+      .eq("employee_id", employee.id)
+      .eq("attendance_date", today)
+      .maybeSingle(),
+    // 2026-12-16 — full-day total per website and per folder, one line each.
+    getDailyWorkSummary(employee.id, today),
   ]);
+  const desktopDrafts: DesktopDraftRow[] = (draftsRaw ?? []).map((d) => ({
+    id: d.id,
+    title: d.title,
+    generated_description: d.generated_description,
+    employee_description: d.employee_description,
+    suggested_duration_minutes: d.suggested_duration_minutes,
+    status: d.status,
+  }));
   const sessionRows = (mySessions ?? []) as {
     started_at: string;
     last_seen_at: string;
     ended_at: string | null;
   }[];
   const breakRows = (myBreaks ?? []) as { started_at: string; ended_at: string | null }[];
-  // 2026-12-05 — the day's own boundary, from today's attendance row. A
-  // session left open overnight is clipped into today from midnight otherwise,
-  // which is what showed "Today 11h 35m" for a tab opened yesterday; work
-  // also stops at the punch out. Only the two timestamps are read here.
-  const { data: dayPunchRow } = await supabase
-    .from("attendance")
-    .select("punch_in, punch_out")
-    .eq("employee_id", employee.id)
-    .eq("attendance_date", today)
-    .maybeSingle();
   const todaysDayBounds = attendanceDayBounds({
     dayStartMs,
     dayEndMs: dayStartMs + 24 * 60 * 60 * 1000,
@@ -266,24 +303,9 @@ export default async function AttendancePage({
   const prevMonthStart = `${prevMonth.y}-${String(prevMonth.m).padStart(2, "0")}-01`;
   const prevMonthEnd = `${prevMonth.y}-${String(prevMonth.m).padStart(2, "0")}-${String(daysInMonth(prevMonth.y, prevMonth.m)).padStart(2, "0")}`;
 
-  // "AGAR KOI KAAM NEXT DAY KE LIYE MARK KIYA HAI TO VO AGALE DIN
-  // AUTOMATIC PENDING ME DIKH JAYE" — copy forward any still-pending
-  // "Next Day Carry On" rows from before today, BEFORE reading today's
-  // logs below, so a freshly carried-over row shows up immediately.
-  await carryOverPendingDailyLogs(dwlSupabase, employee.id, today);
-  // 2026-09-04 — Daily Work Planner: same "run before reading today's
-  // logs, plain function on the service-role client" pattern as
-  // carryOverPendingDailyLogs above. Auto-inserts any still-missing fixed
-  // item (role template matching employee.roleName, OR the employee's own
-  // personal recurring item) as a normal 'Pending' row for today, tagged
-  // source_template_id so DailyReportForm can badge it "🗂️ Template".
-  await materializeWorkPlanTemplatesForToday(dwlSupabase, employee.id, employee.currentCompanyId, employee.roleName, today);
-  // 2026-12-16 — Windows Work Tracker drafts are added as normal draft rows
-  // in the Daily Work Report below (Work Type, Description, Time Consumed
-  // auto-filled). Never breaks this page: errors are caught and logged.
-  await materializeDesktopDraftsForDate(employee.id, employee.currentCompanyId, today);
-  // 2026-12-16 — full-day total per website and per folder, one line each.
-  const dailyWorkSummary = await getDailyWorkSummary(employee.id, today);
+  // 2026-12-23 (speed) — the carry-over, plan-template materialize, tracker
+  // draft materialize and daily summary reads moved into the two batches at
+  // the top of this page (same order: writes first, then reads).
 
   // 2026-12-12 — the Leave Approval page and this page now agree: an approved
   // leave day is a Leave day here (never Absent) and the daily report form is

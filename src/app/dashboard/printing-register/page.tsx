@@ -68,7 +68,6 @@ export default async function PrintingRegisterPage({
   // Supabase/PostgREST rejects an empty `in.()` list outright, and a scope
   // narrowed to printing vendors with none on file is simply "no rows".
   const noPrintingVendors = scope === "vendors" && printingVendorIds.length === 0;
-
   // ── 1. OUT — Material OUT Chalan (+ lines + PO links) ────────────────────
   let mocQ = supabase
     .from("material_out_chalans")
@@ -83,16 +82,114 @@ export default async function PrintingRegisterPage({
   if (scope === "vendors" && printingVendorIds.length > 0) {
     mocQ = mocQ.in("party_id", printingVendorIds);
   }
-  const mocData = noPrintingVendors ? [] : (await mocQ).data ?? [];
-  const mocIds = mocData.map((c) => c.id);
 
-  const { data: outLineRows } = mocIds.length
-    ? await supabase
+  // ── 2. IN — Received Chalan (+ items + PO) ───────────────────────────────
+  let rcQ = supabase
+    .from("received_chalans")
+    .select("id, company_id, party_id, chalan_no, chalan_date, order_id, through, no_of_packages, remark")
+    .in("company_id", effectiveCompanyIds)
+    .order("chalan_date", { ascending: false })
+    .order("chalan_no", { ascending: false });
+  if (fromDate) rcQ = rcQ.gte("chalan_date", fromDate);
+  if (toDate) rcQ = rcQ.lte("chalan_date", toDate);
+  if (scope === "vendors" && printingVendorIds.length > 0) {
+    rcQ = rcQ.in("party_id", printingVendorIds);
+  }
+
+  // ── 3. CHARGES — printing bills in the Bill Pass Register ────────────────
+  let bprQ = supabase
+    .from("bill_pass_register")
+    .select(
+      "id, company_id, party_id, invoice_no, vendor_invoice_no, invoice_type, invoice_date, invoice_recv_date, total_amt, total_paid, balance_due"
+    )
+    .in("company_id", effectiveCompanyIds);
+  if (noPrintingVendors) {
+    // scope=printing-vendors with no such vendors — nothing can match.
+  } else if (scope === "vendors") {
+    // noPrintingVendors is false here, so printingVendorIds is non-empty.
+    bprQ = bprQ.in("party_id", printingVendorIds);
+  } else if (printingVendorIds.length > 0) {
+    bprQ = bprQ.or(
+      `invoice_type.eq.Printing,party_id.in.(${printingVendorIds.join(",")})`
+    );
+  } else {
+    bprQ = bprQ.eq("invoice_type", "Printing");
+  }
+
+  // ── 4. COTTON RUG WORKFLOW ──────────────────────────────────────────────
+  // "cotton rug ke jo bill aate hai vo is parkar hai: kache maal ka invoice
+  // (bina PO ke), phir block print (PO ke according), phir washing, phir
+  // silai" — the four stages the register itself did not show as a chain.
+  // These are read-only roll-ups of the tables each stage already writes:
+  // purchase_bills (raw material = no order/PO; block print = PO-linked),
+  // washing_entries, and JOB WORK bills in the Bill Pass Register (silai).
+  //
+  // 2026-12-23 (speed) — all six top-level reads run in ONE batch; the child
+  // rows that depend on them run in a second batch right after.
+  const [mocData, rcData, bprData, pbStageRowsRes, washStageRowsRes, silaiStageRowsRes] = await Promise.all([
+    (async () => (noPrintingVendors ? [] : (await mocQ).data ?? []))(),
+    (async () => (noPrintingVendors ? [] : (await rcQ).data ?? []))(),
+    (async () => (noPrintingVendors ? [] : (await bprQ).data ?? []))(),
+    (async () => {
+      const { data } = await supabase
+        .from("purchase_bills")
+        .select("id, order_id, total_amount, g_total_plus_gst, vendor_invoice_date")
+        .in("company_id", effectiveCompanyIds);
+      return data;
+    })(),
+    (async () => {
+      const { data } = await supabase
+        .from("washing_entries")
+        .select("id, amount, chalan_date, company_id")
+        .in("company_id", effectiveCompanyIds);
+      return data;
+    })(),
+    (async () => {
+      const { data } = await supabase
+        .from("bill_pass_register")
+        .select("id, invoice_type, total_amt, invoice_date, invoice_recv_date, company_id")
+        .in("company_id", effectiveCompanyIds)
+        .eq("invoice_type", "JOB WORK");
+      return data;
+    })(),
+  ]);
+  const pbStageRows = pbStageRowsRes ?? [];
+  const washStageRows = washStageRowsRes ?? [];
+  const silaiStageRows = silaiStageRowsRes ?? [];
+
+  const mocIds = mocData.map((c) => c.id);
+  const rcIds = rcData.map((c) => c.id);
+  const rcOrderIds = Array.from(new Set(rcData.map((c) => c.order_id).filter((id): id is string => !!id)));
+  const [outLines, rcItemRowsRes, rcOrderRows] = await Promise.all([
+    (async () => {
+      if (mocIds.length === 0) {
+        return [] as { id: string; chalan_id: string | null; sku_code: string; product_name: string | null; quantity_out: number }[];
+      }
+      const { data } = await supabase
         .from("stock_out")
         .select("id, chalan_id, sku_code, product_name, quantity_out")
-        .in("chalan_id", mocIds)
-    : { data: [] as { id: string; chalan_id: string | null; sku_code: string; product_name: string | null; quantity_out: number }[] };
-  const outLines = outLineRows ?? [];
+        .in("chalan_id", mocIds);
+      return data ?? [];
+    })(),
+    (async () => {
+      if (rcIds.length === 0) {
+        return [] as { chalan_id: string; description: string; qty: number; qty_unit: string; rate: number | null }[];
+      }
+      const { data } = await supabase
+        .from("received_chalan_items")
+        .select("chalan_id, description, qty, qty_unit, rate")
+        .in("chalan_id", rcIds);
+      return data ?? [];
+    })(),
+    (async () => {
+      if (rcOrderIds.length === 0) return [] as { id: string; ref_no: string }[];
+      const { data } = await supabase.from("orders").select("id, ref_no").in("id", rcOrderIds);
+      return data ?? [];
+    })(),
+  ]);
+  const rcItemRows = rcItemRowsRes;
+  const refNoByOrder = new Map<string, string>((rcOrderRows ?? []).map((o) => [o.id, o.ref_no]));
+
   const outLineIds = outLines.map((l) => l.id);
   const { data: outLinkRows } = outLineIds.length
     ? await supabase
@@ -126,33 +223,6 @@ export default async function PrintingRegisterPage({
       })),
   }));
 
-  // ── 2. IN — Received Chalan (+ items + PO) ───────────────────────────────
-  let rcQ = supabase
-    .from("received_chalans")
-    .select("id, company_id, party_id, chalan_no, chalan_date, order_id, through, no_of_packages, remark")
-    .in("company_id", effectiveCompanyIds)
-    .order("chalan_date", { ascending: false })
-    .order("chalan_no", { ascending: false });
-  if (fromDate) rcQ = rcQ.gte("chalan_date", fromDate);
-  if (toDate) rcQ = rcQ.lte("chalan_date", toDate);
-  if (scope === "vendors" && printingVendorIds.length > 0) {
-    rcQ = rcQ.in("party_id", printingVendorIds);
-  }
-  const rcData = noPrintingVendors ? [] : (await rcQ).data ?? [];
-  const rcIds = rcData.map((c) => c.id);
-
-  const { data: rcItemRows } = rcIds.length
-    ? await supabase
-        .from("received_chalan_items")
-        .select("chalan_id, description, qty, qty_unit, rate")
-        .in("chalan_id", rcIds)
-    : { data: [] as { chalan_id: string; description: string; qty: number; qty_unit: string; rate: number | null }[] };
-  const rcOrderIds = Array.from(new Set(rcData.map((c) => c.order_id).filter((id): id is string => !!id)));
-  const { data: rcOrderRows } = rcOrderIds.length
-    ? await supabase.from("orders").select("id, ref_no").in("id", rcOrderIds)
-    : { data: [] as { id: string; ref_no: string }[] };
-  const refNoByOrder = new Map((rcOrderRows ?? []).map((o) => [o.id, o.ref_no]));
-
   const inChalans: PrintingInChalan[] = rcData.map((c) => ({
     id: c.id,
     chalanNo: c.chalan_no ?? "—",
@@ -174,27 +244,6 @@ export default async function PrintingRegisterPage({
         };
       }),
   }));
-
-  // ── 3. CHARGES — printing bills in the Bill Pass Register ────────────────
-  let bprQ = supabase
-    .from("bill_pass_register")
-    .select(
-      "id, company_id, party_id, invoice_no, vendor_invoice_no, invoice_type, invoice_date, invoice_recv_date, total_amt, total_paid, balance_due"
-    )
-    .in("company_id", effectiveCompanyIds);
-  if (noPrintingVendors) {
-    // scope=printing-vendors with no such vendors — nothing can match.
-  } else if (scope === "vendors") {
-    // noPrintingVendors is false here, so printingVendorIds is non-empty.
-    bprQ = bprQ.in("party_id", printingVendorIds);
-  } else if (printingVendorIds.length > 0) {
-    bprQ = bprQ.or(
-      `invoice_type.eq.Printing,party_id.in.(${printingVendorIds.join(",")})`
-    );
-  } else {
-    bprQ = bprQ.eq("invoice_type", "Printing");
-  }
-  const bprData = noPrintingVendors ? [] : (await bprQ).data ?? [];
 
   // Date filter applied here rather than in SQL: the effective bill date is
   // invoice_recv_date ?? invoice_date and either can be NULL on old
@@ -219,30 +268,6 @@ export default async function PrintingRegisterPage({
       balanceDue: Number(b.balance_due) || 0,
       matchedBy: b.invoice_type === "Printing" ? "invoice_type" : "printing_vendor",
     }));
-
-  // ── 4. COTTON RUG WORKFLOW ──────────────────────────────────────────────
-  // "cotton rug ke jo bill aate hai vo is parkar hai: kache maal ka invoice
-  // (bina PO ke), phir block print (PO ke according), phir washing, phir
-  // silai" — the four stages the register itself did not show as a chain.
-  // These are read-only roll-ups of the tables each stage already writes:
-  // purchase_bills (raw material = no order/PO; block print = PO-linked),
-  // washing_entries, and JOB WORK bills in the Bill Pass Register (silai).
-  const [{ data: pbStageRows }, { data: washStageRows }, { data: silaiStageRows }] = await Promise.all([
-    supabase
-      .from("purchase_bills")
-      .select("id, order_id, total_amount, g_total_plus_gst, vendor_invoice_date")
-      .in("company_id", effectiveCompanyIds),
-    supabase
-      .from("washing_entries")
-      .select("id, amount, chalan_date, company_id")
-      .in("company_id", effectiveCompanyIds),
-    supabase
-      .from("bill_pass_register")
-      .select("id, invoice_type, total_amt, invoice_date, invoice_recv_date, company_id")
-      .in("company_id", effectiveCompanyIds)
-      .eq("invoice_type", "JOB WORK"),
-  ]);
-
   const inRange = (d: string | null | undefined) => {
     if (fromDate && d && d < fromDate) return false;
     if (toDate && d && d > toDate) return false;

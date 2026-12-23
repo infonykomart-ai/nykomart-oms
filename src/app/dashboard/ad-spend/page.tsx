@@ -199,6 +199,39 @@ export default async function AdSpendPage({
   const defaultMonth = now.toISOString().slice(0, 7);
   const month = typeof sp.month === "string" && /^\d{4}-\d{2}$/.test(sp.month) ? sp.month : defaultMonth;
 
+  // 2026-12-23 (speed) — Meta data is independent of the Store Ad Spend tab
+  // blocks, so its promise starts here and is awaited only where metaData is
+  // needed. On the Daily Entry tab (which loads Meta setup + daily spend) this
+  // saves a whole chain of serial queries per page load.
+  let metaFrom = `${defaultMonth}-01`;
+  let metaTo = todayIST();
+  const metaPromise: Promise<Awaited<ReturnType<typeof loadMetaData>> | null> =
+    (isMetaTab || canSeeMetaOnEntry) && canSeeMeta
+      ? (async () => {
+          const fromParam = typeof sp.from === "string" ? sp.from : "";
+          const toParam = typeof sp.to === "string" ? sp.to : "";
+          if (/^\d{4}-\d{2}-\d{2}$/.test(fromParam)) metaFrom = fromParam;
+          if (/^\d{4}-\d{2}-\d{2}$/.test(toParam)) metaTo = toParam;
+          if (sp.range === "7" || sp.range === "30") metaFrom = isoDaysBack(metaTo, Number(sp.range))[0] ?? metaFrom;
+          // 2026-12-12 — Meta totals follow the same Store Access as the other tabs:
+          // `stores` is already storesForAdSpend-scoped above, so its ids are exactly
+          // what this login may work on (all stores only with ad_spend_report_all).
+          // 2026-12-12 (ROAS) — the Meta dashboard's per-store revenue converts
+          // order USD at the same live rate the Amazon country strip uses. Loaded
+          // for the Meta dashboard only (daily reads unchanged); a failed load
+          // leaves revenue blank rather than breaking the page.
+          let metaUsdToInr: number | null = null;
+          if (tab === "meta") {
+            try {
+              metaUsdToInr = (await loadFxSnapshot(supabase, ["USD"])).usdToInr;
+            } catch {
+              metaUsdToInr = null;
+            }
+          }
+          return loadMetaData(supabase, employee.companyIds, metaFrom, metaTo, storeScope, metaUsdToInr);
+        })()
+      : Promise.resolve(null);
+
   let recentEntries: {
     id: string;
     storeId: string;
@@ -262,29 +295,51 @@ export default async function AdSpendPage({
   const dailyTargets: Record<string, DailyAdTarget> = {};
   if (tab === "entry") {
     const allStoreIds = (stores ?? []).map((s) => s.id);
-    if (allStoreIds.length > 0) {
-      const today = todayIST();
-      const chartFromDate = new Date(`${today}T00:00:00Z`);
-      // 30 days feeds the daily advertisement report; the trend chart slices
-      // its own last 14 out of the same rows.
-      chartFromDate.setUTCDate(chartFromDate.getUTCDate() - 29);
-      const chartFrom = chartFromDate.toISOString().slice(0, 10);
-      const monthFrom = `${defaultMonth}-01`;
-      const from = chartFrom < monthFrom ? chartFrom : monthFrom;
-      // "*" so the optional metric columns simply come back when their
-      // migration has been run, and are absent (→ null) before that.
-      const { data: historyData } = await supabase
-        .from("store_ad_spend")
-        .select("*")
-        .in("store_id", allStoreIds)
-        .gte("spend_date", from);
-      // Soft-deleted days must not reach the trend chart or the Etsy
-      // monthly-spend tile (2026-11-25); filtered here so a database that
-      // has not run the soft-delete migration still works.
-      channelRows = ((historyData ?? []) as unknown as (DailyAdSpendRow & { deleted_at?: string | null })[]).filter(
-        (r) => !r.deleted_at
-      );
-    }
+    const today = todayIST();
+    const chartFromDate = new Date(`${today}T00:00:00Z`);
+    // 30 days feeds the daily advertisement report; the trend chart slices
+    // its own last 14 out of the same rows.
+    chartFromDate.setUTCDate(chartFromDate.getUTCDate() - 29);
+    const chartFrom = chartFromDate.toISOString().slice(0, 10);
+    const monthFrom = `${defaultMonth}-01`;
+    const from = chartFrom < monthFrom ? chartFrom : monthFrom;
+    // 2026-12-23 (speed) — history, the paged entry list and the admin's
+    // recently-deleted rows are independent reads: one batch instead of
+    // three serial round-trips.
+    const [{ data: historyData }, listed, { data: deleted }] = await Promise.all([
+      (async (): Promise<{ data: unknown[] | null }> => {
+        if (allStoreIds.length === 0) return { data: [] };
+        // "*" so the optional metric columns simply come back when their
+        // migration has been run, and are absent (→ null) before that.
+        const { data } = await supabase
+          .from("store_ad_spend")
+          .select("*")
+          .in("store_id", allStoreIds)
+          .gte("spend_date", from);
+        return { data: (data ?? null) as unknown[] | null };
+      })(),
+      listAdSpendEntries(supabase, {
+        ...entryFilters,
+        storeName: (id) => storeName.get(id) ?? "",
+      }),
+      (async (): Promise<{ data: AdSpendListRow[] | null }> => {
+        if (!canSeeAllStores) return { data: null };
+        const { data } = await supabase
+          .from("store_ad_spend")
+          .select("*")
+          .in("store_id", allStoreIds)
+          .not("deleted_at", "is", null)
+          .order("deleted_at", { ascending: false })
+          .limit(50);
+        return { data: (data ?? null) as unknown as AdSpendListRow[] | null };
+      })(),
+    ]);
+    // Soft-deleted days must not reach the trend chart or the Etsy
+    // monthly-spend tile (2026-11-25); filtered here so a database that
+    // has not run the soft-delete migration still works.
+    channelRows = ((historyData ?? []) as unknown as (DailyAdSpendRow & { deleted_at?: string | null })[]).filter(
+      (r) => !r.deleted_at
+    );
     // country_code rides along so an Amazon day's rows are told apart; the
     // entry timestamp is created_at (first save) and updated_at (last change).
     const mapEntry = (r: AdSpendListRow) => ({
@@ -318,26 +373,14 @@ export default async function AdSpendPage({
     // 2026-11-25 — the list now honours the store/date/search filters in the
     // URL and pages 25 at a time instead of silently showing the last 30
     // rows of everything. Same query the export uses (lib/ad-spend/entries).
-    const listed = await listAdSpendEntries(supabase, {
-      ...entryFilters,
-      storeName: (id) => storeName.get(id) ?? "",
-    });
+    // (Listed above, in the same batch as the history and deleted reads.)
     recentTotal = listed.total;
     recentPage = listed.page;
     recentEntries = listed.rows.map((row) => mapEntry(row as unknown as AdSpendListRow));
 
     // Admin-only: soft-deleted rows, so a delete can be undone rather than
-    // being gone for good.
-    if (canSeeAllStores) {
-      const { data: deleted } = await supabase
-        .from("store_ad_spend")
-        .select("*")
-        .in("store_id", (stores ?? []).map((s) => s.id))
-        .not("deleted_at", "is", null)
-        .order("deleted_at", { ascending: false })
-        .limit(50);
-      deletedEntries = ((deleted ?? []) as unknown as AdSpendListRow[]).map((row) => mapEntry(row));
-    }
+    // being gone for good. (Read above, in the same batch.)
+    deletedEntries = ((deleted ?? []) as unknown as AdSpendListRow[]).map((row) => mapEntry(row));
   }
 
   if (tab === "daily") {
@@ -535,32 +578,10 @@ export default async function AdSpendPage({
 
   // ── Meta Ads data (only when one of its tabs is open, so the existing tabs
   // keep their current load cost) ─────────────────────────────────────────
+  // 2026-12-23 (speed) — started ABOVE (metaPromise) so it loads alongside
+  // the other tabs' reads instead of after them.
   let metaData: Awaited<ReturnType<typeof loadMetaData>> | null = null;
-  let metaFrom = `${defaultMonth}-01`;
-  let metaTo = todayIST();
-  if ((isMetaTab || canSeeMetaOnEntry) && canSeeMeta) {
-    const fromParam = typeof sp.from === "string" ? sp.from : "";
-    const toParam = typeof sp.to === "string" ? sp.to : "";
-    if (/^\d{4}-\d{2}-\d{2}$/.test(fromParam)) metaFrom = fromParam;
-    if (/^\d{4}-\d{2}-\d{2}$/.test(toParam)) metaTo = toParam;
-    if (sp.range === "7" || sp.range === "30") metaFrom = isoDaysBack(metaTo, Number(sp.range))[0] ?? metaFrom;
-    // 2026-12-12 — Meta totals follow the same Store Access as the other tabs:
-    // `stores` is already storesForAdSpend-scoped above, so its ids are exactly
-    // what this login may work on (all stores only with ad_spend_report_all).
-    // 2026-12-12 (ROAS) — the Meta dashboard's per-store revenue converts
-    // order USD at the same live rate the Amazon country strip uses. Loaded
-    // for the Meta dashboard only (daily reads unchanged); a failed load
-    // leaves revenue blank rather than breaking the page.
-    let metaUsdToInr: number | null = null;
-    if (tab === "meta") {
-      try {
-        metaUsdToInr = (await loadFxSnapshot(supabase, ["USD"])).usdToInr;
-      } catch {
-        metaUsdToInr = null;
-      }
-    }
-    metaData = await loadMetaData(supabase, employee.companyIds, metaFrom, metaTo, storeScope, metaUsdToInr);
-  }
+  if (metaPromise) metaData = await metaPromise;
   const editEntryId = typeof sp.entry === "string" ? sp.entry : typeof sp.meta_entry === "string" ? sp.meta_entry : "";
   const editEntry = editEntryId ? metaData?.entries.find((e) => e.id === editEntryId) ?? null : null;
 

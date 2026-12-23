@@ -605,21 +605,24 @@ export async function getNotificationCenterData(employeeId: string): Promise<Not
   };
   try {
     const supabase = createServiceRoleClientUnchecked();
-    const { data, error } = await supabase
-      .from("employee_notifications")
-      .select(NOTIFICATION_COLUMNS)
-      .eq("employee_id", employeeId)
-      .is("deleted_at", null)
-      .order("created_at", { ascending: false })
-      .limit(100);
+    // 2026-12-23 (speed) — sender names used to be a second SERIAL query
+    // after the notification rows. The employees list is small (headcount) and
+    // is already read on every dashboard layout render, so both queries now
+    // run in one batch — one round-trip instead of two on every page load.
+    const [{ data, error }, { data: allEmployees }] = await Promise.all([
+      supabase
+        .from("employee_notifications")
+        .select(NOTIFICATION_COLUMNS)
+        .eq("employee_id", employeeId)
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false })
+        .limit(100),
+      supabase.from("employees").select("id, name"),
+    ]);
     if (error || !data) return empty;
     const rows = data as NotificationRow[];
-    const senderIds = Array.from(new Set(rows.map((r) => r.sender_employee_id).filter((v): v is string => !!v)));
     const senderNames = new Map<string, string>();
-    if (senderIds.length > 0) {
-      const { data: employees } = await supabase.from("employees").select("id, name").in("id", senderIds);
-      for (const e of employees ?? []) senderNames.set(e.id, e.name);
-    }
+    for (const e of allEmployees ?? []) senderNames.set(e.id, e.name);
     const notifications = rows.map((r) => mapRow(r, r.sender_employee_id ? senderNames.get(r.sender_employee_id) : null));
     const unread = notifications.filter((n) => !n.readAt && n.status !== "completed" && n.status !== "failed");
     return {
