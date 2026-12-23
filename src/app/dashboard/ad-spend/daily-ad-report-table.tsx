@@ -143,7 +143,14 @@ function StoreSheet({ store }: { store: DailyAdReportStore }) {
   return (
     <>
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-sm font-semibold text-slate-700">{store.storeName}</h3>
+        <h3 className="text-sm font-semibold text-slate-700">
+          {store.storeName}
+          {store.metaCampaignClosedOn && (
+            <span className="ml-2 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+              Meta campaign closed on {fmtDate(store.metaCampaignClosedOn)}
+            </span>
+          )}
+        </h3>
         <p className="text-[11px] text-slate-400">{group.label}</p>
       </div>
 
@@ -277,7 +284,14 @@ function AllStoresTotals({ perStore, grand }: { perStore: DailyAdStoreTotal[]; g
               </tr>
               {list.map((s) => (
                 <tr key={s.storeId} className="hover:bg-amber-50/40">
-                  <td className="whitespace-nowrap px-2 py-1 text-left text-[11px] font-medium text-slate-900">{s.storeName}</td>
+                  <td className="whitespace-nowrap px-2 py-1 text-left text-[11px] font-medium text-slate-900">
+                    {s.storeName}
+                    {s.metaCampaignClosedOn && (
+                      <span className="ml-1 text-[10px] font-normal text-rose-700">
+                        (Meta campaign closed {fmtDate(s.metaCampaignClosedOn)})
+                      </span>
+                    )}
+                  </td>
                   <TotalCells t={s.totals} />
                 </tr>
               ))}
@@ -457,6 +471,7 @@ export function DailyAdReport({
   range = null,
   monthOptions,
   targets = {},
+  metaClosedOn = {},
   initialStore = "",
   canSeeAllStores = false,
   canEditTargets = false,
@@ -480,6 +495,8 @@ export function DailyAdReport({
   monthOptions: string[];
   /** store_ad_targets, per store. */
   targets?: Record<string, DailyAdTarget>;
+  /** store_id → ISO date its Meta campaign was closed (ad_campaigns). */
+  metaClosedOn?: Record<string, string>;
   /** Deep link (?store=…) — only a store inside the scope is honoured. */
   initialStore?: string;
   /** MD/Admin/Finance (ad_spend_report_all) — unlocks the all-stores total. */
@@ -494,8 +511,8 @@ export function DailyAdReport({
   const [, startNav] = useTransition();
 
   const report = useMemo(
-    () => buildDailyAdReport({ stores, spendRows, orderRows, metaRows, metaUsdToInr, dates, targets }),
-    [stores, spendRows, orderRows, metaRows, metaUsdToInr, dates, targets]
+    () => buildDailyAdReport({ stores, spendRows, orderRows, metaRows, metaUsdToInr, dates, targets, metaClosedOn }),
+    [stores, spendRows, orderRows, metaRows, metaUsdToInr, dates, targets, metaClosedOn]
   );
   const withData = report.filter((s) => s.groups.length > 0);
   const totals = useMemo(() => buildStoreTotals(report), [report]);

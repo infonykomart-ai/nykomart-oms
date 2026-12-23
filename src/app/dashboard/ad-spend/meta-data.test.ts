@@ -310,6 +310,27 @@ test("legacy entry rows take their campaign's store for scoping", async () => {
   }
 });
 
+test("closed campaign: closedOn carries the stored close date", async () => {
+  const saved = TABLES.ad_campaigns;
+  TABLES.ad_campaigns = saved.map((c) =>
+    c.id === "campaign-mine" ? { ...c, status: "ARCHIVED", end_date: "2026-12-15" } : c,
+  );
+  try {
+    const data = await load(RESTRICTED);
+    assert.equal(data.campaigns[0].closedOn, "2026-12-15");
+    assert.equal(data.campaignRows[0].closedOn, "2026-12-15");
+  } finally {
+    TABLES.ad_campaigns = saved;
+  }
+});
+
+// An active campaign must not look closed.
+test("active campaign: closedOn is null", async () => {
+  const data = await load(RESTRICTED);
+  assert.equal(data.campaigns[0].closedOn, null);
+  assert.equal(data.campaignRows[0].closedOn, null);
+});
+
 test("no scope passed keeps the old company-wide read", async () => {
   const data = await load(undefined);
   assert.equal(data.totals.totalInr, 11000);

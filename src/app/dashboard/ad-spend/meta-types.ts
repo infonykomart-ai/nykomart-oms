@@ -12,6 +12,8 @@ export type MetaCampaignOption = {
   storeId: string | null;
   storeName: string;
   status: string;
+  /** Date the campaign was closed (status ARCHIVED + end_date), or null. */
+  closedOn: string | null;
 };
 
 export type MetaEntryRow = {

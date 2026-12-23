@@ -544,6 +544,40 @@ test("Meta spend in a currency other than USD/INR is kept apart with a warning, 
   assert.equal(formatUnconvertedOther([]), "");
 });
 
+test("closed Meta campaign: the sheet and its CSV name the close date", () => {
+  const store = buildDailyAdReport({
+    stores: [{ id: "s1", name: "Etsy NYKO" }],
+    spendRows: [],
+    orderRows: [],
+    metaRows: [meta({ spend_date: "2026-11-20", amount_spent: 10, currency: "USD", reach: 100 })],
+    dates: ["2026-11-20"],
+    metaClosedOn: { s1: "2026-11-18" },
+  })[0];
+  assert.equal(store.metaCampaignClosedOn, "2026-11-18");
+  const lines = buildStoreCsvLines(store);
+  const head = lines[0].split(",");
+  assert.equal(head[head.length - 1], "META CAMPAIGN");
+  assert.ok(lines[1].endsWith(",CLOSED on 2026-11-18"), lines[1]);
+  assert.ok(lines[2].endsWith(",CLOSED on 2026-11-18"), lines[2]);
+  const totals = buildStoreTotals([store]);
+  assert.equal(totals.perStore[0].metaCampaignClosedOn, "2026-11-18");
+  const all = buildAllStoresCsvLines(totals);
+  assert.ok(all[1].includes("CLOSED on 2026-11-18"), all[1]);
+});
+
+test("open Meta campaign: the sheet carries no close date and CSV cell is blank", () => {
+  const store = buildDailyAdReport({
+    stores: [{ id: "s1", name: "Etsy NYKO" }],
+    spendRows: [],
+    orderRows: [],
+    metaRows: [meta({ spend_date: "2026-11-20", amount_spent: 10, currency: "USD", reach: 100 })],
+    dates: ["2026-11-20"],
+  })[0];
+  assert.equal(store.metaCampaignClosedOn, null);
+  const lines = buildStoreCsvLines(store);
+  assert.ok(lines[1].endsWith(","), "empty META CAMPAIGN cell for an open campaign");
+});
+
 test("CSV accounting: the combined Amazon group is detail-only, countries own the subtotals", () => {
   const store = buildDailyAdReport({
     stores: [{ id: "s1", name: "Amazon USA" }],

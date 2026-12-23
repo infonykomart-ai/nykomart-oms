@@ -240,6 +240,7 @@ export async function loadMetaData(
     storeId: c.store_id ?? null,
     storeName: c.store_id ? storeName.get(c.store_id) ?? "" : "",
     status: c.status,
+    closedOn: c.status === "ARCHIVED" ? c.end_date : null,
   }));
 
   const campaignRows: CampaignListRow[] = visibleCampaigns.map((c) => ({
@@ -254,6 +255,7 @@ export async function loadMetaData(
     lifetimeBudget: c.lifetime_budget == null ? null : Number(c.lifetime_budget),
     startDate: c.start_date,
     endDate: c.end_date,
+    closedOn: c.status === "ARCHIVED" ? c.end_date : null,
   }));
 
   // 2026-12-12 — per-store ROAS/CPA: OMS orders joined to spend by store +

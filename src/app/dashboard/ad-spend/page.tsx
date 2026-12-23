@@ -244,6 +244,9 @@ export default async function AdSpendPage({
   // The builder converts them into the USD sheet (and ROAS spend); without
   // a rate it keeps the ₹ amount separate and flags the row instead.
   let dailyMetaUsdToInr: number | null = null;
+  // 2026-12-23 — store_id → date its Meta campaign was closed, so the sheet
+  // and its CSV can say "CLOSED on …" instead of looking like a live one.
+  let dailyMetaClosedOn: Record<string, string> = {};
   // 2026-11-21 (round 2) — the month the daily tab is showing. Validated
   // here; a past month is whole, the current month stops at today.
   const dailyMonth =
@@ -342,7 +345,7 @@ export default async function AdSpendPage({
     if (allStoreIds.length > 0 && dailyDates.length > 0) {
       const from = dailyDates[0];
       const to = dailyDates[dailyDates.length - 1];
-      const [{ data: dailySpend }, { data: dailyOrders }, { data: targetRows }, { data: metaReach }] =
+      const [{ data: dailySpend }, { data: dailyOrders }, { data: targetRows }, { data: metaReach }, { data: metaClosedRows }] =
         await Promise.all([
         supabase
           .from("store_ad_spend")
@@ -377,7 +380,23 @@ export default async function AdSpendPage({
           .lte("spend_date", to)
           .neq("status", "REJECTED")
           .is("deleted_at", null),
+        // Closed Meta campaigns (ARCHIVED + end_date). A DB that has NOT run
+        // the Meta migration errors here and the sheet shows no close note.
+        supabase
+          .from("ad_campaigns")
+          .select("store_id, end_date")
+          .in("store_id", allStoreIds)
+          .eq("status", "ARCHIVED")
+          .is("deleted_at", null),
       ]);
+      const closedMap: Record<string, string> = {};
+      for (const c of metaClosedRows ?? []) {
+        if (c.store_id && allStoreIds.includes(c.store_id) && c.end_date) {
+          const closedOn = String(c.end_date).slice(0, 10);
+          if (!closedMap[c.store_id] || closedOn > closedMap[c.store_id]) closedMap[c.store_id] = closedOn;
+        }
+      }
+      dailyMetaClosedOn = closedMap;
       // Soft-deleted days never reach the report (2026-11-25); filtered here
       // so the read also works on a database without the soft-delete columns.
       dailySpendRows = ((dailySpend ?? []) as unknown as (DailyAdSpendRow & { deleted_at?: string | null })[]).filter(
@@ -734,6 +753,7 @@ export default async function AdSpendPage({
           range={dailyRange}
           monthOptions={dailyMonthOptions}
           targets={dailyTargets}
+          metaClosedOn={dailyMetaClosedOn}
           initialStore={storeFilter}
           canSeeAllStores={canSeeAllStores}
           canEditTargets={canSeeAllStores}

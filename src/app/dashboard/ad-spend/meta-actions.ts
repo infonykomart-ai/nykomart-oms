@@ -290,6 +290,63 @@ export async function saveStoreCampaign(_prev: MetaActionState, fd: FormData): P
 }
 
 /**
+ * 2026-12-23 — "campaign band kab kiya": close a store's campaign with the
+ * date it was stopped. Stored on the existing campaign row (status ARCHIVED +
+ * end_date = closed date), so no migration is needed. The Daily Ad Report
+ * sheet then names the close date for that store.
+ */
+export async function closeStoreCampaign(_prev: MetaActionState, fd: FormData): Promise<MetaActionState> {
+  const employee = await requireCapability("meta_ads_approve");
+  const supabase = createServiceRoleClient();
+
+  const storeId = str(fd, "store_id");
+  const closedDate = str(fd, "closed_date");
+  if (!storeId) return FAIL("Choose a store.");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(closedDate)) return FAIL("Choose the date the campaign was closed.");
+
+  const { data: store } = await supabase
+    .from("stores")
+    .select("id, name, company_id")
+    .eq("id", storeId)
+    .in("company_id", employee.companyIds)
+    .maybeSingle();
+  if (!store) return FAIL("That store is not in your company.");
+  if (!canAccessMetaStore(store.id, storeScopeOf(employee))) {
+    return FAIL("That store is not in your Store Access. Ask an admin to assign it before closing its Meta campaign.");
+  }
+
+  const { data: existing } = await supabase
+    .from("ad_campaigns")
+    .select("id, name, status")
+    .eq("company_id", store.company_id)
+    .eq("store_id", storeId)
+    .is("deleted_at", null)
+    .order("created_at")
+    .limit(1)
+    .maybeSingle();
+  if (!existing) return FAIL("This store has no Meta campaign yet. Save a campaign first.");
+
+  const { error } = await supabase
+    .from("ad_campaigns")
+    .update({ status: "ARCHIVED", end_date: closedDate, updated_at: new Date().toISOString() })
+    .eq("id", existing.id);
+  if (error) return FAIL(error.message);
+
+  await logAudit(supabase, {
+    companyId: store.company_id,
+    employeeId: employee.id,
+    employeeName: employee.name,
+    action: "meta_campaign.closed",
+    entityType: "ad_campaign",
+    entityId: existing.id,
+    entityLabel: `${store.name} — ${existing.name}`,
+    changes: { status: { from: existing.status, to: "ARCHIVED" }, closed_on: closedDate },
+  });
+  revalidatePath(PATH);
+  return OK(`Campaign "${existing.name}" for ${store.name} closed on ${closedDate}.`);
+}
+
+/**
  * Create or update one day of spend. `entry_id` present = edit.
  * Recomputes INR + tax; refuses an exact duplicate day instead of silently
  * overwriting it (the list shows the existing row and its Edit button).

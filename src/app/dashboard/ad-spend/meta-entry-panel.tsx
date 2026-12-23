@@ -13,7 +13,7 @@
 //   • Daily entry then picks the same store, so the campaign is never chosen
 //     twice, and approvals sit on the same screen.
 import { useActionState, useState } from "react";
-import { saveMetaAccount, saveStoreCampaign, saveSpendEntry, type MetaActionState } from "./meta-actions";
+import { closeStoreCampaign, saveMetaAccount, saveStoreCampaign, saveSpendEntry, type MetaActionState } from "./meta-actions";
 import { MetaApprovalQueue, MetaEntriesTable } from "./meta-entries-table";
 import { computeAmounts, fmtInr } from "@/lib/meta-ads/spend-rules";
 import type { MetaAccountOption, MetaApprovalRow, MetaCampaignOption, MetaEntryRow } from "./meta-types";
@@ -69,6 +69,7 @@ export function MetaEntryPanel({
 
   const [accountState, accountAction, accountPending] = useActionState(saveMetaAccount, EMPTY);
   const [campaignState, campaignAction, campaignPending] = useActionState(saveStoreCampaign, EMPTY);
+  const [closeState, closeAction, closePending] = useActionState(closeStoreCampaign, EMPTY);
   const [accountOpen, setAccountOpen] = useState(false);
 
   const companySelect = (
@@ -202,6 +203,42 @@ export function MetaEntryPanel({
             <p className="mt-1 text-[11px] text-slate-500">Only a Meta approver can change this.</p>
           )}
 
+          {canSetup && (
+            <form
+              action={closeAction}
+              className="mt-3 flex flex-wrap items-end gap-2 border-t border-slate-100 pt-3"
+            >
+              <div className="min-w-48 flex-1">
+                <label className={labelClass} htmlFor="mc_close_store">Close campaign — store *</label>
+                <select id="mc_close_store" name="store_id" required className={inputClass} defaultValue="">
+                  <option value="" disabled>Select store</option>
+                  {companyStores
+                    .filter((s) => campaignByStore.has(s.id))
+                    .map((s) => {
+                      const c = campaignByStore.get(s.id);
+                      return (
+                        <option key={s.id} value={s.id}>
+                          {s.name} — {c?.name}{c?.closedOn ? ` (closed ${c.closedOn})` : ""}
+                        </option>
+                      );
+                    })}
+                </select>
+              </div>
+              <div>
+                <label className={labelClass} htmlFor="mc_closed_on">Closed on *</label>
+                <input id="mc_closed_on" name="closed_date" type="date" required defaultValue={today} className={inputClass} />
+              </div>
+              <button
+                disabled={closePending}
+                className="rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+              >
+                {closePending ? "Saving…" : "Close campaign"}
+              </button>
+              {closeState.error && <span className="w-full text-xs text-red-600">{closeState.error}</span>}
+              {closeState.success && <span className="w-full text-xs text-emerald-700">{closeState.message}</span>}
+            </form>
+          )}
+
           {companyStores.length === 0 ? (
             <p className="mt-2 text-xs text-amber-700">No store of this company is assigned to your login.</p>
           ) : (
@@ -212,10 +249,14 @@ export function MetaEntryPanel({
                   <span
                     key={s.id}
                     className={`rounded-full border px-2 py-0.5 text-[11px] ${
-                      c ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-slate-200 bg-slate-50 text-slate-500"
+                      c
+                        ? c.closedOn
+                          ? "border-rose-200 bg-rose-50 text-rose-800"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                        : "border-slate-200 bg-slate-50 text-slate-500"
                     }`}
                   >
-                    {s.name}: {c ? c.name : "no campaign"}
+                    {s.name}: {c ? (c.closedOn ? `${c.name} — closed ${c.closedOn}` : c.name) : "no campaign"}
                   </span>
                 );
               })}
@@ -324,7 +365,7 @@ function MetaSpendBox({
               const c = campaigns.find((x) => x.storeId === s.id);
               return (
                 <option key={s.id} value={c?.id ?? ""}>
-                  {s.name} — {c?.name}
+                  {s.name} — {c?.name}{c?.closedOn ? ` (closed ${c.closedOn})` : ""}
                 </option>
               );
             })}

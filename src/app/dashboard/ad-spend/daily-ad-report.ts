@@ -197,6 +197,10 @@ export type DailyAdReportStore = {
   /** True when this store has Meta spend in a currency other than USD
    *  and INR. Same visible-warning rule as the INR flag above. */
   hasUnconvertedMetaOther: boolean;
+  /** Date this store's Meta campaign was closed (ad_campaigns status
+   *  ARCHIVED + end_date), or null while it is active. The sheet names it
+   *  so a closed campaign is never read as a live one. */
+  metaCampaignClosedOn: string | null;
   target: DailyAdTarget;
   /** At most 5 per store / group. */
   anomalies: DailyAdAnomaly[];
@@ -525,6 +529,7 @@ export type DailyAdStoreTotal = {
   companyName: string;
   channel: StoreChannel;
   totals: DailyAdTotals;
+  metaCampaignClosedOn: string | null;
 };
 
 /**
@@ -543,6 +548,7 @@ export function buildStoreTotals(report: DailyAdReportStore[]): {
       companyName: s.companyName,
       channel: s.channel,
       totals: s.totals,
+      metaCampaignClosedOn: s.metaCampaignClosedOn,
     }));
   return { perStore, grand: combineTotals(perStore.map((s) => s.totals)) };
 }
@@ -602,6 +608,7 @@ const CSV_HEAD = [
   "REACH (META)",
   "ROAS",
   "ACOS %",
+  "META CAMPAIGN",
 ];
 
 type CsvValues = Pick<
@@ -630,7 +637,11 @@ type CsvValues = Pick<
   | "acos"
 >;
 
-function csvValues(v: CsvValues): (string | number)[] {
+function metaCampaignNote(closedOn: string | null | undefined): string {
+  return closedOn ? `CLOSED on ${closedOn}` : "";
+}
+
+function csvValues(v: CsvValues, metaCampaign = ""): (string | number)[] {
   return [
     v.totalOrders,
     v.totalSpendUsd.toFixed(2),
@@ -654,6 +665,7 @@ function csvValues(v: CsvValues): (string | number)[] {
     v.reach,
     v.roas.toFixed(2),
     v.acos.toFixed(2),
+    metaCampaign,
   ];
 }
 
@@ -676,10 +688,11 @@ export function buildStoreCsvLines(store: DailyAdReportStore): string[] {
   const multiCountry = store.groups.length > 1;
   const lines: string[] = [];
   lines.push([...(multiCountry ? ["COUNTRY"] : []), ...CSV_HEAD].map(csvCell).join(","));
+  const note = metaCampaignNote(store.metaCampaignClosedOn);
   const rowLine = (prefix: string[], r: DailyAdReportRow) =>
-    [...prefix, r.date, ...csvValues(r)].map(csvCell).join(",");
+    [...prefix, r.date, ...csvValues(r, note)].map(csvCell).join(",");
   const totalLine = (label: string, prefix: string[], t: DailyAdTotals) =>
-    [...prefix, label, ...csvValues(t)].map(csvCell).join(",");
+    [...prefix, label, ...csvValues(t, note)].map(csvCell).join(",");
   for (const group of detailGroups) {
     const prefix = multiCountry
       ? [group.countryCode ? amazonCountryLabel(group.countryCode) || group.countryCode : "—"]
@@ -705,7 +718,9 @@ export function buildAllStoresCsvLines(totals: {
   const lines: string[] = [];
   lines.push(["STORE", ...CSV_HEAD].map(csvCell).join(","));
   for (const s of totals.perStore) {
-    lines.push([s.storeName, "TOTAL", ...csvValues(s.totals)].map(csvCell).join(","));
+    lines.push(
+      [s.storeName, "TOTAL", ...csvValues(s.totals, metaCampaignNote(s.metaCampaignClosedOn))].map(csvCell).join(","),
+    );
   }
   lines.push(["ALL STORES", "TOTAL", ...csvValues(totals.grand)].map(csvCell).join(","));
   return lines;
@@ -788,6 +803,7 @@ export function buildDailyAdReport({
   today,
   days = 30,
   targets = {},
+  metaClosedOn = {},
 }: {
   stores: { id: string; name: string; companyName?: string }[];
   spendRows: DailyAdSpendRow[];
@@ -800,6 +816,9 @@ export function buildDailyAdReport({
   today?: string;
   days?: number;
   targets?: Record<string, DailyAdTarget>;
+  /** store_id → ISO date its Meta campaign was closed. The sheet and its
+   *  CSV then say "CLOSED on …" for that store. Optional. */
+  metaClosedOn?: Record<string, string>;
 }): DailyAdReportStore[] {
   const dateList = dates ?? (today ? isoDaysBack(today, Math.max(1, days)) : []);
   const dateSet = new Set(dateList);
@@ -1003,6 +1022,7 @@ export function buildDailyAdReport({
       pacing: buildPacing({ budgetUsd: target.monthlyBudgetUsd, spendUsd: totals.spendUsd, dates: dateList }),
       hasUnconvertedMetaInr: totals.metaSpendInrUnconverted > 0,
       hasUnconvertedMetaOther: totals.metaSpendOtherUnconverted.length > 0,
+      metaCampaignClosedOn: metaClosedOn[store.id] ?? null,
       target,
       anomalies: groups.flatMap((g) => findAnomalies(g.rows)).slice(0, 5),
     };

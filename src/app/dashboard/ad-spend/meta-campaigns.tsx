@@ -23,6 +23,8 @@ export type CampaignListRow = {
   lifetimeBudget: number | null;
   startDate: string | null;
   endDate: string | null;
+  /** Date the campaign was closed (status ARCHIVED + end_date), or null. */
+  closedOn: string | null;
 };
 
 export function MetaCampaigns({
@@ -134,7 +136,13 @@ export function MetaCampaigns({
                   <td className="px-3 py-2 text-right text-slate-700">{c.lifetimeBudget != null ? `${c.currency} ${c.lifetimeBudget.toFixed(2)}` : "—"}</td>
                   <td className="px-3 py-2 text-slate-600">{c.startDate || "—"} → {c.endDate || "—"}</td>
                   <td className="px-3 py-2">
-                    <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600">{c.status}</span>
+                    {c.closedOn ? (
+                      <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
+                        Closed on {c.closedOn}
+                      </span>
+                    ) : (
+                      <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600">{c.status}</span>
+                    )}
                   </td>
                 </tr>
               ))
