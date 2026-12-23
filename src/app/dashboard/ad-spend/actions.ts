@@ -158,14 +158,6 @@ async function resolveStore(
 }
 
 
-/** The login that entered a row, or a login approved for the whole report. */
-function mayChangeOthers(
-  employee: { capabilities: string[]; id: string },
-  row: { entry_by_employee_id: string | null }
-): boolean {
-  return employee.capabilities.includes("ad_spend_report_all") || row.entry_by_employee_id === employee.id;
-}
-
 function entryLabel(storeName: string, date: string, countryCode: string): string {
   return `${storeName} · ${date}${countryCode ? ` · ${countryCode}` : ""}`;
 }
@@ -406,7 +398,8 @@ export async function refreshFxRatesAction(): Promise<SimpleResult> {
  * The row stays in the table with deleted_at/deleted_by set — every report,
  * list, export and chart filters it out — and an admin can restore it. The
  * audit entry records what the deleted row actually held, so nothing about
- * the day is lost.
+ * the day is lost. Any login that can work on the row's store may delete it;
+ * entry_by_employee_id stays as the original submitter.
  */
 export async function deleteAdSpendAction(id: string): Promise<SimpleResult> {
   const employee = await requireCapability("ad_spend_entry");
@@ -422,9 +415,6 @@ export async function deleteAdSpendAction(id: string): Promise<SimpleResult> {
 
   const { data: store } = await supabase.from("stores").select("id, name, company_id").eq("id", row.store_id).maybeSingle();
   if (!store) return { error: "The store for this entry no longer exists." };
-  if (!mayChangeOthers(employee, row)) {
-    return { error: "Only the login that entered this row (or an admin) can delete it." };
-  }
   if (!canWorkOnAdSpendStore(store, scopeFor(employee.capabilities, employee.companyIds, employee.storeIds))) {
     return { error: "You do not have access to this entry." };
   }
