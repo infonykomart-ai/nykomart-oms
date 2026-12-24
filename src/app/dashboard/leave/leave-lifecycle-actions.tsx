@@ -9,7 +9,7 @@
 // leave_admin, see canActOnRequest in ../actions.ts); the UI only needs
 // to offer the buttons.
 import { useActionState, useState } from "react";
-import { cancelLeaveRequest, markLeaveHalfDay, shortenLeaveRequest, type LeaveActionState } from "./actions";
+import { cancelLeaveRequest, markLeaveHalfDay, shortenLeaveRequest, deleteLeaveRequest, type LeaveActionState } from "./actions";
 import { addDaysToDateStr } from "@/lib/attendance/ist-date";
 
 const initialState: LeaveActionState = { error: null, success: false };
@@ -33,6 +33,7 @@ export function LeaveLifecycleActions({
   const [cancelState, cancelAction, cancelPending] = useActionState(cancelLeaveRequest, initialState);
   const [halfState, halfAction, halfPending] = useActionState(markLeaveHalfDay, initialState);
   const [shortState, shortAction, shortPending] = useActionState(shortenLeaveRequest, initialState);
+  const [deleteState, deleteAction, deletePending] = useActionState(deleteLeaveRequest, initialState);
   const [showCancel, setShowCancel] = useState(false);
   const [showModify, setShowModify] = useState(false);
 
@@ -56,6 +57,12 @@ export function LeaveLifecycleActions({
 
   return (
     <div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
+      {!showCancel && !showModify && deleteState.error && (
+        <p className="rounded bg-red-50 px-2 py-1.5 text-xs text-red-800">{deleteState.error}</p>
+      )}
+      {!showCancel && !showModify && deleteState.success && deleteState.message && (
+        <p className="rounded bg-green-50 px-2 py-1.5 text-xs text-green-800">{deleteState.message}</p>
+      )}
       {!showCancel && !showModify && (
         <div className="flex flex-wrap gap-2">
           {status === "Approved" && (
@@ -74,6 +81,18 @@ export function LeaveLifecycleActions({
           >
             🗑 Cancel this leave
           </button>
+          {status === "Pending" && (
+            <form action={deleteAction} className="inline">
+              <input type="hidden" name="leave_request_id" value={requestId} />
+              <button
+                type="submit"
+                disabled={deletePending}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {deletePending ? "Deleting..." : "🗑 Delete"}
+              </button>
+            </form>
+          )}
         </div>
       )}
 

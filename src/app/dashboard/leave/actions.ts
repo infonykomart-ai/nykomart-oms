@@ -49,7 +49,7 @@ function str(formData: FormData, key: string): string {
 async function logLeaveEvent(
   supabase: ReturnType<typeof createServiceRoleClient>,
   leaveRequestId: string,
-  eventType: "Applied" | "Approved" | "Rejected" | "Cancelled" | "Half Day" | "Shortened",
+  eventType: "Applied" | "Approved" | "Rejected" | "Cancelled" | "Half Day" | "Shortened" | "Reset to Pending" | "Deleted",
   actorEmployeeId: string,
   details: string | null
 ): Promise<void> {
@@ -825,6 +825,91 @@ export async function assignLeaveApprover(_prev: LeaveActionState, formData: For
 }
 
 /** Remove a designated leave approver for `companyId`. */
+export async function resetLeaveRequestToPending(_prev: LeaveActionState, formData: FormData): Promise<LeaveActionState> {
+  const actor = await requireCapability("leave_management");
+  const supabase = createServiceRoleClient();
+
+  const leaveRequestId = str(formData, "leave_request_id");
+  if (!leaveRequestId) return { error: "Leave request is required.", success: false };
+
+  const { data: leave, error: leaveError } = await supabase
+    .from("leave_requests")
+    .select("id, employee_id, company_id, status, from_date, to_date")
+    .eq("id", leaveRequestId)
+    .single();
+  if (leaveError || !leave) return { error: "Leave request not found.", success: false };
+  if (!canActOnRequest(actor, leave)) return { error: "Leave request not found.", success: false };
+
+  // Only approved leaves can be reset to pending
+  if (leave.status !== "Approved") {
+    return { error: "Only approved leave requests can be reset to pending.", success: false };
+  }
+
+  // Compare-and-swap: only reset if still in a state that allows it
+  const { data: updated, error: updateError } = await supabase
+    .from("leave_requests")
+    .update({ status: "Pending" as never, decided_by_employee_id: null, decided_at: null, decision_remark: null })
+    .eq("id", leaveRequestId)
+    .eq("status", "Approved")
+    .select("id");
+  if (updateError) return { error: updateError.message, success: false };
+  if (!updated || updated.length === 0) {
+    return { error: "This leave request just changed — refresh and check its current status.", success: false };
+  }
+
+  // Remove the auto-marked "Leave" attendance rows that were written when this was approved
+  await removeAutoMarkedLeaveDays(supabase, leave.employee_id, leave.from_date, leave.to_date);
+
+  // Also remove any coverage assignments for this request
+  await supabase.from("leave_coverage_assignments").delete().eq("leave_request_id", leaveRequestId);
+
+  await logLeaveEvent(supabase, leaveRequestId, "Reset to Pending", actor.id, "Admin reset approved leave to pending status");
+
+  revalidatePath("/dashboard/leave");
+  revalidatePath("/dashboard/leave/admin");
+  revalidatePath("/dashboard/attendance");
+  revalidatePath("/dashboard/salary");
+
+  return { error: null, success: true, message: "Leave request reset to pending." };
+}
+
+export async function deleteLeaveRequest(_prev: LeaveActionState, formData: FormData): Promise<LeaveActionState> {
+  const actor = await requireCapability("leave_management");
+  const supabase = createServiceRoleClient();
+
+  const leaveRequestId = str(formData, "leave_request_id");
+  if (!leaveRequestId) return { error: "Leave request is required.", success: false };
+
+  const { data: leave, error: leaveError } = await supabase
+    .from("leave_requests")
+    .select("id, employee_id, company_id, status, from_date, to_date")
+    .eq("id", leaveRequestId)
+    .single();
+  if (leaveError || !leave) return { error: "Leave request not found.", success: false };
+  if (!canActOnRequest(actor, leave)) return { error: "Leave request not found.", success: false };
+
+  // Only pending requests can be directly deleted.
+  // Approved leaves must first be reset to pending (see resetLeaveRequestToPending).
+  if (leave.status !== "Pending") {
+    return { error: "Only pending leave requests can be deleted directly. Approved leaves must be reset to pending first.", success: false };
+  }
+
+  // Remove any coverage assignments for this request first
+  await supabase.from("leave_coverage_assignments").delete().eq("leave_request_id", leaveRequestId);
+
+  const { error } = await supabase.from("leave_requests").delete().eq("id", leaveRequestId);
+  if (error) return { error: error.message, success: false };
+
+  await logLeaveEvent(supabase, leaveRequestId, "Deleted", actor.id, "Employee/admin deleted the leave request");
+
+  revalidatePath("/dashboard/leave");
+  revalidatePath("/dashboard/leave/admin");
+  revalidatePath("/dashboard/attendance");
+  revalidatePath("/dashboard/salary");
+
+  return { error: null, success: true, message: "Leave request deleted." };
+}
+
 export async function removeLeaveApprover(_prev: LeaveActionState, formData: FormData): Promise<LeaveActionState> {
   const admin = await requireCapability("leave_admin");
   const supabase = createServiceRoleClient();

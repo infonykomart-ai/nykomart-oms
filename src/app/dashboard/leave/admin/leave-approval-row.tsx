@@ -12,7 +12,7 @@
 // (shared component, server-gated) so an admin can handle the
 // "leave lekr bhi office aa gaya" case right here.
 import { useActionState, useState, useTransition } from "react";
-import { decideLeaveRequest, assignCoverage, removeCoverage, type LeaveActionState } from "../actions";
+import { decideLeaveRequest, assignCoverage, removeCoverage, resetLeaveRequestToPending, deleteLeaveRequest, type LeaveActionState } from "../actions";
 import { LeaveLifecycleActions } from "../leave-lifecycle-actions";
 
 const initialState: LeaveActionState = { error: null, success: false };
@@ -92,6 +92,8 @@ export function LeaveApprovalRow({
   const [showAssign, setShowAssign] = useState(false);
   const [revokePending, startRevokeTransition] = useTransition();
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [resetState, resetAction, resetPending] = useActionState(resetLeaveRequestToPending, initialState);
+  const [deleteState, deleteAction, deletePending] = useActionState(deleteLeaveRequest, initialState);
 
   return (
     <div className="rounded-lg border border-slate-200 p-3">
@@ -185,6 +187,54 @@ export function LeaveApprovalRow({
           (server action gates own-vs-admin; see canActOnRequest). */}
       {(status === "Pending" || status === "Approved") && (
         <LeaveLifecycleActions requestId={requestId} status={status} fromDate={fromDate} toDate={toDate} today={today} />
+      )}
+
+      {/* Admin-only: delete a pending request directly. */}
+      {status === "Pending" && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+          {deleteState.error && <p className="w-full rounded bg-red-50 px-2 py-1.5 text-xs text-red-800">{deleteState.error}</p>}
+          {deleteState.success && deleteState.message && <p className="w-full rounded bg-green-50 px-2 py-1.5 text-xs text-green-800">{deleteState.message}</p>}
+          <form action={deleteAction}>
+            <input type="hidden" name="leave_request_id" value={requestId} />
+            <button
+              type="submit"
+              disabled={deletePending}
+              className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+            >
+              {deletePending ? "Deleting..." : "🗑 Delete"}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Admin-only: revert an approved leave to pending, or delete the request entirely. */}
+      {status === "Approved" && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+          {resetState.error && <p className="w-full rounded bg-red-50 px-2 py-1.5 text-xs text-red-800">{resetState.error}</p>}
+          {resetState.success && resetState.message && <p className="w-full rounded bg-green-50 px-2 py-1.5 text-xs text-green-800">{resetState.message}</p>}
+          {deleteState.error && <p className="w-full rounded bg-red-50 px-2 py-1.5 text-xs text-red-800">{deleteState.error}</p>}
+          {deleteState.success && deleteState.message && <p className="w-full rounded bg-green-50 px-2 py-1.5 text-xs text-green-800">{deleteState.message}</p>}
+          <form action={resetAction}>
+            <input type="hidden" name="leave_request_id" value={requestId} />
+            <button
+              type="submit"
+              disabled={resetPending}
+              className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700 hover:bg-amber-100 disabled:opacity-50"
+            >
+              {resetPending ? "Resetting..." : "↩ Set to Pending"}
+            </button>
+          </form>
+          <form action={deleteAction}>
+            <input type="hidden" name="leave_request_id" value={requestId} />
+            <button
+              type="submit"
+              disabled={deletePending}
+              className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+            >
+              {deletePending ? "Deleting..." : "🗑 Delete"}
+            </button>
+          </form>
+        </div>
       )}
 
       {/* 2026-10-17 — full audit timeline (always shown when there is more
