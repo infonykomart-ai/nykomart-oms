@@ -4,11 +4,12 @@
 // updates, pending reminders) + the existing staff alerts, with Open / Mark
 // Read / Mark All Read / View All. Polls /api/notifications so the bell stays
 // current even when the desktop app is not running.
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import type { NotificationItem } from "@/components/notification-bell";
 import {
   acknowledgeNotificationAction,
+  clearAllNotificationsAction,
   markAllNotificationsReadAction,
   markNotificationReadAction,
 } from "@/app/dashboard/notifications/actions";
@@ -93,9 +94,20 @@ export function NotificationCenter({
     };
   }, []);
 
-  const staffTotal = useMemo(() => staffItems.reduce((sum, i) => sum + i.count, 0), [staffItems]);
-  const totalCount = data.counts.unread + staffTotal;
+  // 2026-12-23 — the bell badge shows stored notification unread count only.
+  // It used to add the "Needs your attention" work counts (pending bills,
+  // leave requests) into the same badge, which made it a permanent "99+"
+  // that no notification action could clear. Those counts stay listed inside
+  // the panel.
+  const totalCount = data.counts.unread;
   const recent = data.notifications.slice(0, 8);
+
+  function handleClearAll() {
+    setData({ notifications: [], counts: { unread: 0, unreadMessages: 0, newTasks: 0, pendingReminders: 0, taskUpdates: 0 } });
+    startTransition(async () => {
+      await clearAllNotificationsAction();
+    });
+  }
 
   function handleMarkRead(id: string) {
     setData((prev) => {
@@ -192,6 +204,16 @@ export function NotificationCenter({
                     className="text-[11px] font-medium text-[var(--oms-accent)] hover:underline disabled:opacity-50"
                   >
                     Mark all read
+                  </button>
+                )}
+                {data.notifications.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isPending}
+                    onClick={handleClearAll}
+                    className="text-[11px] font-medium text-red-600 hover:underline disabled:opacity-50"
+                  >
+                    Clear all
                   </button>
                 )}
                 <Link

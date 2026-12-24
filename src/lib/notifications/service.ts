@@ -472,6 +472,47 @@ export async function markAllNotificationsRead(employeeId: string): Promise<bool
   }
 }
 
+/**
+ * 2026-12-23 — "notification clear karne ka option nahi aata". Soft-deletes
+ * every notification of this employee (deleted_at is the same column every
+ * notification read already filters on), so the bell and the notifications
+ * page empty out. Old notification rows are only hidden, never hard-deleted.
+ */
+export async function clearAllNotifications(employeeId: string): Promise<boolean> {
+  try {
+    const supabase = createServiceRoleClientUnchecked();
+    const now = new Date().toISOString();
+    const { error } = await supabase
+      .from("employee_notifications")
+      .update({ deleted_at: now, status: "completed", completed_at: now })
+      .eq("employee_id", employeeId)
+      .is("deleted_at", null);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 2026-12-23 — when a message is unsent/deleted, its notification must go too.
+ * Before this, deleting a message from chat left the "new message" bell entry
+ * (with the deleted text and unread badge) showing forever.
+ */
+export async function removeMessageNotifications(messageId: string): Promise<void> {
+  try {
+    const supabase = createServiceRoleClientUnchecked();
+    const now = new Date().toISOString();
+    await supabase
+      .from("employee_notifications")
+      .update({ deleted_at: now, status: "completed", completed_at: now })
+      .eq("message_id", messageId)
+      .eq("notification_type", "new_message")
+      .is("deleted_at", null);
+  } catch {
+    // Never block deleting the message itself.
+  }
+}
+
 export async function acknowledgeNotification(
   notificationId: string,
   employeeId: string,

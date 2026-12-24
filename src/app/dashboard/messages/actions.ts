@@ -16,7 +16,7 @@ import { revalidatePath } from "next/cache";
 import { randomUUID } from "node:crypto";
 import { getAuthedEmployee } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
-import { createMessageNotification, markMessageNotificationsRead } from "@/lib/notifications/service";
+import { createMessageNotification, markMessageNotificationsRead, removeMessageNotifications } from "@/lib/notifications/service";
 
 const ATTACHMENT_BUCKET = "message-attachments";
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10MB — keep in sync with next.config.ts's serverActions.bodySizeLimit
@@ -148,6 +148,9 @@ export async function deleteMessage(messageId: string): Promise<{ error: string 
 
   const { error } = await supabase.from("direct_messages").delete().eq("id", messageId).eq("sender_employee_id", employee.id);
   if (error) return { error: error.message };
+
+  // The deleted message's bell notification must disappear too.
+  await removeMessageNotifications(messageId);
 
   revalidatePath("/dashboard/messages");
   return { error: null };

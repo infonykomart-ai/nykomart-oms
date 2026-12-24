@@ -16,7 +16,7 @@ import { revalidatePath } from "next/cache";
 import { randomUUID } from "node:crypto";
 import { getAuthedEmployee } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
-import { createMessageNotification, markMessageNotificationsRead } from "@/lib/notifications/service";
+import { createMessageNotification, markMessageNotificationsRead, removeMessageNotifications } from "@/lib/notifications/service";
 
 const ATTACHMENT_BUCKET = "message-attachments";
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // keep in sync with direct_messages/actions.ts + next.config.ts
@@ -249,6 +249,10 @@ export async function deleteGroupMessage(messageId: string): Promise<{ error: st
 
   const { error } = await supabase.from("conversation_messages").delete().eq("id", messageId).eq("sender_employee_id", employee.id);
   if (error) return { error: error.message };
+
+  // The deleted message's bell notification must disappear too.
+  await removeMessageNotifications(messageId);
+
   revalidatePath("/dashboard");
   return { error: null };
 }

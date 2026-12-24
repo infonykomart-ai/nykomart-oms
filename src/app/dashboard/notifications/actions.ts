@@ -7,6 +7,7 @@ import { revalidatePath } from "next/cache";
 import { getAuthedEmployee } from "@/lib/auth/require-capability";
 import {
   acknowledgeNotification,
+  clearAllNotifications,
   markAllNotificationsRead,
   markNotificationRead,
   saveNotificationPolicy,
@@ -44,6 +45,18 @@ export async function markAllNotificationsReadAction(): Promise<{ ok: boolean }>
   revalidatePath("/dashboard/notifications");
   revalidatePath("/dashboard");
   return { ok };
+}
+
+export async function clearAllNotificationsAction(): Promise<{ ok: boolean }> {
+  const employee = await getAuthedEmployee();
+  const ok = await clearAllNotifications(employee.id);
+  revalidatePath("/dashboard/notifications");
+  revalidatePath("/dashboard");
+  return { ok };
+}
+
+export async function clearAllNotificationsForm(): Promise<void> {
+  await clearAllNotificationsAction();
 }
 
 export async function markNotificationReadForm(formData: FormData): Promise<void> {

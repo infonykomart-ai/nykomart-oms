@@ -12,6 +12,7 @@ import {
 import { formatReminderInterval } from "@/lib/notifications/logic";
 import {
   acknowledgeNotificationForm,
+  clearAllNotificationsForm,
   markAllNotificationsReadForm,
   markNotificationReadForm,
   saveNotificationPolicyForm,
@@ -67,6 +68,13 @@ export default async function NotificationsPage() {
             <form action={markAllNotificationsReadForm}>
               <button type="submit" className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
                 Mark all as read
+              </button>
+            </form>
+          )}
+          {center.notifications.length > 0 && (
+            <form action={clearAllNotificationsForm}>
+              <button type="submit" className="rounded-md border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50">
+                Clear all
               </button>
             </form>
           )}
