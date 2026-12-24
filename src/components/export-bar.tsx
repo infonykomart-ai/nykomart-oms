@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import {
   type ExportColumn,
   downloadCSV,
@@ -94,6 +94,10 @@ export function ExportBar<T>({
   // there looking dead, which is exactly what made the ledger's Excel
   // download feel like "it didn't happen".
   const [downloading, setDownloading] = useState(false);
+  // 2026-12-24 — progress message while an async (all-pages) export loads.
+  const [progress, setProgress] = useState<string | null>(null);
+  // Row count from the last async load, shown when the export completes.
+  const loadedCountRef = useRef<number | null>(null);
 
   // 2026-09-15 — "excel download nahi hui... pura system dubara check
   // karo": warm the lazy xlsx chunk on mount so the FIRST Excel click in a
@@ -114,9 +118,12 @@ export function ExportBar<T>({
   // download didn't happen and nothing said why" report). Now the user
   // always sees what happened, and the busy flag shows the click registered.
   async function runSafely(action: () => Promise<void>) {
+    loadedCountRef.current = null;
     setDownloading(true);
     try {
       await action();
+      const count = loadedCountRef.current;
+      if (count != null) flash(`Exported ${count} order${count === 1 ? "" : "s"}.`);
     } catch (err) {
       console.error("[ExportBar] export failed:", err);
       flash("Download failed — please try again. (Details in browser console.)");
@@ -155,7 +162,15 @@ export function ExportBar<T>({
   const fileRowsFor = (dataRows: T[]) =>
     summaryRows && summaryRows.length > 0 ? [...dataRows, ...summaryRows] : dataRows;
   async function resolveRows(): Promise<T[]> {
-    return loadRows ? await loadRows() : rows;
+    if (!loadRows) return rows;
+    setProgress("⏳ Exporting all matching orders…");
+    try {
+      const all = await loadRows();
+      loadedCountRef.current = all.length;
+      return all;
+    } finally {
+      setProgress(null);
+    }
   }
 
   // 2026-11-24 — "exported data must match the records shown": the Columns
@@ -321,6 +336,7 @@ export function ExportBar<T>({
         </button>
       )}
       {pdfButtons}
+      {progress && <span className="text-xs font-medium text-amber-700">{progress}</span>}
       {notice && <span className="text-xs text-slate-400">{notice}</span>}
     </div>
   );
