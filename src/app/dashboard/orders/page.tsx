@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { requireAnyCapability } from "@/lib/auth/require-capability";
 import { createClient } from "@/lib/supabase/server";
 import { getOrderStatusSummaries } from "@/lib/orders/order-status-summary";
@@ -10,6 +11,10 @@ import { buildOrderFilterExpression, parseColumnFilters } from "@/lib/orders/ord
 import { QueryErrorBanner } from "@/components/query-error-banner";
 
 const STATUSES = ["Pending", "Confirmed", "In Production", "Dispatched", "Delivered", "Hold", "Cancelled", "Returned"];
+// 2026-12-24 (load) — 300 orders × ~50 columns was ~450 KB per load and
+// ran every side lookup (fees, refunds, WhatsApp log, status) for all 300.
+// Pages are read 50 at a time from the database instead.
+const ORDER_PAGE_SIZE = 50;
 
 // Orders hub (2026-08-07) — "order panal me order ko edit modify delet
 // karne ka option" + WhatsApp-sent visual status. This is the list/search/
@@ -66,8 +71,8 @@ export default async function OrdersPage({
   for (const [key, value] of Object.entries(sp)) {
     // `q` and `f` (the in-table column filters) are rebuilt by the table's own
     // debounced navigation, so they are never copied through as-is.
-    if (key === "q" || key === "f" || value == null) continue;
-    for (const v of Array.isArray(value) ? value : [value]) preservedParams.set(key, v);
+    if (key === "q" || key === "f" || key === "page" || value == null) continue;
+    for (const v of Array.isArray(value) ? value : [value]) preservedParams.append(key, v);
   }
   const preservedQuery = preservedParams.toString();
 
@@ -89,14 +94,16 @@ export default async function OrdersPage({
     supabase.from("stores").select("id, name").in("company_id", employee.companyIds).order("name"),
   ]);
 
+  const requestedPage = typeof sp.page === "string" && /^\d+$/.test(sp.page) ? Math.max(1, Number(sp.page)) : 1;
   let query = supabase
     .from("orders")
     .select(
-      "id, ref_no, ref_no_base, order_date, company_id, store_id, status, shipment_status, dispatch_date, estimated_dispatch_date, marketplace_order_no, buyer_name_address, contact_no, email_id, tax_id, address_type, po_date, delivery_date, photo_url, sku_label, size_label, qty, item_category_id, order_value_original, order_currency, colour, photo_type, photo_urls, tassel_fringes, remark, whatsapp_sent_at, invoice_id, entry_timestamp, vat_number, eori_number, ioss_number, destination_country, buyer_address1, buyer_address2, buyer_address3, buyer_city, buyer_state, buyer_postal_code, vendor_party_id, advance_tracking, final_tracking"
+      "id, ref_no, ref_no_base, order_date, company_id, store_id, status, shipment_status, dispatch_date, estimated_dispatch_date, marketplace_order_no, buyer_name_address, contact_no, email_id, tax_id, address_type, po_date, delivery_date, photo_url, sku_label, size_label, qty, item_category_id, order_value_original, order_currency, colour, photo_type, photo_urls, tassel_fringes, remark, whatsapp_sent_at, invoice_id, entry_timestamp, vat_number, eori_number, ioss_number, destination_country, buyer_address1, buyer_address2, buyer_address3, buyer_city, buyer_state, buyer_postal_code, vendor_party_id, advance_tracking, final_tracking",
+      { count: "exact" }
     )
     .in("company_id", effectiveCompanyIds)
     .order("entry_timestamp", { ascending: false })
-    .limit(300);
+    .range((requestedPage - 1) * ORDER_PAGE_SIZE, requestedPage * ORDER_PAGE_SIZE - 1);
 
   if (status) query = query.eq("status", status as never);
   if (fromDate) query = query.gte("order_date", fromDate);
@@ -138,7 +145,30 @@ export default async function OrdersPage({
   // a bad PostgREST filter) rendered an ordinary empty table — indistinguishable
   // from "there are no orders". Surface it instead of silently showing zero
   // rows.
-  const { data: orders, error: ordersError } = await query;
+  const { data: orders, error: ordersError, count: ordersTotalCount } = await query;
+  const ordersTotal = ordersTotalCount ?? 0;
+  const ordersTotalPages = Math.max(1, Math.ceil(ordersTotal / ORDER_PAGE_SIZE));
+  const pageHref = (n: number) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(sp)) {
+      if (key === "page" || value == null) continue;
+      for (const v of Array.isArray(value) ? value : [value]) params.append(key, v);
+    }
+    if (n > 1) params.set("page", String(n));
+    const qs = params.toString();
+    return `/dashboard/orders${qs ? `?${qs}` : ""}`;
+  };
+  // A stale/too-large ?page= URL (e.g. after deleting orders) lands on the
+  // last real page instead of showing an empty table.
+  if (ordersTotal > 0 && requestedPage > ordersTotalPages) redirect(pageHref(ordersTotalPages));
+  const ordersPage = Math.max(1, Math.min(requestedPage, ordersTotalPages));
+  const printAllParams = new URLSearchParams();
+  for (const [key, value] of Object.entries(sp)) {
+    if (key === "page" || key === "ids" || value == null) continue;
+    for (const v of Array.isArray(value) ? value : [value]) printAllParams.append(key, v);
+  }
+  printAllParams.set("all", "1");
+  const printAllHref = `/dashboard/orders/print?${printAllParams.toString()}`;
 
   // 2026-11-23 — "add a recent-invoices list on the Orders page so older
   // invoices can be opened directly": with the separate Invoices list gone,
@@ -461,6 +491,38 @@ export default async function OrdersPage({
       )}
 
       <QueryErrorBanner error={ordersError} what="Orders" />
+
+      {ordersTotal > 0 && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+          <span>
+            Page {ordersPage} of {ordersTotalPages} — {ordersTotal} order{ordersTotal === 1 ? "" : "s"} total
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Link
+              prefetch={false}
+              href={printAllHref}
+              target="_blank"
+              className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 font-medium text-amber-800 hover:bg-amber-100"
+            >
+              🖨 Print all {ordersTotal} matching
+            </Link>
+            {ordersTotalPages > 1 && ordersPage > 1 ? (
+              <Link prefetch={false} href={pageHref(ordersPage - 1)} className="rounded-lg border border-slate-300 px-2.5 py-1 hover:bg-slate-50">
+                ← Previous
+              </Link>
+            ) : (
+              <span className="rounded-lg border border-slate-200 px-2.5 py-1 text-slate-300">← Previous</span>
+            )}
+            {ordersTotalPages > 1 && ordersPage < ordersTotalPages ? (
+              <Link prefetch={false} href={pageHref(ordersPage + 1)} className="rounded-lg border border-slate-300 px-2.5 py-1 hover:bg-slate-50">
+                Next →
+              </Link>
+            ) : (
+              <span className="rounded-lg border border-slate-200 px-2.5 py-1 text-slate-300">Next →</span>
+            )}
+          </div>
+        </div>
+      )}
 
       <OrderListTable
         initialSearch={q}

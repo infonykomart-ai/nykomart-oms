@@ -2,6 +2,8 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getAuthedEmployee } from "@/lib/auth/require-capability";
 import { createClient } from "@/lib/supabase/server";
+import { createOrdersListFilter, type OrdersSearchParams } from "@/lib/orders/list-filters";
+import type { Database } from "@/types/database";
 import { OrderPrintSheet } from "../[id]/order-view";
 import { PrintArea, PrintButton } from "@/components/print-view";
 
@@ -23,32 +25,60 @@ import { PrintArea, PrintButton } from "@/components/print-view";
 export default async function OrdersPrintPage({
   searchParams,
 }: {
-  searchParams: Promise<{ ids?: string }>;
+  searchParams: Promise<OrdersSearchParams & { ids?: string; all?: string }>;
 }) {
   const employee = await getAuthedEmployee();
   const sp = await searchParams;
-  const requestedIds = (sp.ids ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (!requestedIds.length) notFound();
+  const printAll = sp.all === "1";
+  const requestedIds = printAll
+    ? []
+    : (typeof sp.ids === "string" ? sp.ids : "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+  if (!printAll && !requestedIds.length) notFound();
 
   const supabase = await createClient();
   // 2026-11-02 — "*" so the printed sheet can show a Stair Rug's sets/area
   // without this query failing while db/2026-11-02-stair-rug-set-quantity.sql
   // is still pending (same reasoning as the detail loader and Orders hub).
-  const { data: orders } = await supabase
-    .from("orders")
-    .select("*")
-    .in("id", requestedIds);
-
-  const accessible = (orders ?? []).filter((o) => employee.companyIds.includes(o.company_id));
+  // 2026-12-24 — `?all=1` prints every order matching the Orders hub's
+  // current filters (not only the selected ids / visible page); reads in
+  // 500-row chunks so PostgREST's row ceiling cannot cut the list short.
+  type PrintedOrder = Database["public"]["Tables"]["orders"]["Row"];
+  async function fetchOrders(): Promise<PrintedOrder[] | null> {
+    if (!printAll) {
+      const { data } = await supabase.from("orders").select("*").in("id", requestedIds);
+      return (data ?? []) as PrintedOrder[];
+    }
+    const filter = await createOrdersListFilter(supabase as never, employee, sp);
+    const rows: Record<string, unknown>[] = [];
+    const CHUNK = 500;
+    for (let from = 0; ; from += CHUNK) {
+      let query = supabase
+        .from("orders")
+        .select("*") as never as Parameters<typeof filter.apply>[0] & {
+        order: (col: string, opts: { ascending: boolean }) => typeof query;
+        range: (a: number, b: number) => Promise<{ data: unknown[] | null }>;
+      };
+      query = filter.apply(query) as typeof query;
+      const { data } = await query.order("entry_timestamp", { ascending: false }).range(from, from + CHUNK - 1);
+      const batch = (data ?? []) as Record<string, unknown>[];
+      rows.push(...batch);
+      if (batch.length < CHUNK) break;
+    }
+    return rows as unknown as PrintedOrder[];
+  }
+  const rawOrders = (await fetchOrders()) ?? [];
+  const accessible = rawOrders.filter((o) => employee.companyIds.includes(o.company_id));
   if (!accessible.length) notFound();
 
   // Preserve the order the user selected/checked them in (the ?ids= order),
   // not whatever order Postgres happens to return them in.
   const byId = new Map(accessible.map((o) => [o.id, o]));
-  const selected = requestedIds.map((id) => byId.get(id)).filter((o): o is NonNullable<typeof o> => !!o);
+  const selected = printAll
+    ? accessible
+    : requestedIds.map((id) => byId.get(id)).filter((o): o is NonNullable<typeof o> => !!o);
 
   const companyIds = Array.from(new Set(selected.map((o) => o.company_id)));
   const storeIds = Array.from(new Set(selected.map((o) => o.store_id)));
@@ -77,7 +107,7 @@ export default async function OrdersPrintPage({
   const invoiceById = new Map((invoices ?? []).map((inv) => [inv.id, inv]));
   const vendorById = new Map((vendors ?? []).map((v) => [v.id, v]));
 
-  const skippedCount = requestedIds.length - selected.length;
+  const skippedCount = printAll ? 0 : requestedIds.length - selected.length;
 
   // 2026-12-12 — "ek hi PO ke 1/2 aur 2/2 packages ek hi sheet me": group the
   // selected orders into PO batches (same company + store + base PO) and print

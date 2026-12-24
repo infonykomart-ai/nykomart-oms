@@ -47,6 +47,7 @@ export function ExportBar<T>({
   pdfEndpoint,
   pdfPayload,
   pdfFilename,
+  loadRows,
 }: {
   title: string;
   filenameBase: string;
@@ -77,6 +78,13 @@ export function ExportBar<T>({
   pdfPayload?: unknown;
   /** Download name for the attached/saved PDF. */
   pdfFilename?: string;
+  /**
+   * 2026-12-24 — optional async loader for exports. Paginated pages pass a
+   * loader that returns EVERY matching row (all pages), so CSV/Excel/Word/
+   * Email/WhatsApp/Telegram exports are not limited to the visible page.
+   * The PDF/Print button still prints the on-page print area (WYSIWYG).
+   */
+  loadRows?: () => Promise<T[]>;
 }) {
   const [isSharing, startShare] = useTransition();
   const [notice, setNotice] = useState<string | null>(null);
@@ -144,7 +152,11 @@ export function ExportBar<T>({
 
   // Data rows + summary rows, for the FILE downloads below only (see the
   // summaryRows prop for why the share/print paths keep using `rows`).
-  const fileRows = summaryRows && summaryRows.length > 0 ? [...rows, ...summaryRows] : rows;
+  const fileRowsFor = (dataRows: T[]) =>
+    summaryRows && summaryRows.length > 0 ? [...dataRows, ...summaryRows] : dataRows;
+  async function resolveRows(): Promise<T[]> {
+    return loadRows ? await loadRows() : rows;
+  }
 
   // 2026-11-24 — "exported data must match the records shown": the Columns
   // picker hid columns on screen (and in print) while CSV/Excel/Word/the
@@ -173,20 +185,30 @@ export function ExportBar<T>({
     </>
   ) : (
     <>
-      <a
-        className={btnClass}
-        href={mailtoLink(title, buildSummaryText(title, exportColumns, rows))}
-        onClick={() => flash("Email draft opened — attach the CSV/Excel file yourself if you need to send it.")}
-      >
-        ✉️ Email
-      </a>
       <button
         type="button"
         className={btnClass}
-        disabled={!rows.length || isSharing}
+        disabled={!rows.length || downloading}
+        onClick={() =>
+          runSafely(async () => {
+            const dataRows = await resolveRows();
+            window.location.href = mailtoLink(title, buildSummaryText(title, exportColumns, dataRows));
+            flash("Email draft opened — attach the CSV/Excel file yourself if you need to send it.");
+          })
+        }
+      >
+        ✉️ Email
+      </button>
+      <button
+        type="button"
+        className={btnClass}
+        disabled={!rows.length || isSharing || downloading}
         onClick={() =>
           startShare(async () => {
-            await runSafely(() => shareOnWhatsApp(title, exportColumns, rows, filenameBase, whatsappPhone));
+            await runSafely(async () => {
+              const dataRows = await resolveRows();
+              await shareOnWhatsApp(title, exportColumns, dataRows, filenameBase, whatsappPhone);
+            });
           })
         }
       >
@@ -200,10 +222,13 @@ export function ExportBar<T>({
       <button
         type="button"
         className={btnClass}
-        disabled={!rows.length || isSharing}
+        disabled={!rows.length || isSharing || downloading}
         onClick={() =>
           startShare(async () => {
-            await runSafely(() => shareOnTelegram(title, exportColumns, rows));
+            await runSafely(async () => {
+              const dataRows = await resolveRows();
+              await shareOnTelegram(title, exportColumns, dataRows);
+            });
           })
         }
       >
@@ -246,14 +271,29 @@ export function ExportBar<T>({
           )}
         </div>
       )}
-      <button type="button" className={btnClass} disabled={!rows.length || downloading} onClick={() => runSafely(() => Promise.resolve(downloadCSV(filenameBase, exportColumns, fileRows)))}>
+      <button
+        type="button"
+        className={btnClass}
+        disabled={!rows.length || downloading}
+        onClick={() =>
+          runSafely(async () => {
+            const dataRows = await resolveRows();
+            downloadCSV(filenameBase, exportColumns, fileRowsFor(dataRows));
+          })
+        }
+      >
         ⬇️ CSV
       </button>
       <button
         type="button"
         className={btnClass}
         disabled={!rows.length || downloading}
-        onClick={() => runSafely(() => downloadXLSX(filenameBase, title, exportColumns, fileRows))}
+        onClick={() =>
+          runSafely(async () => {
+            const dataRows = await resolveRows();
+            await downloadXLSX(filenameBase, title, exportColumns, fileRowsFor(dataRows));
+          })
+        }
       >
         {downloading ? "⏳ Preparing…" : "⬇️ Excel"}
       </button>
@@ -261,7 +301,12 @@ export function ExportBar<T>({
         type="button"
         className={btnClass}
         disabled={!rows.length || downloading}
-        onClick={() => runSafely(() => Promise.resolve(downloadDoc(filenameBase, title, exportColumns, fileRows)))}
+        onClick={() =>
+          runSafely(async () => {
+            const dataRows = await resolveRows();
+            downloadDoc(filenameBase, title, exportColumns, fileRowsFor(dataRows));
+          })
+        }
       >
         ⬇️ Word
       </button>

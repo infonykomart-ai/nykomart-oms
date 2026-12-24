@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
-import { deleteOrder, listPoPackageIds, retryOrderStatusMessageAction } from "./actions";
+import { deleteOrder, getOrdersExportRows, listPoPackageIds, retryOrderStatusMessageAction } from "./actions";
+import { buildOrdersExportRow, type OrdersExportRow } from "@/lib/orders/export-row";
 import { OrderPhotoThumb } from "./order-photo-thumb";
 import { OrderEditForm, type EditableOrder } from "./order-edit-form";
 import { OrderHoldCancelActions } from "./order-hold-cancel-actions";
@@ -933,50 +934,20 @@ export function OrderListTable({
   // generate-invoice screen (see orders/invoice/page.tsx).
   const generateInvoiceHref = `/dashboard/orders/invoice?ids=${Array.from(selectedIds).join(",")}`;
 
-  type ExportRow = {
-    ref_no: string;
-    order_date: string;
-    entered: string;
-    status: string;
-    buyer_name_address: string | null;
-    contact_no: string | null;
-    item_category_name: string;
-    size_label: string | null;
-    qty: number;
-    order_value_original: number;
-    order_currency: string;
-    dispatch_date: string | null;
-    estimated_dispatch_date: string | null;
-    purchased_from: string;
-    pb_entry: string;
-    delivered: string;
-    tracking_no: string;
-    freight: string;
-  };
-  const exportRows: ExportRow[] = filteredOrders.map((o) => {
-    const s = statusByOrder[o.id];
-    return {
-      ref_no: o.ref_no,
-      order_date: o.order_date,
-      entered: formatISTShort(o.entry_timestamp),
-      status: o.status,
-      buyer_name_address: o.buyer_name_address,
-      contact_no: o.contact_no,
-      item_category_name: categoryName.get(o.item_category_id) ?? "",
-      size_label: o.size_label,
-      qty: o.qty,
-      order_value_original: o.order_value_original,
-      order_currency: o.order_currency,
-      dispatch_date: o.dispatch_date,
-      estimated_dispatch_date: o.estimated_dispatch_date,
-      purchased_from: purchasedFromText(o),
-      pb_entry: s && s.purchaseBillCount > 0 ? s.purchaseBillLabel ?? "Yes" : "No PB yet",
-      delivered: s?.deliveredStatus ?? "Unknown",
-      tracking_no: s?.trackingNo ? (s.courierName ? `${s.trackingNo} (${s.courierName})` : s.trackingNo) : "",
-      freight: s && s.freightAmt != null ? `${s.freightAmt.toFixed(2)}${s.freightCurrency ? ` ${s.freightCurrency}` : ""}` : "",
-    };
-  });
-  const EXPORT_COLUMNS: ExportColumn<ExportRow>[] = [
+  const exportRows: OrdersExportRow[] = filteredOrders.map((o) => buildOrdersExportRow(o, categoryName, statusByOrder[o.id]));
+  // 2026-12-24 — paginated list: exports load every order matching the
+  // current URL filters from the server instead of only this page's rows.
+  async function loadAllExportRows(): Promise<OrdersExportRow[]> {
+    const params = new URLSearchParams(preservedQuery);
+    params.delete("q");
+    params.delete("f");
+    if (initialSearch.trim()) params.set("q", initialSearch.trim());
+    const sp: Record<string, string | string[]> = {};
+    for (const [key, value] of params.entries()) sp[key] = value;
+    if (initialFilterEntries.length > 0) sp.f = [...initialFilterEntries];
+    return getOrdersExportRows(sp);
+  }
+  const EXPORT_COLUMNS: ExportColumn<OrdersExportRow>[] = [
     { key: "ref_no", label: "PO/RF/RG No.", value: (r) => r.ref_no },
     { key: "order_date", label: "Order Date", value: (r) => r.order_date },
     { key: "entered", label: "Entered", value: (r) => r.entered },
@@ -1107,7 +1078,14 @@ export function OrderListTable({
       )}
 
       <div className="mb-2 flex flex-wrap items-center gap-2 print:hidden">
-        <ExportBar title="Orders" filenameBase="orders" columns={EXPORT_COLUMNS} rows={exportRows} printAreaId="orders-print-area" />
+        <ExportBar
+          title="Orders"
+          filenameBase="orders"
+          columns={EXPORT_COLUMNS}
+          rows={exportRows}
+          loadRows={loadAllExportRows}
+          printAreaId="orders-print-area"
+        />
       </div>
 
       {showColumnPanel && (

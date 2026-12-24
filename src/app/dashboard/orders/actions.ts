@@ -5,7 +5,7 @@
 // this folder) is the new "panel"; createOrder/markOrderWhatsAppSent stay
 // in ../new/actions.ts (still imported from there — the file boundary is
 // just where each action was first written, not a hard module wall).
-import { getAuthedEmployee, requireCapability, type AuthedEmployee } from "@/lib/auth/require-capability";
+import { getAuthedEmployee, requireCapability, requireAnyCapability, type AuthedEmployee } from "@/lib/auth/require-capability";
 import { createServiceRoleClient, createServiceRoleClientUnchecked } from "@/lib/supabase/server";
 import { releaseOrderStock, reserveOrderStockOnConfirm } from "@/lib/inventory/order-stock";
 import { computeCurrencyConversion } from "@/lib/orders/currency";
@@ -31,6 +31,9 @@ import { randomUUID } from "node:crypto";
 import { resolveOrderWhatsappGroupId, sendOrderReferencePhotos } from "@/lib/whatsapp/reference-photos-send";
 import { deliverQueuedMessage, notifyOrderStatusChange } from "@/lib/whatsapp/order-status-notify";
 import { groupRecipient } from "@/lib/whatsapp/order-status";
+import { createOrdersListFilter, type OrdersSearchParams } from "@/lib/orders/list-filters";
+import { buildOrdersExportRow, refNoSortKey, type OrdersExportRow } from "@/lib/orders/export-row";
+import { getOrderStatusSummaries } from "@/lib/orders/order-status-summary";
 
 function str(formData: FormData, key: string): string {
   return String(formData.get(key) ?? "").trim();
@@ -1557,4 +1560,51 @@ export async function listPoPackageIds(
   query = storeId ? query.eq("store_id", storeId) : query.is("store_id", null);
   const { data } = await query;
   return (data ?? []).map((row) => row.id);
+}
+
+// 2026-12-24 (pagination) — CSV / Excel / Word / Email / WhatsApp / Telegram
+// exports from the Orders hub must cover every order matching the current
+// filters, not only the 50 rows on the visible page. Reads in 500-row chunks
+// (PostgREST's per-request row ceiling) and only the columns the export needs.
+const EXPORT_ORDER_COLUMNS =
+  "id, ref_no, order_date, entry_timestamp, status, buyer_name_address, contact_no, item_category_id, size_label, qty, order_value_original, order_currency, dispatch_date, estimated_dispatch_date, vendor_party_id, advance_tracking, final_tracking";
+
+export async function getOrdersExportRows(sp: OrdersSearchParams): Promise<OrdersExportRow[]> {
+  const employee = await requireAnyCapability("order_entry", "invoicing");
+  const supabase = createServiceRoleClientUnchecked() as unknown as Parameters<typeof createOrdersListFilter>[0];
+  const filter = await createOrdersListFilter(supabase, employee, sp);
+  const all: Record<string, unknown>[] = [];
+  const CHUNK = 500;
+  for (let from = 0; ; from += CHUNK) {
+    let query = supabase
+      .from("orders")
+      .select(EXPORT_ORDER_COLUMNS) as unknown as Parameters<typeof filter.apply>[0] & {
+      order: (col: string, opts: { ascending: boolean }) => typeof query;
+      range: (a: number, b: number) => Promise<{ data: unknown[] | null; error: { message?: string } | null }>;
+    };
+    query = filter.apply(query) as typeof query;
+    const { data, error } = await query.order("entry_timestamp", { ascending: false }).range(from, from + CHUNK - 1);
+    if (error) throw new Error(error.message ?? "Could not read orders for export.");
+    const batch = (data ?? []) as Record<string, unknown>[];
+    all.push(...batch);
+    if (batch.length < CHUNK) break;
+  }
+
+  type OrderForExport = Parameters<typeof buildOrdersExportRow>[0] & Parameters<typeof getOrderStatusSummaries>[1][number];
+  const orders = all as unknown as OrderForExport[];
+  const statusByOrder: Record<string, Awaited<ReturnType<typeof getOrderStatusSummaries>>[string]> = {};
+  for (let i = 0; i < orders.length; i += 120) {
+    const chunk = orders.slice(i, i + 120);
+    const summaries = await getOrderStatusSummaries(supabase as unknown as Parameters<typeof getOrderStatusSummaries>[0], chunk);
+    Object.assign(statusByOrder, summaries);
+  }
+  orders.sort((a, b) => {
+    const ka = refNoSortKey(a.ref_no);
+    const kb = refNoSortKey(b.ref_no);
+    if (ka[0] !== kb[0]) return ka[0].localeCompare(kb[0]);
+    if (ka[1] !== kb[1]) return ka[1] - kb[1];
+    if (ka[2] !== kb[2]) return ka[2] - kb[2];
+    return ka[3] - kb[3];
+  });
+  return orders.map((o) => buildOrdersExportRow(o, filter.categoryName, statusByOrder[o.id]));
 }
