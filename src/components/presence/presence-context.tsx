@@ -13,6 +13,7 @@
 // without a clean disconnect.
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { useRealtimeActive } from "@/lib/realtime/use-realtime-active";
 
 const PresenceContext = createContext<Set<string>>(new Set());
 
@@ -20,11 +21,13 @@ export function useOnlineEmployeeIds(): Set<string> {
   return useContext(PresenceContext);
 }
 
-export function PresenceProvider({ meId, children }: { meId: string; children: ReactNode }) {
+export function PresenceProvider({ meId, enabled = true, children }: { meId: string; enabled?: boolean; children: ReactNode }) {
   const [onlineIds, setOnlineIds] = useState<Set<string>>(new Set());
   const supabase = useMemo(() => createClient(), []);
+  const active = useRealtimeActive(enabled);
 
   useEffect(() => {
+    if (!active) return;
     const channel = supabase.channel("online-employees", { config: { presence: { key: meId } } });
     channel
       .on("presence", { event: "sync" }, () => {
@@ -38,7 +41,7 @@ export function PresenceProvider({ meId, children }: { meId: string; children: R
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [supabase, meId]);
+  }, [supabase, meId, active]);
 
   return <PresenceContext.Provider value={onlineIds}>{children}</PresenceContext.Provider>;
 }

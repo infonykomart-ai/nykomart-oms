@@ -24,6 +24,7 @@
 //     changed what needs JS: the event popup's position + direction)
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { useRealtimeActive } from "@/lib/realtime/use-realtime-active";
 import { CompanionCharacter } from "./companion-character";
 import { CompanionChatPanel } from "./companion-chat-panel";
 import {
@@ -97,6 +98,7 @@ export function CompanionLiveProvider({
   companionImageUrl?: string | null;
   companionName?: string | null;
 }) {
+  const realtimeActive = useRealtimeActive();
   const [queue, setQueue] = useState<QueuedEvent[]>([]);
   const [visible, setVisible] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
@@ -128,6 +130,7 @@ export function CompanionLiveProvider({
   }, []);
 
   useEffect(() => {
+    if (!realtimeActive) return;
     const supabase = createClient();
     const channel = supabase
       .channel(`companion-${employeeId}`)
@@ -143,7 +146,7 @@ export function CompanionLiveProvider({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [employeeId]);
+  }, [employeeId, realtimeActive]);
 
   // Drains the queue one event at a time: a short gap, slide in, hold,
   // slide out, then advance to the next queued item — never overlapping

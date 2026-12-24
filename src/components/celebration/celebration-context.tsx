@@ -13,6 +13,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { createClient } from "@/lib/supabase/client";
+import { useRealtimeActive } from "@/lib/realtime/use-realtime-active";
 
 // 2026-08-07's overlay — now lazy. canvas-confetti used to be statically
 // in EVERY dashboard page's client bundle via this provider; the overlay
@@ -43,11 +44,13 @@ export function useCelebration(): CelebrationContextValue {
   return ctx;
 }
 
-export function CelebrationProvider({ children }: { children: ReactNode }) {
+export function CelebrationProvider({ enabled = true, children }: { enabled?: boolean; children: ReactNode }) {
   const supabase = useMemo(() => createClient(), []);
   const [active, setActive] = useState<CelebrationPayload | null>(null);
+  const realtimeActive = useRealtimeActive(enabled);
 
   useEffect(() => {
+    if (!realtimeActive) return;
     const channel = supabase
       .channel("celebrations")
       .on("broadcast", { event: "fire" }, ({ payload }) => {
@@ -58,7 +61,7 @@ export function CelebrationProvider({ children }: { children: ReactNode }) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [supabase]);
+  }, [supabase, realtimeActive]);
 
   function fireCelebration(payload: CelebrationPayload) {
     // Broadcast to everyone else...

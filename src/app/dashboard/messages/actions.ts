@@ -155,3 +155,20 @@ export async function deleteMessage(messageId: string): Promise<{ error: string 
   revalidatePath("/dashboard/messages");
   return { error: null };
 }
+
+/**
+ * 2026-12-24 (load) — catch-up read for /dashboard/messages after its
+ * realtime channel was paused while the tab was hidden. Returns the same
+ * list the messages page loads on open (same columns, same order, same
+ * caller scoping), so the client can replace its local list with the truth.
+ */
+export async function getMyDirectMessages(): Promise<DirectMessage[]> {
+  const employee = await getAuthedEmployee();
+  const supabase = createServiceRoleClient();
+  const { data } = await supabase
+    .from("direct_messages")
+    .select(MESSAGE_COLUMNS)
+    .or(`sender_employee_id.eq.${employee.id},recipient_employee_id.eq.${employee.id}`)
+    .order("created_at", { ascending: true });
+  return data ?? [];
+}

@@ -8,8 +8,9 @@
 // ever be pushed rows this employee is the sender or recipient of).
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { createClient } from "@/lib/supabase/client";
-import { sendMessage, markConversationRead, deleteMessage, type DirectMessage } from "./actions";
+import { sendMessage, markConversationRead, deleteMessage, getMyDirectMessages, type DirectMessage } from "./actions";
 import { useOnlineEmployeeIds } from "@/components/presence/presence-context";
+import { useRealtimeActive } from "@/lib/realtime/use-realtime-active";
 
 type EmployeeOption = { id: string; name: string; photo_url: string | null; role_name: string; company_name: string };
 
@@ -54,12 +55,19 @@ function Avatar({ name, photoUrl, online }: { name: string; photoUrl: string | n
 }
 
 function formatTime(iso: string): string {
+  // 2026-12-24 — fixed locale + IST timezone so the server HTML and the
+  // browser render the same text (before this, hydration threw a mismatch
+  // in production/dev because each side used its own locale/timezone).
+  const TZ = "Asia/Kolkata";
   const d = new Date(iso);
   const now = new Date();
-  const sameDay = d.toDateString() === now.toDateString();
+  const dayKey = (x: Date) => x.toLocaleDateString("en-GB", { timeZone: TZ });
+  const sameDay = dayKey(d) === dayKey(now);
   return sameDay
-    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleDateString([], { day: "2-digit", month: "short" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    ? d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: TZ })
+    : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: TZ }) +
+        " " +
+        d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: TZ });
 }
 
 function formatBytes(n: number | null): string {
@@ -93,6 +101,13 @@ export function MessagesClient({
   const threadEndRef = useRef<HTMLDivElement>(null);
   const supabase = useMemo(() => createClient(), []);
   const onlineIds = useOnlineEmployeeIds();
+  const realtimeActive = useRealtimeActive();
+  const needsCatchUpRef = useRef(false);
+  // Ids that changed over realtime while a catch-up fetch was in flight, so
+  // its response cannot drop a just-arrived message or re-add a just-deleted
+  // one (comparing timestamps would depend on client/server clock skew).
+  const liveInsertedRef = useRef(new Set<string>());
+  const liveDeletedRef = useRef(new Set<string>());
 
   // Conversation summary per counterpart: last message + unread count.
   const conversationByEmployeeId = useMemo(() => {
@@ -159,7 +174,36 @@ export function MessagesClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, thread.length]);
 
+  // 2026-12-24 (load) — pause the inbox channel while the tab is hidden.
+  // On return the list is re-fetched once the channel is SUBSCRIBED again,
+  // so messages sent or deleted while hidden are caught up AND messages
+  // arriving during the catch-up fetch are not dropped (the channel is
+  // already live, and the merge below keeps anything newer than the fetch).
   useEffect(() => {
+    if (!realtimeActive) needsCatchUpRef.current = true;
+  }, [realtimeActive]);
+
+  useEffect(() => {
+    if (!realtimeActive) return;
+    let firstSubscribe = true;
+    const catchUp = () => {
+      void getMyDirectMessages()
+        .then((rows) => {
+          const inserted = liveInsertedRef.current;
+          const deleted = liveDeletedRef.current;
+          liveInsertedRef.current = new Set();
+          liveDeletedRef.current = new Set();
+          const clean = rows.filter((r) => !deleted.has(r.id));
+          const byId = new Map(clean.map((r) => [r.id, r]));
+          setMessages((prev) => {
+            const newer = prev.filter((m) => !byId.has(m.id) && !deleted.has(m.id) && inserted.has(m.id));
+            return newer.length > 0 ? [...clean, ...newer] : clean;
+          });
+        })
+        .catch(() => {
+          /* keep the current list on a failed catch-up */
+        });
+    };
     const channel = supabase
       .channel(`dm-inbox-${meId}`)
       .on(
@@ -167,6 +211,7 @@ export function MessagesClient({
         { event: "INSERT", schema: "public", table: "direct_messages", filter: `recipient_employee_id=eq.${meId}` },
         ({ new: row }) => {
           const m = row as DirectMessage;
+          liveInsertedRef.current.add(m.id);
           setMessages((prev) => (prev.some((p) => p.id === m.id) ? prev : [...prev, m]));
         }
       )
@@ -183,14 +228,25 @@ export function MessagesClient({
         { event: "DELETE", schema: "public", table: "direct_messages", filter: `recipient_employee_id=eq.${meId}` },
         ({ old: row }) => {
           const id = (row as { id?: string }).id;
-          if (id) setMessages((prev) => prev.filter((m) => m.id !== id));
+          if (id) {
+            liveDeletedRef.current.add(id);
+            setMessages((prev) => prev.filter((m) => m.id !== id));
+          }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status !== "SUBSCRIBED") return;
+        if (firstSubscribe) {
+          firstSubscribe = false;
+          if (!needsCatchUpRef.current) return;
+        }
+        needsCatchUpRef.current = false;
+        catchUp();
+      });
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [supabase, meId]);
+  }, [supabase, meId, realtimeActive]);
 
   function handleDelete(messageId: string) {
     const removed = messages.find((m) => m.id === messageId) ?? null;

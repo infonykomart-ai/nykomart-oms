@@ -37,9 +37,7 @@ export function DashboardHeader({
   roleName,
   companies,
   currentCompanyId,
-  meId,
   myPhotoUrl,
-  unreadMessageCount,
   notificationItems,
   notificationCenter,
 }: {
@@ -49,9 +47,7 @@ export function DashboardHeader({
   roleName: string;
   companies: { id: string; name: string }[];
   currentCompanyId: string;
-  meId: string;
   myPhotoUrl: string | null;
-  unreadMessageCount: number;
   notificationItems: NotificationItem[];
   notificationCenter: NotificationCenterData;
 }) {
@@ -113,7 +109,7 @@ export function DashboardHeader({
           🎨
         </Link>
         <NotificationCenter initialData={notificationCenter} staffItems={notificationItems} />
-        <MessagesHeaderLink meId={meId} initialUnreadCount={unreadMessageCount} />
+        <MessagesHeaderLink />
         {/* 2026-08-12: "sabhi ko apni profile update karne ka option ho" —
             the name/avatar is now a link to the self-service My Profile
             page, open to every signed-in employee. */}

@@ -17,11 +17,9 @@
 // lazily, only when the popup is actually opened, matching the "cheap at
 // layout level, heavier only on demand" split documented in
 // popup-actions.ts.
-import { useEffect, useRef, useState, useTransition } from "react";
-import { createClient } from "@/lib/supabase/client";
-import { getConversationPreviews, getUnreadCounts, type ConversationPreview } from "@/app/dashboard/messages/popup-actions";
-import type { DirectMessage } from "@/app/dashboard/messages/actions";
-import type { ConversationMessage } from "@/app/dashboard/messages/group-actions";
+import { useEffect, useState, useTransition } from "react";
+import { getConversationPreviews, type ConversationPreview } from "@/app/dashboard/messages/popup-actions";
+import { useMessagesRealtime } from "./messages-realtime-provider";
 import { MessengerThread } from "./messenger-thread";
 import { MessengerNewConversation } from "./messenger-new-conversation";
 import { Avatar, formatTime } from "./messenger-shared";
@@ -33,13 +31,9 @@ type View = "list" | "thread" | "new";
 export function MessengerPopup({
   meId,
   employeesById,
-  initialDirectUnread,
-  initialGroupUnread,
 }: {
   meId: string;
   employeesById: Record<string, EmployeeInfo>;
-  initialDirectUnread: number;
-  initialGroupUnread: number;
 }) {
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -47,30 +41,18 @@ export function MessengerPopup({
   const [activeThread, setActiveThread] = useState<ActiveThread | null>(null);
   const [previews, setPreviews] = useState<ConversationPreview[] | null>(null);
   const [loadingPreviews, startLoadingPreviews] = useTransition();
-  const [directUnread, setDirectUnread] = useState(initialDirectUnread);
-  const [groupUnread, setGroupUnread] = useState(initialGroupUnread);
-  // Lazy useState initializer (not useMemo, not a ref read during render) —
-  // the supported way to construct a value exactly once per mount. See
-  // messages-client.tsx / message-toast-provider.tsx, which both use
-  // useMemo(() => createClient(), []) for the same one-time-construction
-  // need; useState's lazy form is used here instead since this project's
-  // eslint config (react-hooks/refs) additionally flags reading a ref's
-  // .current during render, which an earlier draft of this helper did.
-  const [supabase] = useState(() => createClient());
+  // Counts and realtime updates now come from the shell's single channel
+  // (MessagesRealtimeProvider); this popup no longer opens its own two.
+  const { popupDirectUnread, groupUnread, refreshUnreadCounts, setOpenThread } = useMessagesRealtime();
 
-  // Refs so the always-mounted real-time subscriptions below can see the
-  // CURRENT open/activeThread values inside a callback that was set up
-  // once on mount — same ref pattern messages-header-link.tsx already uses
-  // for onMessagesPageRef, for the same reason (the subscription itself
-  // must not be torn down and rebuilt on every state change).
-  const openRef = useRef(open);
-  const activeThreadRef = useRef(activeThread);
   useEffect(() => {
-    openRef.current = open;
-  }, [open]);
-  useEffect(() => {
-    activeThreadRef.current = activeThread;
-  }, [activeThread]);
+    // Tell the shared channel when this popup has a thread open, so new
+    // messages in that exact thread do not bump the badge. A closed popup
+    // keeps its last thread selected, so `open` must be part of this rule
+    // (same as the old `openRef && activeThread` check).
+    setOpenThread(open && activeThread ? { kind: activeThread.kind, id: activeThread.id } : null);
+    return () => setOpenThread(null);
+  }, [open, activeThread, setOpenThread]);
 
   function refreshPreviews() {
     startLoadingPreviews(async () => {
@@ -80,18 +62,16 @@ export function MessengerPopup({
   }
 
   function resyncUnreadCounts() {
-    getUnreadCounts().then(({ direct, group }) => {
-      setDirectUnread(direct);
-      setGroupUnread(group);
-    });
+    refreshUnreadCounts();
   }
 
   function toggleOpen() {
-    setOpen((wasOpen) => {
-      const nowOpen = !wasOpen;
-      if (nowOpen) refreshPreviews();
-      return nowOpen;
-    });
+    // Don't call refreshPreviews() inside the setOpen updater: React runs
+    // updaters during render, and startTransition there throws (seen live as
+    // "Cannot call startTransition while rendering" when opening the popup).
+    const nowOpen = !open;
+    setOpen(nowOpen);
+    if (nowOpen) refreshPreviews();
   }
 
   function openThread(kind: "direct" | "group", id: string, title: string) {
@@ -100,57 +80,7 @@ export function MessengerPopup({
     setOpen(true);
   }
 
-  // Badge subscription 1/2 — direct messages. Same single-column filter
-  // messages-header-link.tsx already relies on (recipient_employee_id=eq.
-  // meId), so this is safe and cheap. Suppressed while that exact thread is
-  // the one currently open, since MessengerThread's own subscription is
-  // already marking those as read live.
-  // Badge subscription 2/2 — group messages. conversation_messages has no
-  // single column that identifies "one of MY conversations", so (as noted
-  // in db/2026-09-02-group-messaging.sql) this subscribes with NO filter at
-  // all and leans entirely on the SELECT RLS policy to only ever deliver
-  // rows for conversations this employee is actually a member of.
-  useEffect(() => {
-    const directChannel = supabase
-      .channel(`messenger-badge-direct-${meId}`)
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "direct_messages", filter: `recipient_employee_id=eq.${meId}` },
-        ({ new: row }) => {
-          const m = row as DirectMessage;
-          const at = activeThreadRef.current;
-          const isOpenHere = openRef.current && at?.kind === "direct" && at.id === m.sender_employee_id;
-          if (!isOpenHere) setDirectUnread((c) => c + 1);
-        }
-      )
-      .on(
-        "postgres_changes",
-        { event: "DELETE", schema: "public", table: "direct_messages", filter: `recipient_employee_id=eq.${meId}` },
-        ({ old: row }) => {
-          const wasUnread = (row as { read_at?: string | null }).read_at == null;
-          if (wasUnread) setDirectUnread((c) => Math.max(0, c - 1));
-        }
-      )
-      .subscribe();
-
-    const groupChannel = supabase
-      .channel(`messenger-badge-group-${meId}`)
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "conversation_messages" }, ({ new: row }) => {
-        const m = row as ConversationMessage;
-        if (m.sender_employee_id === meId) return;
-        const at = activeThreadRef.current;
-        const isOpenHere = openRef.current && at?.kind === "group" && at.id === m.conversation_id;
-        if (!isOpenHere) setGroupUnread((c) => c + 1);
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(directChannel);
-      supabase.removeChannel(groupChannel);
-    };
-  }, [supabase, meId]);
-
-  const combinedUnread = directUnread + groupUnread;
+  const combinedUnread = popupDirectUnread + groupUnread;
 
   function handleBack() {
     setActiveThread(null);

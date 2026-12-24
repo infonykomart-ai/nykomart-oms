@@ -639,31 +639,36 @@ export async function recordNotificationDelivery(params: {
   }
 }
 
-export async function getNotificationCenterData(employeeId: string): Promise<NotificationCenterData> {
+export async function getNotificationCenterData(
+  employeeId: string,
+  knownSenderNames?: Record<string, string>
+): Promise<NotificationCenterData> {
   const empty: NotificationCenterData = {
     notifications: [],
     counts: { unread: 0, unreadMessages: 0, newTasks: 0, pendingReminders: 0, taskUpdates: 0 },
   };
   try {
     const supabase = createServiceRoleClientUnchecked();
-    // 2026-12-23 (speed) — sender names used to be a second SERIAL query
-    // after the notification rows. The employees list is small (headcount) and
-    // is already read on every dashboard layout render, so both queries now
-    // run in one batch — one round-trip instead of two on every page load.
-    const [{ data, error }, { data: allEmployees }] = await Promise.all([
-      supabase
-        .from("employee_notifications")
-        .select(NOTIFICATION_COLUMNS)
-        .eq("employee_id", employeeId)
-        .is("deleted_at", null)
-        .order("created_at", { ascending: false })
-        .limit(100),
-      supabase.from("employees").select("id, name"),
-    ]);
+    // 2026-12-24 (load) — callers that already have the employee list (the
+    // dashboard layout fetches it for the messenger) pass it in, so this no
+    // longer runs its own employees query on every page load.
+    const notificationsQuery = supabase
+      .from("employee_notifications")
+      .select(NOTIFICATION_COLUMNS)
+      .eq("employee_id", employeeId)
+      .is("deleted_at", null)
+      .order("created_at", { ascending: false })
+      .limit(100);
+    const [{ data, error }, allEmployees] = knownSenderNames
+      ? [await notificationsQuery, null]
+      : await Promise.all([notificationsQuery, supabase.from("employees").select("id, name")]);
     if (error || !data) return empty;
     const rows = data as NotificationRow[];
-    const senderNames = new Map<string, string>();
-    for (const e of allEmployees ?? []) senderNames.set(e.id, e.name);
+    const senderNames = new Map<string, string>(
+      knownSenderNames
+        ? Object.entries(knownSenderNames)
+        : (allEmployees?.data ?? []).map((e) => [e.id, e.name] as [string, string])
+    );
     const notifications = rows.map((r) => mapRow(r, r.sender_employee_id ? senderNames.get(r.sender_employee_id) : null));
     const unread = notifications.filter((n) => !n.readAt && n.status !== "completed" && n.status !== "failed");
     return {

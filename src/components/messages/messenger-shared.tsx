@@ -33,12 +33,18 @@ export function Avatar({ name, photoUrl, size = 9 }: { name: string; photoUrl: s
 }
 
 export function formatTime(iso: string): string {
+  // 2026-12-24 — fixed locale + IST timezone so server and browser render the
+  // same text (prevents hydration mismatches, same fix as messages-client).
+  const TZ = "Asia/Kolkata";
   const d = new Date(iso);
   const now = new Date();
-  const sameDay = d.toDateString() === now.toDateString();
+  const dayKey = (x: Date) => x.toLocaleDateString("en-GB", { timeZone: TZ });
+  const sameDay = dayKey(d) === dayKey(now);
   return sameDay
-    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleDateString([], { day: "2-digit", month: "short" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    ? d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: TZ })
+    : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: TZ }) +
+        " " +
+        d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: TZ });
 }
 
 export function formatBytes(n: number | null): string {

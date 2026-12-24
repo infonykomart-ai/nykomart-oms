@@ -24,6 +24,7 @@ import {
 } from "@/app/dashboard/messages/group-actions";
 import { getDirectThreadMessages, getGroupThreadMessages, getGroupMembers, type GroupMemberInfo } from "@/app/dashboard/messages/popup-actions";
 import { Avatar, formatTime, formatBytes } from "./messenger-shared";
+import { useRealtimeActive } from "@/lib/realtime/use-realtime-active";
 
 type UnifiedMessage = {
   id: string;
@@ -120,7 +121,52 @@ export function MessengerThread({
     else markGroupConversationRead(threadId);
   }, [loaded, kind, threadId]);
 
+  const realtimeActive = useRealtimeActive();
+  const needsCatchUpRef = useRef(false);
+  // Realtime changes seen while a catch-up reload is in flight (see the
+  // messages-client.tsx note on why ids are used instead of timestamps).
+  const liveInsertedRef = useRef(new Set<string>());
+  const liveDeletedRef = useRef(new Set<string>());
+
+  // 2026-12-24 (load) — the thread channel pauses while the tab is hidden.
+  // On return the thread is reloaded once the channel is SUBSCRIBED again,
+  // so messages sent or deleted while hidden are shown and messages arriving
+  // during the reload are not lost (they merge in by id).
   useEffect(() => {
+    if (!realtimeActive) needsCatchUpRef.current = true;
+  }, [realtimeActive]);
+
+  useEffect(() => {
+    if (!realtimeActive) return;
+    let firstSubscribe = true;
+    const catchUp = () => {
+      void (async () => {
+        const data = kind === "direct" ? await getDirectThreadMessages(threadId) : await getGroupThreadMessages(threadId);
+        const inserted = liveInsertedRef.current;
+        const deleted = liveDeletedRef.current;
+        liveInsertedRef.current = new Set();
+        liveDeletedRef.current = new Set();
+        const fresh = toUnified(data).filter((m) => !deleted.has(m.id));
+        const ids = new Set(fresh.map((m) => m.id));
+        setMessages((prev) => {
+          const newer = prev.filter((m) => !ids.has(m.id) && !deleted.has(m.id) && inserted.has(m.id));
+          return newer.length > 0 ? [...fresh, ...newer] : fresh;
+        });
+        if (kind === "direct") markConversationRead(threadId);
+        else markGroupConversationRead(threadId);
+      })().catch(() => {
+        /* keep the current messages on a failed catch-up */
+      });
+    };
+    const onSubscribed = (status: string) => {
+      if (status !== "SUBSCRIBED") return;
+      if (firstSubscribe) {
+        firstSubscribe = false;
+        if (!needsCatchUpRef.current) return;
+      }
+      needsCatchUpRef.current = false;
+      catchUp();
+    };
     if (kind === "direct") {
       const channel = supabase
         .channel(`messenger-thread-direct-${meId}-${threadId}`)
@@ -130,6 +176,7 @@ export function MessengerThread({
           ({ new: row }) => {
             const m = row as DirectMessage;
             if (m.sender_employee_id !== threadId) return; // this channel only cares about this one counterpart
+            liveInsertedRef.current.add(m.id);
             setMessages((prev) => (prev.some((p) => p.id === m.id) ? prev : [...prev, m]));
             markConversationRead(threadId);
           }
@@ -139,10 +186,13 @@ export function MessengerThread({
           { event: "DELETE", schema: "public", table: "direct_messages", filter: `recipient_employee_id=eq.${meId}` },
           ({ old: row }) => {
             const id = (row as { id?: string }).id;
-            if (id) setMessages((prev) => prev.filter((m) => m.id !== id));
+            if (id) {
+              liveDeletedRef.current.add(id);
+              setMessages((prev) => prev.filter((m) => m.id !== id));
+            }
           }
         )
-        .subscribe();
+        .subscribe(onSubscribed);
       return () => {
         supabase.removeChannel(channel);
       };
@@ -160,6 +210,7 @@ export function MessengerThread({
         ({ new: row }) => {
           const m = row as ConversationMessage;
           if (m.sender_employee_id === meId) return; // own sends are already added optimistically below
+          liveInsertedRef.current.add(m.id);
           setMessages((prev) => (prev.some((p) => p.id === m.id) ? prev : [...prev, m]));
           markGroupConversationRead(threadId);
         }
@@ -169,14 +220,17 @@ export function MessengerThread({
         { event: "DELETE", schema: "public", table: "conversation_messages", filter: `conversation_id=eq.${threadId}` },
         ({ old: row }) => {
           const id = (row as { id?: string }).id;
-          if (id) setMessages((prev) => prev.filter((m) => m.id !== id));
+          if (id) {
+            liveDeletedRef.current.add(id);
+            setMessages((prev) => prev.filter((m) => m.id !== id));
+          }
         }
       )
-      .subscribe();
+        .subscribe(onSubscribed);
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [supabase, meId, kind, threadId]);
+  }, [supabase, meId, kind, threadId, realtimeActive]);
 
   function handleDelete(messageId: string) {
     const removed = messages.find((m) => m.id === messageId) ?? null;

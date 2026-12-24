@@ -16,6 +16,7 @@ import { getHelpArticles } from "@/lib/help-center/get-articles";
 import { PresenceProvider } from "@/components/presence/presence-context";
 import { MessageToastProvider } from "@/components/messages/message-toast-provider";
 import { MessengerPopup } from "@/components/messages/messenger-popup";
+import { MessagesRealtimeProvider } from "@/components/messages/messages-realtime-provider";
 import { ThemeProvider } from "@/components/theme/theme-provider";
 import { ThemedShell } from "@/components/theme/themed-shell";
 import { PageTransition } from "@/components/page-transition";
@@ -145,6 +146,13 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   // enough to run on every dashboard page load, unlike a full reorder-
   // alert-style computation would be.
   const bprClient = createServiceRoleClient();
+  // 2026-12-24 (load) — one shared promise so the messaging list is fetched
+  // once and its names are reused by the notification center (no second
+  // employees query there, and no extra round-trip).
+  const messagingEmployeesPromise = getCachedMessagingEmployees().catch((err) => {
+    console.error("[dashboard/layout] messagingEmployees failed", err);
+    return [] as { id: string; name: string; photo_url: string | null }[];
+  });
   // 2026-09-12 (round 6 of the company-switcher investigation — see
   // company-switcher.tsx's fix-4b note for the full trail) — every one of
   // these 9 queries now has its own `.catch()` with a safe fallback value
@@ -176,7 +184,6 @@ export default async function DashboardLayout({ children }: { children: ReactNod
     { data: unreadGroupMessageCount },
     companionCharacterImage,
     { count: pendingLeaveCount },
-    { count: onLeaveTodayCount },
     { data: onLeaveTodayRows },
     notificationCenter,
   ] =
@@ -213,10 +220,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
       // subscription — see message-toast-provider.tsx) can show the
       // sender's name/photo without a per-toast lookup. Small table
       // (headcount-sized), cheap alongside the other layout queries above.
-      getCachedMessagingEmployees().catch((err) => {
-        console.error("[dashboard/layout] messagingEmployees failed", err);
-        return [] as { id: string; name: string; photo_url: string | null }[];
-      }),
+      messagingEmployeesPromise,
       employee.capabilities.includes("approve_level1")
         ? bprClient
             .from("bill_pass_register")
@@ -335,28 +339,14 @@ export default async function DashboardLayout({ children }: { children: ReactNod
               }
             )
         : { count: 0 },
-      employee.capabilities.includes("leave_admin")
-        ? bprClient
-            .from("leave_requests")
-            .select("id", { count: "exact", head: true })
-            .eq("company_id", employee.currentCompanyId)
-            .eq("status", "Approved")
-            .lte("from_date", todayIST())
-            .gte("to_date", todayIST())
-            .then(
-              (r) => r,
-              (err) => {
-                console.error("[dashboard/layout] onLeaveTodayCount failed", err);
-                return { count: 0 };
-              }
-            )
-        : { count: 0 },
       // 2026-10-19 — WHO is on leave today, not just how many ("admin ko md ko
       // ye dikh jaye ki aaj ye employee leave par hai"). Same indexed window
-      // as the count above; names are resolved against the employees list this
-      // layout already fetched for the messenger, so this adds no extra query.
-      // Only the base columns here — this runs on every page load and must not
-      // depend on the 2026-10-17 audit migration (see leave-queries.ts).
+      // as the count used before; names are resolved against the employees
+      // list this layout already fetched for the messenger. Only the base
+      // columns here — this runs on every page load and must not depend on
+      // the 2026-10-17 audit migration (see leave-queries.ts).
+      // 2026-12-24 (load) — the separate on-leave count query is gone: the
+      // count is just this result's length, so one query does both jobs.
       employee.capabilities.includes("leave_admin")
         ? bprClient
             .from("leave_requests")
@@ -373,14 +363,23 @@ export default async function DashboardLayout({ children }: { children: ReactNod
               }
             )
         : { data: [] as { employee_id: string }[] },
-      getNotificationCenterData(employee.id).catch((err) => {
-        console.error("[dashboard/layout] notificationCenter failed", err);
-        return {
-          notifications: [],
-          counts: { unread: 0, unreadMessages: 0, newTasks: 0, pendingReminders: 0, taskUpdates: 0 },
-        };
-      }),
+      messagingEmployeesPromise
+        .then((employees) =>
+          getNotificationCenterData(
+            employee.id,
+            Object.fromEntries(employees.map((e) => [e.id, e.name]))
+          )
+        )
+        .catch((err) => {
+          console.error("[dashboard/layout] notificationCenter failed", err);
+          return {
+            notifications: [],
+            counts: { unread: 0, unreadMessages: 0, newTasks: 0, pendingReminders: 0, taskUpdates: 0 },
+          };
+        }),
     ]);
+
+  const onLeaveTodayCount = onLeaveTodayRows?.length ?? 0;
 
   const currentCompany = (companies ?? []).find((c) => c.id === employee.currentCompanyId);
 
@@ -442,8 +441,14 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   // (dashboard-sidebar.tsx) still lets its tile grid scroll independently
   // if it's ever taller than the viewport.
   return (
-    <PresenceProvider meId={employee.id}>
-      <CelebrationProvider>
+    <PresenceProvider meId={employee.id} enabled={!embed}>
+      <CelebrationProvider enabled={!embed}>
+        <MessagesRealtimeProvider
+          meId={employee.id}
+          initialDirectUnread={unreadMessageCount ?? 0}
+          initialGroupUnread={typeof unreadGroupMessageCount === "number" ? unreadGroupMessageCount : 0}
+          enabled={!embed}
+        >
         <HelpCenterProvider articles={helpArticles} hideButton={myThemePrefs?.companion_enabled === true}>
           <ThemeProvider initialThemeId={myThemePrefs?.theme_id ?? null} initialCustomAccent={myThemePrefs?.custom_accent_color ?? null}>
             <ThemedShell>
@@ -458,9 +463,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
                       roleName={employee.roleName}
                       companies={companies ?? []}
                       currentCompanyId={employee.currentCompanyId}
-                      meId={employee.id}
                       myPhotoUrl={employee.photoUrl}
-                      unreadMessageCount={unreadMessageCount ?? 0}
                       notificationItems={notificationItems}
                       notificationCenter={notificationCenter}
                     />
@@ -484,15 +487,8 @@ export default async function DashboardLayout({ children }: { children: ReactNod
           </ThemeProvider>
           {!embed && <PageViewTracker />}
           {!embed && <WorkSessionHeartbeat />}
-          {!embed && <MessageToastProvider meId={employee.id} employeesById={employeesById} />}
-          {!embed && (
-            <MessengerPopup
-              meId={employee.id}
-              employeesById={employeesById}
-              initialDirectUnread={unreadMessageCount ?? 0}
-              initialGroupUnread={typeof unreadGroupMessageCount === "number" ? unreadGroupMessageCount : 0}
-            />
-          )}
+          {!embed && <MessageToastProvider employeesById={employeesById} />}
+          {!embed && <MessengerPopup meId={employee.id} employeesById={employeesById} />}
           {/* 2026-09-05 — AI Companion, live. Only mounted (subscribes to
               nothing, renders nothing) for employees an Admin/MD has
               explicitly turned on via /dashboard/admin/companion-access —
@@ -523,6 +519,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
             />
           ) : null}
         </HelpCenterProvider>
+        </MessagesRealtimeProvider>
       </CelebrationProvider>
     </PresenceProvider>
   );

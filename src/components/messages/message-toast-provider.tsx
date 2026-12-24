@@ -12,9 +12,9 @@
 // sitting on /dashboard/messages, since the badge + live thread already
 // cover that case and a bubble on top of the person you're actively
 // chatting with would just be noise.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
+import { useMessagesRealtime } from "./messages-realtime-provider";
 
 type ToastItem = {
   id: string;
@@ -30,16 +30,14 @@ function initialsOf(name: string): string {
 }
 
 export function MessageToastProvider({
-  meId,
   employeesById,
 }: {
-  meId: string;
   employeesById: Record<string, EmployeeLite>;
 }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const pathname = usePathname();
   const router = useRouter();
-  const supabase = useMemo(() => createClient(), []);
+  const { subscribeDirectInsert } = useMessagesRealtime();
 
   const onMessagesPageRef = useRef(pathname === "/dashboard/messages");
   useEffect(() => {
@@ -47,32 +45,23 @@ export function MessageToastProvider({
   }, [pathname]);
 
   useEffect(() => {
-    const channel = supabase
-      .channel(`dm-toast-${meId}`)
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "direct_messages", filter: `recipient_employee_id=eq.${meId}` },
-        ({ new: row }) => {
-          if (onMessagesPageRef.current) return;
-          const m = row as { id: string; sender_employee_id: string; body: string | null; attachment_name: string | null };
-          const sender = employeesById[m.sender_employee_id];
-          const toast: ToastItem = {
-            id: m.id,
-            senderName: sender?.name ?? "Someone",
-            senderPhotoUrl: sender?.photo_url ?? null,
-            preview: m.body || (m.attachment_name ? `📎 ${m.attachment_name}` : "New message"),
-          };
-          setToasts((prev) => [...prev, toast]);
-          setTimeout(() => {
-            setToasts((prev) => prev.filter((t) => t.id !== toast.id));
-          }, 6000);
-        }
-      )
-      .subscribe();
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [supabase, meId, employeesById]);
+    // Shares the shell's single realtime channel (MessagesRealtimeProvider),
+    // so this no longer opens its own duplicate direct_messages channel.
+    return subscribeDirectInsert((m) => {
+      if (onMessagesPageRef.current) return;
+      const sender = employeesById[m.sender_employee_id];
+      const toast: ToastItem = {
+        id: m.id,
+        senderName: sender?.name ?? "Someone",
+        senderPhotoUrl: sender?.photo_url ?? null,
+        preview: m.body || (m.attachment_name ? `📎 ${m.attachment_name}` : "New message"),
+      };
+      setToasts((prev) => [...prev, toast]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== toast.id));
+      }, 6000);
+    });
+  }, [subscribeDirectInsert, employeesById]);
 
   if (toasts.length === 0) return null;
 
