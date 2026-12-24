@@ -28,7 +28,7 @@
 //     now" fresh on every request, so access starts the instant this is
 //     saved and ends automatically after to_date.
 import { revalidatePath } from "next/cache";
-import { requireCapability, type AuthedEmployee } from "@/lib/auth/require-capability";
+import { requireCapability, revalidateAuthAccess, type AuthedEmployee } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { addDaysToDateStr, istDayOfWeek, nowISOInstant, todayIST } from "@/lib/attendance/ist-date";
 import { allocateLeaveDays } from "@/lib/attendance/leave-balance";
@@ -639,6 +639,7 @@ export async function assignCoverage(_prev: LeaveActionState, formData: FormData
   });
   if (error) return { error: error.message, success: false };
 
+  revalidateAuthAccess();
   revalidatePath("/dashboard/leave/admin");
   return { error: null, success: true, message: "Coverage assigned — store access is active for the assigned dates." };
 }
@@ -777,6 +778,7 @@ export async function removeCoverage(coverageId: string): Promise<LeaveActionSta
   const { error } = await supabase.from("leave_coverage_assignments").delete().eq("id", coverageId);
   if (error) return { error: error.message, success: false };
 
+  revalidateAuthAccess();
   revalidatePath("/dashboard/leave/admin");
   return { error: null, success: true };
 }
@@ -918,6 +920,7 @@ export async function cancelLeaveRequest(_prev: LeaveActionState, formData: Form
     // with it (getAuthedEmployee() reads them live, so deleting them cuts
     // the granted store access immediately).
     await supabase.from("leave_coverage_assignments").delete().eq("leave_request_id", leaveRequestId);
+    revalidateAuthAccess();
   }
 
   await logLeaveEvent(supabase, leaveRequestId, "Cancelled", actor.id, remark);
@@ -1037,6 +1040,7 @@ export async function shortenLeaveRequest(_prev: LeaveActionState, formData: For
       await supabase.from("leave_coverage_assignments").update({ to_date: newToDate }).eq("id", c.id);
     }
   }
+  revalidateAuthAccess();
 
   await logLeaveEvent(supabase, leaveRequestId, "Shortened", actor.id, `${leave.to_date} → ${newToDate}${remark ? ` — ${remark}` : ""}`);
 

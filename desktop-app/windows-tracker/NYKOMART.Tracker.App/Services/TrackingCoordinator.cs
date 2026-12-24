@@ -447,7 +447,7 @@ public sealed class TrackingCoordinator : IDisposable
     }
 
     /// <summary>
-    /// Polls the authenticated device notification endpoint every 5 seconds.
+    /// Polls the authenticated device notification endpoint every 15 seconds.
     /// Runs independently of tracking state, so popups still arrive while the
     /// employee is in Excel or the OMS browser is minimized/closed.
     /// </summary>
@@ -495,7 +495,9 @@ public sealed class TrackingCoordinator : IDisposable
                 {
                     try { await _api.SendNotificationActionAsync(n.Id, "delivered", ct); } catch { /* retried by server state */ }
                 }
-                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                // 2026-12-24 (load) — 5s -> 15s: fewer requests to Supabase per
+                // device, while popups still arrive within about 15 seconds.
+                await Task.Delay(TimeSpan.FromSeconds(15), ct);
             }
             catch (OperationCanceledException) { break; }
             catch (DesktopApiException ex) when (ex.StatusCode == 401 || ex.StatusCode == 403)

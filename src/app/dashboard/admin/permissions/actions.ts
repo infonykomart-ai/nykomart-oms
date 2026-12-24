@@ -16,7 +16,7 @@
 //   • deleteRole refuses when the role still has employees, or when it's
 //     the last role holding `permissions_admin` (same lockout rule
 //     toggleRoleCapability enforces).
-import { requireCapability } from "@/lib/auth/require-capability";
+import { requireCapability, revalidateAuthAccess } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { logAudit } from "@/lib/audit/log-audit";
 import { revalidatePath } from "next/cache";
@@ -76,6 +76,7 @@ export async function toggleRoleCapability(
     changes: { granted: { from: !grant, to: grant } },
   });
 
+  revalidateAuthAccess();
   revalidatePath("/dashboard/admin/permissions");
   revalidatePath("/dashboard");
   return { error: null };
@@ -128,6 +129,7 @@ export async function createRole(_prev: RoleActionState, formData: FormData): Pr
     changes: { name: { from: null, to: name }, copied_from: { from: null, to: copyFromRoleId || null } },
   });
 
+  revalidateAuthAccess();
   revalidatePath("/dashboard/admin/permissions");
   revalidatePath("/dashboard");
   return { error: null, ok: true };
@@ -162,6 +164,7 @@ export async function renameRole(roleId: string, newName: string): Promise<RoleA
     changes: { name: { from: before?.name ?? null, to: name } },
   });
 
+  revalidateAuthAccess();
   revalidatePath("/dashboard/admin/permissions");
   revalidatePath("/dashboard");
   return { error: null, ok: true };
@@ -213,6 +216,7 @@ export async function deleteRole(roleId: string): Promise<RoleActionState> {
     changes: { deleted: { from: true, to: false } },
   });
 
+  revalidateAuthAccess();
   revalidatePath("/dashboard/admin/permissions");
   revalidatePath("/dashboard");
   return { error: null, ok: true };

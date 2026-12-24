@@ -12,7 +12,7 @@
 // auto-computes and inserts a final amount. See employee_settlement_line_
 // items' own comment for why.
 import { revalidatePath } from "next/cache";
-import { requireCapability } from "@/lib/auth/require-capability";
+import { requireCapability, revalidateAuthAccess } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 
 export type SettlementActionState = { error: string | null; success: boolean; message?: string };
@@ -169,6 +169,7 @@ export async function finalizeSettlement(_prev: SettlementActionState, formData:
 
   if (deactivateEmployee) {
     await supabase.from("employees").update({ active: false }).eq("id", settlement.employee_id);
+    revalidateAuthAccess();
     revalidatePath("/dashboard/admin/employees");
   }
 

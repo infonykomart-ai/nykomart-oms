@@ -10,6 +10,7 @@
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { unstable_cache, revalidateTag } from "next/cache";
 import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
 import { todayIST } from "@/lib/attendance/ist-date";
 
@@ -103,6 +104,127 @@ export type AuthedEmployee = {
  * its own cache scope) — nothing re-reads this after mutating the cookie
  * within one render.
  */
+// 2026-12-24 (load) — role/access lookups are cached for 60 seconds in Next's
+// data cache, keyed per user/employee. Before this, every page load and every
+// server action repeated the same employee, role, capability, company, store
+// and leave-coverage queries, even when nothing had changed. A role or access
+// change now takes effect within 60 seconds; deactivating an employee also
+// takes effect within 60 seconds.
+// Still request-memoized with React `cache` below, so one request never hits
+// the cache/network twice. These helpers use the service-role client and read
+// only the explicit userId/employeeId row, never cookies, so they are safe
+// inside unstable_cache (same pattern as dashboard/layout.tsx).
+type CachedIdentity = {
+  id: string;
+  company_id: string;
+  name: string;
+  role_id: string;
+  active: boolean | null;
+  photo_url: string | null;
+};
+
+type RawIdentity = {
+  id: string;
+  company_id: string;
+  name: string;
+  role_id: string;
+  active: boolean | null;
+  photo_url: string | null;
+};
+
+async function readEmployeeIdentity(userId: string): Promise<RawIdentity | null> {
+  const { data, error } = await createServiceRoleClient()
+    .from("employees")
+    .select("id, company_id, name, role_id, active, photo_url")
+    .eq("auth_user_id", userId)
+    .maybeSingle();
+  if (error) return null;
+  return (data as RawIdentity | null) ?? null;
+}
+
+/**
+ * 2026-12-24 — clears the 60-second auth/access cache. Call this after any
+ * change to an employee's active flag, role, capabilities, company access,
+ * store access or leave coverage, so the change applies on the next request
+ * instead of waiting for the cache to expire.
+ */
+export function revalidateAuthAccess(): void {
+  revalidateTag("auth-access", { expire: 0 });
+  revalidateTag("employees", { expire: 0 });
+}
+
+const getCachedEmployeeIdentity = unstable_cache(
+  async (userId: string): Promise<CachedIdentity | null> => readEmployeeIdentity(userId),
+  ["auth-employee-identity"],
+  { revalidate: 60, tags: ["employees", "auth-access"] }
+);
+
+/**
+ * A missing or inactive row from the cache is re-checked directly in the
+ * database. That way a just-activated or just-created employee is never kept
+ * out by a cached "no employee" result (which would bounce between
+ * /dashboard -> /login -> /dashboard).
+ */
+async function resolveEmployeeIdentity(userId: string): Promise<RawIdentity | null> {
+  const cached = await getCachedEmployeeIdentity(userId);
+  if (cached && cached.active !== false) return cached;
+  return readEmployeeIdentity(userId);
+}
+
+type CachedAccess = {
+  roleName: string;
+  capabilities: string[];
+  companyAccessIds: string[];
+  storeAccessRows: { store_id: string; valid_until: string | null }[];
+  coverageStoreIds: string[];
+  coverageCompanyIds: string[];
+};
+
+const getCachedEmployeeAccess = unstable_cache(
+  async (employeeId: string, roleId: string, today: string): Promise<CachedAccess> => {
+    const supabase = createServiceRoleClient();
+    const [storeAccessRes, { data: role }, { data: caps }, { data: access }, { data: coverage }] = await Promise.all([
+      supabase.from("employee_store_access").select("store_id, valid_until").eq("employee_id", employeeId),
+      supabase.from("roles").select("name").eq("id", roleId).maybeSingle(),
+      supabase.from("role_capabilities").select("capability_code").eq("role_id", roleId),
+      supabase.from("employee_company_access").select("company_id").eq("employee_id", employeeId),
+      supabase
+        .from("leave_coverage_assignments")
+        .select("store_id")
+        .eq("covering_employee_id", employeeId)
+        .lte("from_date", today)
+        .gte("to_date", today),
+    ]);
+
+    let storeAccessRows: { store_id: string; valid_until: string | null }[];
+    if (!storeAccessRes.error) {
+      storeAccessRows = (storeAccessRes.data ?? []) as { store_id: string; valid_until: string | null }[];
+    } else {
+      const fallback = await supabase.from("employee_store_access").select("store_id").eq("employee_id", employeeId);
+      storeAccessRows = (fallback.data ?? []).map((r) => ({ ...r, valid_until: null as string | null }));
+    }
+
+    const coverageStoreIds = Array.from(new Set((coverage ?? []).map((c) => c.store_id)));
+    const coverageCompanyIds =
+      coverageStoreIds.length > 0
+        ? ((await supabase.from("stores").select("company_id").in("id", coverageStoreIds)).data ?? []).map(
+            (s) => s.company_id
+          )
+        : [];
+
+    return {
+      roleName: (role as { name: string } | null)?.name ?? "",
+      capabilities: (caps ?? []).map((c) => c.capability_code),
+      companyAccessIds: (access ?? []).map((a) => a.company_id),
+      storeAccessRows,
+      coverageStoreIds,
+      coverageCompanyIds,
+    };
+  },
+  ["auth-employee-access"],
+  { revalidate: 60, tags: ["auth-access"] }
+);
+
 export const getAuthedEmployee = cache(async (): Promise<AuthedEmployee> => {
   const supabase = await createClient();
   // 2026-12-23 (speed) — verify the session JWT locally (cached signing key)
@@ -125,19 +247,12 @@ export const getAuthedEmployee = cache(async (): Promise<AuthedEmployee> => {
     redirect("/login/verify-2fa");
   }
 
-  // Plain queries rather than embedded-resource joins (`roles(name)`) — the
-  // hand-rolled Database type (scripts/gen-types.mjs, used because this
-  // sandbox has no working Docker for the official `supabase gen types`
-  // CLI) doesn't emit full `Relationships` metadata for every join shape,
-  // so those come back typed as `never`. Plain queries need no such
-  // metadata and are just as correct.
-  const { data: employee, error } = await supabase
-    .from("employees")
-    .select("id, company_id, name, role_id, active, photo_url")
-    .eq("auth_user_id", userId)
-    .single();
+  // 2026-12-24 — identity and role/access lookups come from the 60-second
+  // data cache (see the helpers above), so most page loads skip these
+  // round-trips completely.
+  const employee = await resolveEmployeeIdentity(userId);
 
-  if (error || !employee || employee.active === false) {
+  if (!employee || employee.active === false) {
     throw new UnauthorizedError("No active employee record for this account.");
   }
 
@@ -154,61 +269,21 @@ export const getAuthedEmployee = cache(async (): Promise<AuthedEmployee> => {
   // other brand-new table this project (this query runs on literally every
   // page load, so it must never silently return empty because of a
   // missing RLS policy on a table that legitimately has rows).
-  const finSupabase = createServiceRoleClient();
-
   // 2026-11-21 (round 2) — temporary Store Access: valid_until ships in
   // db/2026-11-21b-ad-spend-report-upgrades.sql. Read it when the column
   // exists and fall back to the old two-column read before that migration is
-  // run, so no page can break on it.
-  // 2026-12-23 (speed) — store access rides in the SAME Promise.all as the
-  // role/capability/company/coverage reads instead of its own earlier
-  // round-trip. The valid_until column is still tolerated: on a database
-  // without the migration the older two-column read is retried.
-  const [storeAccessRes, { data: role }, { data: caps }, { data: access }, { data: coverage }] = await Promise.all([
-    supabase.from("employee_store_access").select("store_id, valid_until").eq("employee_id", employee.id),
-    supabase.from("roles").select("name").eq("id", employee.role_id).single(),
-    supabase.from("role_capabilities").select("capability_code").eq("role_id", employee.role_id),
-    supabase.from("employee_company_access").select("company_id").eq("employee_id", employee.id),
-    // 2026-08-08: which store(s) this login is actually assigned to work on
-    // — used to scope the Ad Spend module for anyone without the separate
-    // ad_spend_report_all capability. See employee_store_access in
-    // db/schema.sql. Empty on purpose for most logins (Finance/MD/Admin/
-    // Higher Authority bypass this via ad_spend_report_all instead).
-    finSupabase
-      .from("leave_coverage_assignments")
-      .select("store_id")
-      .eq("covering_employee_id", employee.id)
-      .lte("from_date", today)
-      .gte("to_date", today),
-  ]);
-
-  let storeAccessRows: { store_id: string; valid_until: string | null }[];
-  if (!storeAccessRes.error) {
-    storeAccessRows = (storeAccessRes.data ?? []) as { store_id: string; valid_until: string | null }[];
-  } else {
-    const fallback = await supabase.from("employee_store_access").select("store_id").eq("employee_id", employee.id);
-    storeAccessRows = (fallback.data ?? []).map((r) => ({ ...r, valid_until: null as string | null }));
-  }
+  // run, so no page can break on it. The cached helper above keeps that
+  // fallback.
+  const cachedAccess = await getCachedEmployeeAccess(employee.id, employee.role_id, today);
   // An expired grant stops granting access on its own — no cleanup job.
-  const activeStoreAccess = storeAccessRows.filter((r) => !r.valid_until || r.valid_until >= today);
-
-  const coverageStoreIds = Array.from(new Set((coverage ?? []).map((c) => c.store_id)));
-  // The store list (ad-spend/page.tsx) is fetched `.in("company_id",
-  // employee.companyIds)` BEFORE it's ever filtered down to storeIds — so a
-  // covering employee also needs the covered store's own COMPANY unioned
-  // in for the duration, or the store would never even appear to filter
-  // down to. Only one extra query, and only when there's active coverage.
-  const coverageCompanyIds =
-    coverageStoreIds.length > 0
-      ? ((await finSupabase.from("stores").select("company_id").in("id", coverageStoreIds)).data ?? []).map(
-          (s) => s.company_id
-        )
-      : [];
+  const activeStoreAccess = cachedAccess.storeAccessRows.filter((r) => !r.valid_until || r.valid_until >= today);
 
   const companyIds = Array.from(
-    new Set([employee.company_id, ...(access ?? []).map((a) => a.company_id), ...coverageCompanyIds])
+    new Set([employee.company_id, ...cachedAccess.companyAccessIds, ...cachedAccess.coverageCompanyIds])
   );
-  const storeIds = Array.from(new Set([...activeStoreAccess.map((a) => a.store_id), ...coverageStoreIds]));
+  const storeIds = Array.from(
+    new Set([...activeStoreAccess.map((a) => a.store_id), ...cachedAccess.coverageStoreIds])
+  );
 
   const cookieStore = await cookies();
   const requested = cookieStore.get(CURRENT_COMPANY_COOKIE)?.value;
@@ -223,8 +298,8 @@ export const getAuthedEmployee = cache(async (): Promise<AuthedEmployee> => {
     name: employee.name,
     photoUrl: employee.photo_url,
     roleId: employee.role_id,
-    roleName: role?.name ?? "",
-    capabilities: (caps ?? []).map((c) => c.capability_code),
+    roleName: cachedAccess.roleName,
+    capabilities: cachedAccess.capabilities,
   };
 });
 

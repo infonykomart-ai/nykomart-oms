@@ -2,8 +2,9 @@
 
 // Header notification center: stored notifications (messages, tasks, task
 // updates, pending reminders) + the existing staff alerts, with Open / Mark
-// Read / Mark All Read / View All. Polls /api/notifications so the bell stays
-// current even when the desktop app is not running.
+// Read / Mark All Read / View All. Polls /api/notifications every 30s (only
+// while the tab is visible) so the bell stays current even when the desktop
+// app is not running.
 import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import type { NotificationItem } from "@/components/notification-bell";
@@ -76,6 +77,9 @@ export function NotificationCenter({
   useEffect(() => {
     let cancelled = false;
     async function refresh() {
+      // 2026-12-24 (load) — skip the request while the tab is hidden, so
+      // background tabs stop hitting Supabase every few seconds.
+      if (document.visibilityState === "hidden") return;
       try {
         const res = await fetch("/api/notifications", { cache: "no-store" });
         if (!res.ok) return;
@@ -87,10 +91,17 @@ export function NotificationCenter({
         // Keep the last snapshot while offline.
       }
     }
-    const timer = setInterval(refresh, 15_000);
+    // 2026-12-24 (load) — 15s -> 30s, and refresh right away when the tab
+    // becomes visible again so the bell is still current on return.
+    const timer = setInterval(refresh, 30_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelled = true;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 

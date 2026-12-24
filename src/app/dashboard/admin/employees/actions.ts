@@ -8,7 +8,7 @@
 // actual auth.users login alongside the employees row, exactly like
 // db/2026-08-05-employee-setup.sql did by hand for the first 15 real
 // employees.
-import { requireCapability } from "@/lib/auth/require-capability";
+import { requireCapability, revalidateAuthAccess } from "@/lib/auth/require-capability";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { tolerateMissingColumn } from "@/lib/db/missing-column";
 import { logAudit } from "@/lib/audit/log-audit";
@@ -154,6 +154,7 @@ export async function changeEmployeeRole(employeeId: string, newRoleId: string):
     changes: { role_id: { from: target.role_id, to: newRoleId } },
   });
 
+  revalidateAuthAccess();
   revalidatePath("/dashboard/admin/employees");
   return { error: null };
 }
@@ -290,6 +291,7 @@ export async function createEmployee(_prev: EmployeeFormState, formData: FormDat
       .insert(storeIds.map((store_id) => ({ employee_id: employee.id, store_id })));
   }
 
+  revalidateAuthAccess();
   revalidatePath("/dashboard/admin/employees");
   return { error: null, success: { email } };
 }
@@ -304,6 +306,7 @@ export async function setEmployeeActive(employeeId: string, active: boolean): Pr
   const { error } = await supabase.from("employees").update({ active }).eq("id", employeeId);
   if (error) return { error: error.message, success: false };
 
+  revalidateAuthAccess();
   revalidatePath("/dashboard/admin/employees");
   return { error: null, success: true };
 }
@@ -532,6 +535,7 @@ export async function deleteEmployee(employeeId: string): Promise<SimpleActionSt
     changes: { deleted: { email: target.email } },
   });
 
+  revalidateAuthAccess();
   revalidatePath("/dashboard/admin/employees");
   revalidatePath("/dashboard/admin/employees/org-chart");
   revalidatePath("/dashboard", "layout");
@@ -747,6 +751,7 @@ export async function updateEmployeeDetails(_prev: EmployeeDetailsFormState, for
   // reload happens to flush it.
   revalidatePath("/dashboard", "layout");
   revalidatePath("/dashboard/messages");
+  revalidateAuthAccess();
   return { error: null, success: true };
 }
 
@@ -860,6 +865,7 @@ export async function updateEmployeeStoreAccess(_prev: SimpleActionState, formDa
     }
   }
 
+  revalidateAuthAccess();
   revalidatePath("/dashboard/admin/employees");
   revalidatePath("/dashboard/ad-spend");
   return { error: null, success: true };
