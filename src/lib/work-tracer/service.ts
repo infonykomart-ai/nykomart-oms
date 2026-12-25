@@ -84,12 +84,44 @@ export type RebuildResult = {
   error?: string;
 };
 
+// 2026-12-25 (load) — the desktop agent syncs every 60s and used to rebuild
+// the whole day's work blocks on EVERY sync (up to 5000 events + 5000
+// intervals + SKU catalogue reads + a write per block). That was the largest
+// source of Supabase egress and log ingestion. Automatic callers now pass a
+// throttle so one employee+day is rebuilt at most once per interval.
+// The map lives in memory, so on serverless it is per server instance: the
+// real guarantee is "not more than once per minute per employee+day", and on
+// a warm instance it is once per 10 minutes.
+const lastRebuildAtMs = new Map<string, number>();
+export const WORK_BLOCK_REBUILD_INTERVAL_MS = 10 * 60 * 1000;
+
 /**
  * Rebuilds unified work blocks for one employee and IST date from stored
  * desktop events + intervals. Idempotent: block keys are stable per day, child
  * rows are replaced, employee decisions (confirmed/corrected) are preserved.
  */
-export async function rebuildWorkBlocksForDay(employeeId: string, companyId: string, date: string): Promise<RebuildResult> {
+export async function rebuildWorkBlocksForDay(
+  employeeId: string,
+  companyId: string,
+  date: string,
+  options?: { throttleMs?: number }
+): Promise<RebuildResult> {
+  const throttleMs = options?.throttleMs ?? 0;
+  const throttleKey = `${employeeId}:${date}`;
+  if (throttleMs > 0) {
+    const last = lastRebuildAtMs.get(throttleKey) ?? 0;
+    if (Date.now() - last < throttleMs) return { ok: true, blocks: [] };
+  }
+  // Mark before the work starts so two overlapping syncs cannot both run it.
+  // Manual (unthrottled) rebuilds record it too, so a desktop sync right after
+  // a page-open rebuild does not repeat the same work.
+  lastRebuildAtMs.set(throttleKey, Date.now());
+  if (lastRebuildAtMs.size > 2000) {
+    const cutoff = Date.now() - Math.max(throttleMs, WORK_BLOCK_REBUILD_INTERVAL_MS);
+    for (const [k, at] of lastRebuildAtMs) {
+      if (at < cutoff) lastRebuildAtMs.delete(k);
+    }
+  }
   try {
     const supabase = createServiceRoleClientUnchecked();
     const { startMs, endMs } = istDayBounds(date);

@@ -6,6 +6,7 @@ import { createOrdersListFilter, type OrdersSearchParams } from "@/lib/orders/li
 import type { Database } from "@/types/database";
 import { OrderPrintSheet } from "../[id]/order-view";
 import { PrintArea, PrintButton } from "@/components/print-view";
+import { isMissingSchemaPiece } from "@/lib/db/missing-column";
 
 // 2026-08-26 — "ORDER SHEET JO BANI HAI USME EK SECTION VIEW KA OPTION HAI
 // LEKIN PO SELECT KA OPTION NAHI HAI KISI PO KA JO EK SE JYADA SELECT KAR
@@ -39,35 +40,57 @@ export default async function OrdersPrintPage({
   if (!printAll && !requestedIds.length) notFound();
 
   const supabase = await createClient();
-  // 2026-11-02 — "*" so the printed sheet can show a Stair Rug's sets/area
-  // without this query failing while db/2026-11-02-stair-rug-set-quantity.sql
-  // is still pending (same reasoning as the detail loader and Orders hub).
   // 2026-12-24 — `?all=1` prints every order matching the Orders hub's
   // current filters (not only the selected ids / visible page); reads in
   // 500-row chunks so PostgREST's row ceiling cannot cut the list short.
+  // 2026-12-25 (load) — only the columns the printed sheet reads. This used to
+  // be select("*"), which sent every column of every matched order (all ~50)
+  // over the wire; on a large print-all that was gigabytes of egress and logs.
+  // The Stair Rug set columns are optional migrations, so if the database does
+  // not have them yet (db/2026-11-02-stair-rug-set-quantity.sql), the same
+  // read retries without them.
   type PrintedOrder = Database["public"]["Tables"]["orders"]["Row"];
+  const PRINT_BASE_COLUMNS =
+    "id, company_id, store_id, item_category_id, invoice_id, vendor_party_id, ref_no, ref_no_base, status, shipment_status, marketplace_order_no, order_date, po_date, delivery_date, dispatch_date, estimated_dispatch_date, buyer_name_address, contact_no, email_id, address_type, destination_country, buyer_address1, buyer_address2, buyer_address3, buyer_city, buyer_state, buyer_postal_code, sku_label, size_label, qty, colour, photo_type, photo_url, photo_urls, order_currency, order_value_original, order_value_usd, order_value_inr, exchange_rate_source, remark, entry_timestamp";
+  const PRINT_ORDER_COLUMNS = `${PRINT_BASE_COLUMNS}, sets_count, pieces_per_set, dimension_length, dimension_width, dimension_unit`;
+  type ReadError = { code?: string | null; message?: string | null; details?: string | null } | null;
   async function fetchOrders(): Promise<PrintedOrder[] | null> {
     if (!printAll) {
-      const { data } = await supabase.from("orders").select("*").in("id", requestedIds);
-      return (data ?? []) as PrintedOrder[];
+      for (const columns of [PRINT_ORDER_COLUMNS, PRINT_BASE_COLUMNS]) {
+        const { data, error } = (await supabase
+          .from("orders")
+          .select(columns)
+          .in("id", requestedIds)) as unknown as { data: PrintedOrder[] | null; error: ReadError };
+        if (!error) return data ?? [];
+        if (!isMissingSchemaPiece(error)) return [];
+      }
+      return [];
     }
     const filter = await createOrdersListFilter(supabase as never, employee, sp);
-    const rows: Record<string, unknown>[] = [];
     const CHUNK = 500;
-    for (let from = 0; ; from += CHUNK) {
-      let query = supabase
-        .from("orders")
-        .select("*") as never as Parameters<typeof filter.apply>[0] & {
-        order: (col: string, opts: { ascending: boolean }) => typeof query;
-        range: (a: number, b: number) => Promise<{ data: unknown[] | null }>;
-      };
-      query = filter.apply(query) as typeof query;
-      const { data } = await query.order("entry_timestamp", { ascending: false }).range(from, from + CHUNK - 1);
-      const batch = (data ?? []) as Record<string, unknown>[];
-      rows.push(...batch);
-      if (batch.length < CHUNK) break;
+    async function fetchAll(columns: string): Promise<{ rows: PrintedOrder[] | null; error: ReadError }> {
+      const rows: Record<string, unknown>[] = [];
+      for (let from = 0; ; from += CHUNK) {
+        let query = supabase
+          .from("orders")
+          .select(columns) as never as Parameters<typeof filter.apply>[0] & {
+          order: (col: string, opts: { ascending: boolean }) => typeof query;
+          range: (a: number, b: number) => Promise<{ data: unknown[] | null; error: ReadError }>;
+        };
+        query = filter.apply(query) as typeof query;
+        const { data, error } = await query.order("entry_timestamp", { ascending: false }).range(from, from + CHUNK - 1);
+        if (error) return { rows: null, error };
+        const batch = (data ?? []) as Record<string, unknown>[];
+        rows.push(...batch);
+        if (batch.length < CHUNK) break;
+      }
+      return { rows: rows as unknown as PrintedOrder[], error: null };
     }
-    return rows as unknown as PrintedOrder[];
+    const withStair = await fetchAll(PRINT_ORDER_COLUMNS);
+    if (!withStair.error) return withStair.rows;
+    if (!isMissingSchemaPiece(withStair.error)) return [];
+    const fallback = await fetchAll(PRINT_BASE_COLUMNS);
+    return fallback.rows;
   }
   const rawOrders = (await fetchOrders()) ?? [];
   const accessible = rawOrders.filter((o) => employee.companyIds.includes(o.company_id));

@@ -4,7 +4,7 @@ import { authenticateDevice } from "@/lib/desktop-tracker/auth";
 import { jsonError, readJsonBody } from "@/lib/desktop-tracker/http";
 import { ingestEvents, markSyncState } from "@/lib/desktop-tracker/service";
 import { MAX_BATCH_EVENTS } from "@/lib/desktop-tracker/types";
-import { rebuildWorkBlocksForDay } from "@/lib/work-tracer/service";
+import { rebuildWorkBlocksForDay, WORK_BLOCK_REBUILD_INTERVAL_MS } from "@/lib/work-tracer/service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,7 +27,9 @@ export async function POST(request: Request) {
   try {
     const result = await ingestEvents(auth.device, events);
     for (const date of result.affectedDates) {
-      await rebuildWorkBlocksForDay(auth.device.employeeId, auth.device.companyId, date).catch((error) =>
+      await rebuildWorkBlocksForDay(auth.device.employeeId, auth.device.companyId, date, {
+        throttleMs: WORK_BLOCK_REBUILD_INTERVAL_MS,
+      }).catch((error) =>
         console.error("[desktop] work block rebuild failed:", error)
       );
     }

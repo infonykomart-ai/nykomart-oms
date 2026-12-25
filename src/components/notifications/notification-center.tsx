@@ -2,9 +2,10 @@
 
 // Header notification center: stored notifications (messages, tasks, task
 // updates, pending reminders) + the existing staff alerts, with Open / Mark
-// Read / Mark All Read / View All. Polls /api/notifications every 30s (only
+// Read / Mark All Read / View All. Polls /api/notifications every 120s (only
 // while the tab is visible) so the bell stays current even when the desktop
-// app is not running.
+// app is not running. 2026-12-25 — was 30s; each poll reads 100 notifications
+// plus settings, which added to Supabase egress and log ingestion.
 import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import type { NotificationItem } from "@/components/notification-bell";
@@ -93,7 +94,8 @@ export function NotificationCenter({
     }
     // 2026-12-24 (load) — 15s -> 30s, and refresh right away when the tab
     // becomes visible again so the bell is still current on return.
-    const timer = setInterval(refresh, 30_000);
+    // 2026-12-25 — 30s -> 120s to cut Supabase egress and log ingestion.
+    const timer = setInterval(refresh, 120_000);
     const onVisibility = () => {
       if (document.visibilityState === "visible") void refresh();
     };

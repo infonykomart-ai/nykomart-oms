@@ -29,6 +29,9 @@
 // WHOLE page on the server, and four screens left open all day at 15s was a
 // large share of the free plan's Fluid Active CPU limit. One minute still
 // reads as "near-live" for a work queue.
+// 2026-12-25 — 300s (5 min): every tick also re-renders the dashboard layout
+// (about 15 Supabase queries), so 60s across four screens was a large share
+// of Supabase egress and log ingestion.
 //
 // `enabled` (default true) — pass `false` to pause entirely without
 // unmounting, e.g. Courier Booking mounts this INSIDE its client-side tab
@@ -50,7 +53,7 @@ function isEditingRightNow(): boolean {
   return false;
 }
 
-export function AutoRefresh({ intervalMs = 60000, enabled = true }: { intervalMs?: number; enabled?: boolean }) {
+export function AutoRefresh({ intervalMs = 300000, enabled = true }: { intervalMs?: number; enabled?: boolean }) {
   // `useRouter()`'s returned object is stable across renders in the Next.js
   // App Router (it doesn't change identity), so it's safe to use directly
   // inside the effect below without a ref — no "update a ref during

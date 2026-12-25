@@ -668,7 +668,7 @@ export default async function ReturnsPage({
           while the tab is visible, and deliberately does nothing while
           focus is inside any input (so a half-typed column filter is never
           blown away). See src/components/auto-refresh.tsx. */}
-      <AutoRefresh intervalMs={60000} />
+      <AutoRefresh intervalMs={300000} />
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900">Returns &amp; Refunds</h1>
