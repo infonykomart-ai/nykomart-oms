@@ -4,6 +4,7 @@ import { useActionState, useState, useTransition } from "react";
 import { formatIST } from "@/lib/format-ist";
 import {
   retryWhatsAppMessageAction,
+  saveCompanyGroupAction,
   saveWhatsAppSettingsAction,
   testWhatsAppConnectionAction,
   testWhatsAppGroupAction,
@@ -52,6 +53,53 @@ const STATUS_PILL: Record<string, string> = {
   skipped: "bg-slate-100 text-slate-600",
 };
 
+/**
+ * Group-id form for one company. Own component so its useActionState result
+ * belongs to one company and does not leak onto the next one on switch.
+ */
+function CompanyGroupForm({
+  companyId,
+  companyName,
+  ownGroupId,
+}: {
+  companyId: string;
+  companyName: string;
+  ownGroupId: string;
+}) {
+  const [state, action, pending] = useActionState(saveCompanyGroupAction, initialState);
+  return (
+    <form action={action} className="mt-2 space-y-1.5">
+      <input type="hidden" name="company_id" value={companyId} />
+      <label className={`${labelClass} text-current opacity-80`} htmlFor="whapi_group_id">
+        WhatsApp group id for {companyName}
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          id="whapi_group_id"
+          name="whapi_group_id"
+          defaultValue={ownGroupId}
+          placeholder="120363405229833854@g.us"
+          spellCheck={false}
+          autoComplete="off"
+          className={`${inputClass} max-w-sm`}
+        />
+        <button
+          type="submit"
+          disabled={pending}
+          className="rounded-lg bg-amber-500 px-3 py-1.5 font-semibold text-white hover:bg-amber-600 disabled:opacity-50"
+        >
+          {pending ? "Saving…" : "Save group id"}
+        </button>
+      </div>
+      <p className="text-[11px] opacity-70">
+        Leave empty and save to clear it. After saving, use “Send test message to group” to check it.
+      </p>
+      {state.error && <p className="font-medium text-red-700">{state.error}</p>}
+      {state.success && <p className="font-medium text-green-800">{state.detail ?? "Group id saved."}</p>}
+    </form>
+  );
+}
+
 export function WhatsAppSettingsClient({
   companies,
   settings,
@@ -62,6 +110,8 @@ export function WhatsAppSettingsClient({
   companies: {
     id: string;
     name: string;
+    /** This company's own companies.whapi_group_id (empty when unset). */
+    ownGroupId: string;
     /** Where the status messages actually go — resolved server-side. */
     group: { source: "company" | "env" | "none"; masked: string };
   }[];
@@ -177,7 +227,7 @@ export function WhatsAppSettingsClient({
               <>
                 <p className="font-semibold">No order group set — automatic messages are skipped.</p>
                 <p className="mt-0.5">
-                  Set <code>companies.whapi_group_id</code> for {selectedCompany?.name} (or the deployment&apos;s{" "}
+                  Set the group id below for {selectedCompany?.name} (or the deployment&apos;s{" "}
                   <code>WHAPI_GROUP_ID</code>). Nothing is sent to the customer&apos;s number instead.
                 </p>
               </>
@@ -216,6 +266,14 @@ export function WhatsAppSettingsClient({
                 )}
               </div>
             )}
+            {/* keyed by company so switching company resets the form and
+                clears the previous company's save message. */}
+            <CompanyGroupForm
+              key={companyId}
+              companyId={companyId}
+              companyName={selectedCompany?.name ?? ""}
+              ownGroupId={selectedCompany?.ownGroupId ?? ""}
+            />
           </div>
         )}
 

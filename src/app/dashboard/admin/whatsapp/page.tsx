@@ -46,6 +46,7 @@ export default async function WhatsAppSettingsPage() {
     return {
       id: c.id,
       name: c.name,
+      ownGroupId: ownGroup,
       group: {
         source: ownGroup ? ("company" as const) : envGroupId ? ("env" as const) : ("none" as const),
         // Only the tail is shown: enough to tell two groups apart, not a

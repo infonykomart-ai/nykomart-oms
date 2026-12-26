@@ -96,6 +96,69 @@ export async function saveWhatsAppSettingsAction(
   return { error: null, success: true, detail: "Settings saved." };
 }
 
+/**
+ * Set or clear one company's own WhatsApp order group id
+ * (companies.whapi_group_id). Empty value clears it, so the company falls back
+ * to the deployment WHAPI_GROUP_ID again. Whapi group ids look like
+ * "120363405229833854@g.us"; anything else is rejected before saving.
+ */
+export async function saveCompanyGroupAction(
+  _prev: WhatsAppSettingsState,
+  formData: FormData
+): Promise<WhatsAppSettingsState> {
+  const employee = await requireCapability("employee_admin");
+  const supabase = createServiceRoleClient();
+
+  const companyId = text(formData, "company_id");
+  if (!employee.companyIds.includes(companyId)) {
+    return { error: "You do not have access to this company.", success: false };
+  }
+
+  const raw = text(formData, "whapi_group_id");
+  let value: string | null = null;
+  if (raw) {
+    if (raw.length > 120 || !/^\d[\d-]*@g\.us$/i.test(raw)) {
+      return {
+        error: "Group id format looks wrong. Example: 120363405229833854@g.us",
+        success: false,
+      };
+    }
+    value = raw.toLowerCase();
+  }
+
+  const { data: before } = await supabase
+    .from("companies")
+    .select("whapi_group_id")
+    .eq("id", companyId)
+    .maybeSingle();
+  const beforeTail = ((before?.whapi_group_id as string | null) ?? "").trim().slice(-4);
+
+  const { error } = await supabase.from("companies").update({ whapi_group_id: value }).eq("id", companyId);
+  if (error) return { error: `Could not save: ${error.message}`, success: false };
+
+  const afterTail = value ? value.slice(-4) : "";
+  await logAudit(supabase, {
+    companyId,
+    employeeId: employee.id,
+    employeeName: employee.name,
+    action: "whatsapp.company_group_updated",
+    entityType: "companies",
+    entityId: companyId,
+    entityLabel: value ? `order group ••••${afterTail}` : "order group cleared",
+    changes: {
+      before: beforeTail ? `••••${beforeTail}` : null,
+      after: afterTail ? `••••${afterTail}` : null,
+    },
+  });
+
+  revalidatePath(PATH);
+  return {
+    error: null,
+    success: true,
+    detail: value ? "Group id saved." : "Group id cleared — the deployment default is used again.",
+  };
+}
+
 /** "Test connection" — does the configured provider answer? */
 export async function testWhatsAppConnectionAction(): Promise<WhatsAppSettingsState> {
   await requireCapability("employee_admin");
@@ -127,7 +190,7 @@ export async function testWhatsAppGroupAction(companyId: string): Promise<WhatsA
   const groupId = await resolveOrderWhatsappGroupId(supabase, companyId);
   if (!groupId) {
     return {
-      error: "No order group is set for this company — set companies.whapi_group_id or WHAPI_GROUP_ID.",
+      error: "No order group is set for this company — set the group id below or WHAPI_GROUP_ID.",
       success: false,
     };
   }
