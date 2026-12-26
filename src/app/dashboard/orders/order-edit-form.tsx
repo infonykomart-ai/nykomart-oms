@@ -19,6 +19,8 @@ const labelClass = "mb-1 block text-xs font-medium text-slate-500";
 export type EditableOrder = {
   id: string;
   ref_no: string;
+  company_id: string;
+  store_id: string | null;
   order_date: string;
   status: string;
   dispatch_date: string | null;
@@ -89,22 +91,41 @@ export type EditableOrder = {
 // mechanism in ../new/actions.ts.
 export function OrderEditForm({
   order,
+  companies,
   itemCategories,
   sizes,
   currencies,
   parties,
+  stores,
   statuses,
   onDone,
 }: {
   order: EditableOrder;
+  companies: { id: string; name: string }[];
   itemCategories: { id: string; name: string }[];
   sizes: { id: string; label: string }[];
   currencies: { code: string; name: string }[];
   parties: { id: string; name: string }[];
+  stores: { id: string; name: string; company_id: string }[];
   statuses: string[];
   onDone: () => void;
 }) {
   const [state, formAction, pending] = useActionState(updateOrder, initialState);
+  // Company and Store were missing from this form, so a wrong store/company
+  // meant deleting and re-entering the whole order. Store belongs to a
+  // company, so the store list follows the selected company.
+  const [companyId, setCompanyId] = useState(order.company_id);
+  const [storeId, setStoreId] = useState(order.store_id ?? "");
+  const companyStores = stores.filter((s) => s.company_id === companyId);
+  function handleCompanyChange(next: string) {
+    setCompanyId(next);
+    if (!stores.some((s) => s.id === storeId && s.company_id === next)) setStoreId("");
+  }
+  function handleStoreChange(next: string) {
+    setStoreId(next);
+    const store = stores.find((s) => s.id === next);
+    if (store && store.company_id !== companyId) setCompanyId(store.company_id);
+  }
   // 2026-11-02 — same react-to-category pattern as the new-order form: only a
   // Stair Rug swaps the Quantity box for the set-based fields; every other
   // category keeps the ordinary quantity input untouched.
@@ -248,6 +269,43 @@ export function OrderEditForm({
       {state.error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{state.error}</p>}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div>
+          <label className={labelClass} htmlFor={`company_id-${order.id}`}>Company</label>
+          <select
+            id={`company_id-${order.id}`}
+            name="company_id"
+            value={companyId}
+            onChange={(e) => handleCompanyChange(e.target.value)}
+            required
+            className={inputClass}
+          >
+            {companies.length > 0
+              ? companies.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))
+              : <option value={order.company_id}>{order.company_id}</option>}
+          </select>
+        </div>
+        <div>
+          <label className={labelClass} htmlFor={`store_id-${order.id}`}>Store *</label>
+          <select
+            id={`store_id-${order.id}`}
+            name="store_id"
+            value={storeId}
+            onChange={(e) => handleStoreChange(e.target.value)}
+            required
+            className={inputClass}
+          >
+            <option value="" disabled>Select store</option>
+            {companyStores.map((s) => (
+              <option key={s.id} value={s.id}>{s.name}</option>
+            ))}
+          </select>
+        </div>
+        <p className="col-span-2 text-[11px] text-slate-400 sm:col-span-4">
+          Changing Company / Store updates this order. An invoice or bill that is already generated keeps its old
+          company/store.
+        </p>
         <div>
           <label className={labelClass} htmlFor={`status-${order.id}`}>Status</label>
           <select id={`status-${order.id}`} name="status" defaultValue={order.status} className={inputClass}>

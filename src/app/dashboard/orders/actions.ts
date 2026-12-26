@@ -120,6 +120,42 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
     return { error: "This order was not found, or you don't have access to this company.", success: false };
   }
 
+  // Company and Store can be corrected after entry (a wrong store/company used
+  // to force deleting and re-entering the order). A store always belongs to a
+  // company, so both are validated together. Old rows that do not submit these
+  // fields keep their current values.
+  const requestedCompanyId = str(formData, "company_id") || existing.company_id;
+  const requestedStoreId = str(formData, "store_id") || existing.store_id || "";
+  if (!employee.companyIds.includes(requestedCompanyId)) {
+    return { error: "You don't have access to the selected company.", success: false };
+  }
+  const { data: selectedStore } = await supabase
+    .from("stores")
+    .select("id, company_id")
+    .eq("id", requestedStoreId)
+    .maybeSingle();
+  if (!selectedStore || selectedStore.company_id !== requestedCompanyId) {
+    return { error: "Please select a valid store for the selected company.", success: false };
+  }
+  if (requestedCompanyId !== existing.company_id) {
+    // UNIQUE (company_id, ref_no) — refuse the move instead of letting the
+    // database reject the whole save with a raw constraint error.
+    const { data: clash } = await supabase
+      .from("orders")
+      .select("id")
+      .eq("company_id", requestedCompanyId)
+      .eq("ref_no", existing.ref_no)
+      .neq("id", orderId)
+      .limit(1)
+      .maybeSingle();
+    if (clash) {
+      return {
+        error: `Order number ${existing.ref_no} is already used in the selected company.`,
+        success: false,
+      };
+    }
+  }
+
   const itemCategoryId = str(formData, "item_category_id");
   const qty = Number(str(formData, "qty"));
   const orderCurrency = str(formData, "order_currency") || "USD";
@@ -186,6 +222,8 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
   });
 
   const orderPayload = {
+      company_id: requestedCompanyId,
+      store_id: requestedStoreId,
       order_date: orderDate,
       status: nextStatus as never,
       dispatch_date: strOrNull(formData, "dispatch_date"),
@@ -206,7 +244,9 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
       buyer_country: buyerCountry,
       contact_no: strOrNull(formData, "contact_no"),
       email_id: strOrNull(formData, "email_id"),
-      tax_id: strOrNull(formData, "tax_id"),
+      // No Tax ID input on the edit form — keep the saved value instead of
+      // clearing it on every save.
+      tax_id: strOrNull(formData, "tax_id") ?? existing.tax_id ?? null,
       address_type: (str(formData, "address_type") || "Residential") as "Residential" | "Commercial",
       // 2026-08-11 additions — see db/2026-08-11-order-tax-destination-fields.sql
       vat_number: strOrNull(formData, "vat_number"),
@@ -217,7 +257,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
       // db/2026-09-08-order-address-fields-and-vendor-assignments.sql.
       buyer_address1: strOrNull(formData, "buyer_address1"),
       buyer_address2: strOrNull(formData, "buyer_address2"),
-      buyer_address3: strOrNull(formData, "buyer_address3"),
+      buyer_address3: strOrNull(formData, "buyer_address3") ?? existing.buyer_address3 ?? null,
       buyer_city: strOrNull(formData, "buyer_city"),
       buyer_state: strOrNull(formData, "buyer_state"),
       buyer_postal_code: strOrNull(formData, "buyer_postal_code"),
@@ -243,7 +283,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
   // 2026-12-04e — auto-create a Daily Work Report draft for the order update activity
   // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable
   const logDate = todayIST();
-  await autoCreateDailyWorkLog(supabase, existing.company_id, employee.id, "Order Update", `Order updated: ${existing.ref_no}`, logDate);
+  await autoCreateDailyWorkLog(supabase, requestedCompanyId, employee.id, "Order Update", `Order updated: ${existing.ref_no}`, logDate);
 
   // 2026-11-22b — Phase 3. orders.photo_urls stays authoritative; this
   // mirrors its close-up entries into order_attachments so every reader has
@@ -265,7 +305,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
     try {
       if (nextStatus === "Confirmed" && qty > 0) {
         await reserveOrderStockOnConfirm(inventoryDb, {
-          companyId: existing.company_id,
+          companyId: requestedCompanyId,
           orderId,
           orderRef: existing.ref_no,
           itemCategoryId,
@@ -287,7 +327,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
       // itself stays saved. Still, the reservation is now out of step with the
       // status, so record it instead of swallowing it (audit 3.8).
       await logEntryError(supabase, {
-        companyId: existing.company_id,
+        companyId: requestedCompanyId,
         source: "system",
         reason: `Inventory could not follow the status change to ${nextStatus}: ${error instanceof Error ? error.message : String(error)}`,
         referenceType: "order",
@@ -339,7 +379,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
         order: {
           id: orderId,
           ref_no: existing.ref_no,
-          company_id: existing.company_id,
+          company_id: requestedCompanyId,
           photo_url: savedPhotoUrl,
           photo_urls: savedPhotoUrls,
           status: nextStatus || existing.status,
@@ -359,7 +399,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
       // migration is applied) is where a failure is visible and retryable;
       // this entry covers a crash before that row was written.
       await logEntryError(supabase, {
-        companyId: existing.company_id,
+        companyId: requestedCompanyId,
         source: "system",
         reason: `Reference-photo WhatsApp message failed after the order save: ${error instanceof Error ? error.message : String(error)}`,
         referenceType: "order",

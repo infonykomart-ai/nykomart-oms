@@ -91,7 +91,7 @@ export default async function OrdersPage({
     // `stores` table) was there in the schema the whole time, just never
     // wired into this particular table. Fetched here, passed down, and the
     // column now looks it up by the order's own store_id.
-    supabase.from("stores").select("id, name").in("company_id", employee.companyIds).order("name"),
+    supabase.from("stores").select("id, name, company_id").in("company_id", employee.companyIds).order("name"),
   ]);
 
   const requestedPage = typeof sp.page === "string" && /^\d+$/.test(sp.page) ? Math.max(1, Number(sp.page)) : 1;
@@ -533,6 +533,7 @@ export default async function OrdersPage({
         sizes={sizes ?? []}
         currencies={currencies ?? []}
         parties={parties ?? []}
+        companies={companies ?? []}
         stores={stores ?? []}
         canManageOrders={canManageOrders}
         canInvoice={canInvoice}

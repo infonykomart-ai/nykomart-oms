@@ -41,19 +41,10 @@ export type OrderListRefund = {
   duty: number;
 };
 
-// company_id isn't part of EditableOrder (that type is shared with the Edit
-// form, which never needs to change an order's company) but it IS selected
-// by page.tsx's orders query.
-//
-// 2026-09-18 (round 10) — store_id added the same way, for the SAME
-// "Store Name" column: it used to read companyName.get(o.company_id) —
-// literally the company, identical on every row — because store_id was
-// never selected on this page at all. Now it reads the order's real
-// marketplace/store (Amazon Arts of Jaipur, Etsy Arts of Jaipur, etc.) via
-// this field.
+// company_id and store_id now live on EditableOrder because the Edit form can
+// change them (wrong store/company used to force deleting and re-entering the
+// order). They are still selected by page.tsx's orders query.
 type OrderRow = EditableOrder & {
-  company_id: string;
-  store_id: string;
   /** 2026-12-12 — the shared PO number of a buyer batch (see po-number.ts). */
   ref_no_base: string | null;
   whatsapp_sent_at: string | null;
@@ -198,6 +189,7 @@ export function OrderListTable({
   sizes,
   currencies,
   parties,
+  companies,
   stores,
   statuses,
   todayStr,
@@ -229,7 +221,8 @@ export function OrderListTable({
   sizes: { id: string; label: string }[];
   currencies: { code: string; name: string }[];
   parties: { id: string; name: string }[];
-  stores: { id: string; name: string }[];
+  companies: { id: string; name: string }[];
+  stores: { id: string; name: string; company_id: string }[];
   statuses: string[];
   todayStr: string;
   // Purchased-from vendor, Purchase Bill entry, delivered status, tracking
@@ -414,8 +407,8 @@ export function OrderListTable({
       // showing the same company name on every row regardless of marketplace.
       // Now reads the order's real store/marketplace (Amazon Arts of Jaipur,
       // Etsy Arts of Jaipur, etc. — see OrderRow's store_id comment above).
-      filterValue: (o) => storeName.get(o.store_id) ?? "",
-      cell: (o) => storeName.get(o.store_id) ?? "—",
+      filterValue: (o) => (o.store_id ? storeName.get(o.store_id) ?? "" : ""),
+      cell: (o) => (o.store_id ? storeName.get(o.store_id) ?? "—" : "—"),
     },
     {
       key: "remark",
@@ -1229,10 +1222,12 @@ export function OrderListTable({
                         >
                           <OrderEditForm
                             order={o}
+                            companies={companies}
                             itemCategories={itemCategories}
                             sizes={sizes}
                             currencies={currencies}
                             parties={parties}
+                            stores={stores}
                             statuses={statuses}
                             onDone={() => setEditingId(null)}
                           />
