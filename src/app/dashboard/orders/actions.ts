@@ -94,11 +94,10 @@ function numOrZero(formData: FormData, key: string): number {
 export type OrderEditState = { error: string | null; success: boolean };
 
 /**
- * Edits a single order row in place. Deliberately does NOT touch ref_no
- * (or which buyer-batch it belongs to) — that's assigned by createOrder's
- * reservation/reuse/suffix logic and re-deriving it mid-edit would be its
- * own can of worms (what happens to sibling suffixes if you re-batch an
- * order into a different buyer's group?). Everything else about the order
+ * Edits a single order row in place. PO/RF/RG No. can be corrected: the form
+ * sends the base only, and a buyer batch keeps its -1/2, -2/2 suffix order
+ * (recomputed for every row of the batch). orders.ref_no_base is a generated
+ * column, so it follows ref_no automatically. Everything else about the order
  * — item, qty, value, buyer contact details, dates, status — is editable.
  */
 export async function updateOrder(_prev: OrderEditState, formData: FormData): Promise<OrderEditState> {
@@ -137,20 +136,83 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
   if (!selectedStore || selectedStore.company_id !== requestedCompanyId) {
     return { error: "Please select a valid store for the selected company.", success: false };
   }
-  if (requestedCompanyId !== existing.company_id) {
-    // UNIQUE (company_id, ref_no) — refuse the move instead of letting the
-    // database reject the whole save with a raw constraint error.
-    const { data: clash } = await supabase
+  // PO/RF/RG No. can be corrected after entry. The form sends the BASE
+  // number only; a buyer batch keeps its -1/2, -2/2 ... suffix, recomputed
+  // here for every row in the batch. A number already in use in the target
+  // company is refused before anything is written.
+  const existingBase = ((existing.ref_no_base as string | null) ?? existing.ref_no ?? "").trim();
+  const refNoFieldPresent = formData.has("ref_no");
+  const requestedBase = refNoFieldPresent ? str(formData, "ref_no") : existing.ref_no;
+  const baseChanged = Boolean(refNoFieldPresent && requestedBase !== existingBase);
+  // Strict checks only when the number is actually changed, so an old order
+  // whose saved number has a space or a suffix-like ending can still be
+  // edited for other fields.
+  if (refNoFieldPresent && baseChanged) {
+    if (!requestedBase) return { error: "PO/RF/RG No. is required.", success: false };
+    if (/\s/.test(requestedBase) || requestedBase.length > 80) {
+      return { error: "PO/RF/RG No. must be one word (no spaces) and max 80 characters.", success: false };
+    }
+    if (/-\d+\s*\/\s*\d+$/.test(requestedBase)) {
+      return {
+        error: "Enter the base PO/RF/RG No. only — the -1/2 batch suffix is added automatically.",
+        success: false,
+      };
+    }
+  }
+  const targetBase = refNoFieldPresent ? (baseChanged ? requestedBase : existingBase) : (existing.ref_no as string);
+  // All rows of the current buyer batch: same company + same ref_no_base.
+  let batchRows: { id: string; entry_timestamp: string | null; ref_no: string }[] = [
+    { id: orderId, entry_timestamp: existing.entry_timestamp ?? null, ref_no: existing.ref_no },
+  ];
+  if (refNoFieldPresent && existingBase) {
+    const { data: rows } = await supabase
       .from("orders")
-      .select("id")
-      .eq("company_id", requestedCompanyId)
-      .eq("ref_no", existing.ref_no)
-      .neq("id", orderId)
-      .limit(1)
-      .maybeSingle();
+      .select("id, entry_timestamp, ref_no")
+      .eq("company_id", existing.company_id)
+      .eq("ref_no_base", existingBase)
+      .order("entry_timestamp", { ascending: true });
+    if (rows && rows.length > 0) {
+      batchRows = rows.map((r) => ({
+        id: r.id as string,
+        entry_timestamp: (r.entry_timestamp as string | null) ?? null,
+        ref_no: r.ref_no as string,
+      }));
+      if (!batchRows.some((r) => r.id === orderId)) {
+        batchRows.push({ id: orderId, entry_timestamp: existing.entry_timestamp ?? null, ref_no: existing.ref_no });
+      }
+      batchRows.sort((a, b) => (a.entry_timestamp ?? "").localeCompare(b.entry_timestamp ?? ""));
+    }
+  }
+  const companyChanged = requestedCompanyId !== existing.company_id;
+  if (companyChanged && batchRows.length > 1) {
+    return {
+      error: `This order is part of a ${batchRows.length}-order batch (${existingBase}). Company cannot be changed here for a batch — change each order separately or contact Admin.`,
+      success: false,
+    };
+  }
+  let resolvedRefNo = existing.ref_no;
+  const batchRefPlan = new Map<string, string>();
+  if (refNoFieldPresent) {
+    const batchCount = batchRows.length;
+    batchRows.forEach((row, index) => {
+      batchRefPlan.set(row.id, batchCount > 1 ? `${targetBase}-${index + 1}/${batchCount}` : targetBase);
+    });
+    resolvedRefNo = batchRefPlan.get(orderId) ?? targetBase;
+  }
+  if (baseChanged || companyChanged) {
+    // UNIQUE (company_id, ref_no) — check the base AND the exact value, and
+    // ignore rows that belong to the batch being renamed.
+    const batchIds = new Set(batchRows.map((r) => r.id));
+    const [{ data: clashBase }, { data: clashNo }] = await Promise.all([
+      supabase.from("orders").select("id").eq("company_id", requestedCompanyId).eq("ref_no_base", targetBase),
+      supabase.from("orders").select("id").eq("company_id", requestedCompanyId).eq("ref_no", targetBase),
+    ]);
+    const clash = [...(clashBase ?? []), ...(clashNo ?? [])].find(
+      (r) => r.id !== orderId && !(baseChanged && batchIds.has(r.id))
+    );
     if (clash) {
       return {
-        error: `Order number ${existing.ref_no} is already used in the selected company.`,
+        error: `Order number ${targetBase} is already used in the selected company.`,
         success: false,
       };
     }
@@ -224,6 +286,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
   const orderPayload = {
       company_id: requestedCompanyId,
       store_id: requestedStoreId,
+      ref_no: resolvedRefNo,
       order_date: orderDate,
       status: nextStatus as never,
       dispatch_date: strOrNull(formData, "dispatch_date"),
@@ -244,9 +307,9 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
       buyer_country: buyerCountry,
       contact_no: strOrNull(formData, "contact_no"),
       email_id: strOrNull(formData, "email_id"),
-      // No Tax ID input on the edit form — keep the saved value instead of
-      // clearing it on every save.
-      tax_id: strOrNull(formData, "tax_id") ?? existing.tax_id ?? null,
+      // A form that does not send these fields keeps the saved value; the
+      // edit form sends them, so a new value (or a cleared box) is saved.
+      tax_id: formData.has("tax_id") ? strOrNull(formData, "tax_id") : existing.tax_id ?? null,
       address_type: (str(formData, "address_type") || "Residential") as "Residential" | "Commercial",
       // 2026-08-11 additions — see db/2026-08-11-order-tax-destination-fields.sql
       vat_number: strOrNull(formData, "vat_number"),
@@ -257,7 +320,9 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
       // db/2026-09-08-order-address-fields-and-vendor-assignments.sql.
       buyer_address1: strOrNull(formData, "buyer_address1"),
       buyer_address2: strOrNull(formData, "buyer_address2"),
-      buyer_address3: strOrNull(formData, "buyer_address3") ?? existing.buyer_address3 ?? null,
+      buyer_address3: formData.has("buyer_address3")
+        ? strOrNull(formData, "buyer_address3")
+        : existing.buyer_address3 ?? null,
       buyer_city: strOrNull(formData, "buyer_city"),
       buyer_state: strOrNull(formData, "buyer_state"),
       buyer_postal_code: strOrNull(formData, "buyer_postal_code"),
@@ -272,18 +337,43 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
       exchange_rate_source: conversion.source,
   };
 
+  // Rename the other rows of the batch first so every suffix uses the new
+  // base together (a new base is verified unused above, so no collision).
+  // On any failure the already-renamed siblings are put back.
+  const siblingUpdates =
+    baseChanged && batchRows.length > 1
+      ? batchRows.filter((row) => row.id !== orderId && batchRefPlan.get(row.id) && row.ref_no !== batchRefPlan.get(row.id))
+      : [];
+  const siblingRollback: { id: string; ref_no: string }[] = [];
+  for (const row of siblingUpdates) {
+    const nextRef = batchRefPlan.get(row.id)!;
+    const { error: sibError } = await supabase.from("orders").update({ ref_no: nextRef }).eq("id", row.id);
+    if (sibError) {
+      for (const done of siblingRollback) {
+        await supabase.from("orders").update({ ref_no: done.ref_no }).eq("id", done.id);
+      }
+      return { error: `Could not update the batch PO/RF/RG No.: ${sibError.message}`, success: false };
+    }
+    siblingRollback.push({ id: row.id, ref_no: row.ref_no });
+  }
+
   const { error } = await tolerateMissingColumns(
     orderPayload,
     ["buyer_address_raw", "address_status"],
     (payload) => supabase.from("orders").update(payload).eq("id", orderId)
   );
 
-    if (error) return { error: error.message, success: false };
+    if (error) {
+      for (const done of siblingRollback) {
+        await supabase.from("orders").update({ ref_no: done.ref_no }).eq("id", done.id);
+      }
+      return { error: error.message, success: false };
+    }
 
   // 2026-12-04e — auto-create a Daily Work Report draft for the order update activity
   // Report remains DRAFT (no submitted_at) so it's editable/manual-submittable
   const logDate = todayIST();
-  await autoCreateDailyWorkLog(supabase, requestedCompanyId, employee.id, "Order Update", `Order updated: ${existing.ref_no}`, logDate);
+  await autoCreateDailyWorkLog(supabase, requestedCompanyId, employee.id, "Order Update", `Order updated: ${resolvedRefNo}`, logDate);
 
   // 2026-11-22b — Phase 3. orders.photo_urls stays authoritative; this
   // mirrors its close-up entries into order_attachments so every reader has
@@ -307,7 +397,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
         await reserveOrderStockOnConfirm(inventoryDb, {
           companyId: requestedCompanyId,
           orderId,
-          orderRef: existing.ref_no,
+          orderRef: resolvedRefNo,
           itemCategoryId,
           skuLabel: strOrNull(formData, "sku_label"),
           sizeLabel: strOrNull(formData, "size_label"),
@@ -332,7 +422,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
         reason: `Inventory could not follow the status change to ${nextStatus}: ${error instanceof Error ? error.message : String(error)}`,
         referenceType: "order",
         referenceId: orderId,
-        referenceLabel: existing.ref_no,
+        referenceLabel: resolvedRefNo,
         raisedByEmployeeId: employee.id,
         raisedByName: employee.name,
       });
@@ -378,7 +468,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
         actorEmployeeId: employee.id,
         order: {
           id: orderId,
-          ref_no: existing.ref_no,
+          ref_no: resolvedRefNo,
           company_id: requestedCompanyId,
           photo_url: savedPhotoUrl,
           photo_urls: savedPhotoUrls,
@@ -404,7 +494,7 @@ export async function updateOrder(_prev: OrderEditState, formData: FormData): Pr
         reason: `Reference-photo WhatsApp message failed after the order save: ${error instanceof Error ? error.message : String(error)}`,
         referenceType: "order",
         referenceId: orderId,
-        referenceLabel: existing.ref_no,
+        referenceLabel: resolvedRefNo,
         raisedByEmployeeId: employee.id,
         raisedByName: employee.name,
       });

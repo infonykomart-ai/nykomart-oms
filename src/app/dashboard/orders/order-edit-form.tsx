@@ -9,6 +9,7 @@ import { isStairRugCategory } from "@/lib/orders/stair-rug";
 import { lookupPostalCode } from "@/lib/postal-lookup";
 import { parseFullAddress, looksLikeFullAddress, type ParsedAddress } from "@/lib/parse-full-address";
 import { assessAddress } from "@/lib/address";
+import { splitPoNumber } from "@/lib/orders/po-number";
 
 const initialState: OrderEditState = { error: null, success: false };
 
@@ -19,6 +20,7 @@ const labelClass = "mb-1 block text-xs font-medium text-slate-500";
 export type EditableOrder = {
   id: string;
   ref_no: string;
+  ref_no_base?: string | null;
   company_id: string;
   store_id: string | null;
   order_date: string;
@@ -114,6 +116,7 @@ export function OrderEditForm({
   // Company and Store were missing from this form, so a wrong store/company
   // meant deleting and re-entering the whole order. Store belongs to a
   // company, so the store list follows the selected company.
+  const poNumber = splitPoNumber(order.ref_no, order.ref_no_base);
   const [companyId, setCompanyId] = useState(order.company_id);
   const [storeId, setStoreId] = useState(order.store_id ?? "");
   const companyStores = stores.filter((s) => s.company_id === companyId);
@@ -269,6 +272,21 @@ export function OrderEditForm({
       {state.error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{state.error}</p>}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div>
+          <label className={labelClass} htmlFor={`ref_no-${order.id}`}>PO/RF/RG No. *</label>
+          <input
+            id={`ref_no-${order.id}`}
+            name="ref_no"
+            defaultValue={poNumber.base}
+            required
+            className={inputClass}
+          />
+          <p className="mt-1 text-[10px] text-slate-400">
+            {poNumber.packageLabel
+              ? `Base only — batch suffix -${poNumber.packageLabel} is added automatically.`
+              : "Base only — a batch suffix (-1/2) is added automatically."}
+          </p>
+        </div>
         <div>
           <label className={labelClass} htmlFor={`company_id-${order.id}`}>Company</label>
           <select
@@ -533,6 +551,10 @@ export function OrderEditForm({
               <label className={labelClass} htmlFor={`buyer_address2-${order.id}`}>Address Line 2</label>
               <input id={`buyer_address2-${order.id}`} name="buyer_address2" defaultValue={order.buyer_address2 ?? ""} className={inputClass} />
             </div>
+            <div className="sm:col-span-2">
+              <label className={labelClass} htmlFor={`buyer_address3-${order.id}`}>Address Line 3</label>
+              <input id={`buyer_address3-${order.id}`} name="buyer_address3" defaultValue={order.buyer_address3 ?? ""} className={inputClass} />
+            </div>
             <div>
               <label className={labelClass} htmlFor={`buyer_city-${order.id}`}>City</label>
               <input
@@ -578,9 +600,14 @@ export function OrderEditForm({
           </select>
         </div>
         {/* 2026-08-11: replaces the old single generic Tax ID field (still
-            in the DB for old orders, just no longer edited here) with 3
-            separate fields so Invoice generation can auto-pull the right
-            one — usually blank, only applicable for UK/EU shipments. */}
+            in the DB for old orders) with 3 separate fields so Invoice
+            generation can auto-pull the right one — usually blank, only
+            applicable for UK/EU shipments. The legacy Tax ID input stays so
+            old orders' value can be corrected or cleared. */}
+        <div>
+          <label className={labelClass} htmlFor={`tax_id-${order.id}`}>Tax ID (legacy)</label>
+          <input id={`tax_id-${order.id}`} name="tax_id" defaultValue={order.tax_id ?? ""} className={inputClass} />
+        </div>
         <div>
           <label className={labelClass} htmlFor={`vat_number-${order.id}`}>VAT Number</label>
           <input id={`vat_number-${order.id}`} name="vat_number" defaultValue={order.vat_number ?? ""} className={inputClass} />
