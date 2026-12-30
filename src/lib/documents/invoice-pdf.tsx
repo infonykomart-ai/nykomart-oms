@@ -16,7 +16,7 @@ import React from "react";
 import { A4Document, A4FactsGrid, A4Note, A4Page, A4Section, A4Signatures, A4Table, type A4Column } from "@/lib/pdf/a4";
 import { renderPdfToBuffer } from "@/lib/pdf/render";
 import { formatMoney, LINES_PER_PAGE, paginateLines } from "./order-document";
-import { itemCostForOrder } from "@/lib/invoices/value-breakdown";
+import { distributeItemCosts, itemCostForOrder } from "@/lib/invoices/value-breakdown";
 
 export type InvoicePdfOrder = {
   ref_no: string;
@@ -95,13 +95,17 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Buffer> 
   const taxable = input.kind === "tax-invoice";
   const title = taxable ? "Tax Invoice" : "Invoice";
 
-  // Same rule as the on-screen item table: CSB-V prices each line at its share
-  // of the invoice value (order value × basis % × 30%); with no basis saved the
-  // line shows the order's own value, exactly as the screen does.
-  const amountOf = (order: InvoicePdfOrder): number => {
-    const value = Number(order.order_value_original || 0);
-    return percent != null ? itemCostForOrder(value, percent) : Math.round(value * 100) / 100;
-  };
+  // Same rule as the on-screen item table: the saved COST figure is spread
+  // over the rows in proportion to each order's value (manual COST edits
+  // included), so the rows add up to COST. With no COST saved, CSB-V uses
+  // order value × basis % × 30%; with no basis either, the order's own value.
+  const orderValues = orders.map((o) => Number(o.order_value_original || 0));
+  const savedCost =
+    invoice.item_cost_total != null && Number.isFinite(Number(invoice.item_cost_total)) ? Number(invoice.item_cost_total) : null;
+  const itemAmounts =
+    savedCost != null
+      ? distributeItemCosts(orderValues, savedCost)
+      : orders.map((_, idx) => (percent != null ? itemCostForOrder(orderValues[idx], percent) : Math.round(orderValues[idx] * 100) / 100));
 
   const columns: A4Column[] = [
     { label: "#", width: 20 },
@@ -220,7 +224,7 @@ export async function renderInvoicePdf(input: InvoicePdfInput): Promise<Buffer> 
           <A4Table
             columns={columns}
             rows={chunk.map((order, index) => {
-              const amount = amountOf(order);
+              const amount = itemAmounts[startIndex + index] ?? 0;
               // Same derivation as the on-screen sheet: Rate = line value / qty,
               // so Rate × Qty always equals Amount without breaking the
               // formula total.

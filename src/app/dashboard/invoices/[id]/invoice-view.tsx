@@ -6,7 +6,7 @@ import { PrintArea } from "@/components/print-view";
 import { updateInvoiceFields, deleteInvoice, refreshInvoiceTotals, attachPendingPoOrders } from "../actions";
 import { UploadToFedexButton } from "./upload-to-fedex-button";
 import { originDeclarationFor } from "@/lib/invoices/origin-declaration";
-import { computeValueBreakdownAt, itemCostForOrder, valueBasisOptions } from "@/lib/invoices/value-breakdown";
+import { computeValueBreakdownAt, distributeItemCosts, itemCostForOrder, valueBasisOptions } from "@/lib/invoices/value-breakdown";
 import {
   isEuDestination,
   merchantProductId,
@@ -229,11 +229,19 @@ export function InvoiceView({
   // every column except the last one, so this has to track the real count
   // rather than a hardcoded colSpan.
   const itemTableColCount = 9 + (showPid ? 3 : 0);
-  const itemDisplayValue = (i: Item): number =>
-    isCsbV && invoice.value_percent != null
-      ? itemCostForOrder(Number(i.order_value_original || 0), invoice.value_percent)
-      : Number(i.order_value_original || 0);
-  const totalValue = items.reduce((sum, i) => sum + itemDisplayValue(i), 0);
+  // 2026-12-30 — "manual kuch kar rahe hai to item cost alag aa ri hai":
+  // the COST figure is the source of truth for the item rows. When it is
+  // saved or typed by hand, spread it across rows in proportion to each
+  // order's value so the rows add up to COST. The formula is only the
+  // fallback when COST is blank.
+  const orderValues = items.map((i) => Number(i.order_value_original || 0));
+  const typedCost =
+    itemCostTotal.trim() !== "" && Number.isFinite(Number(itemCostTotal)) ? Number(itemCostTotal) : null;
+  const valuePercent = invoice.value_percent;
+  const formulaAmounts =
+    isCsbV && valuePercent != null ? orderValues.map((v) => itemCostForOrder(v, valuePercent)) : orderValues;
+  const itemAmounts = typedCost != null ? distributeItemCosts(orderValues, typedCost) : formulaAmounts;
+  const totalValue = itemAmounts.reduce((sum, v) => sum + v, 0);
 
   const costNum = Number(itemCostTotal || 0);
   const insuranceNum = Number(insuranceTotal || 0);
@@ -965,17 +973,14 @@ export function InvoiceView({
               </tr>
             </thead>
             <tbody>
-              {items.map((i) => {
+              {items.map((i, itemIndex) => {
                 // 2026-08-11 fix: "agar quantity 2 hai or rate 22.75 hai to
-                // ammount iska double ho jayga na" + "aana apne fourmule ke
-                // according hi chahiye" — `value` (= this order's share of
-                // the invoice's formula-driven Item Cost, see
-                // itemDisplayValue above) is the AMOUNT and must stay
-                // exactly as computed, so the column still sums to the
-                // COST row below. Rate is derived FROM it (value / qty), so
-                // Rate * Qty = Amount always holds without breaking the
-                // formula total.
-                const value = itemDisplayValue(i);
+                // ammount iska double ho jayga na" — `value` (= this order's
+                // share of the invoice's COST, see itemAmounts above) is the
+                // AMOUNT and must stay exactly as computed, so the column
+                // sums to the COST row below. Rate is derived FROM it
+                // (value / qty), so Rate * Qty = Amount always holds.
+                const value = itemAmounts[itemIndex] ?? 0;
                 const qty = i.qty || 1;
                 const rate = value / qty;
                 return (

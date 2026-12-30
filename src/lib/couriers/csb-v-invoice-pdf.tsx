@@ -22,7 +22,7 @@
 // next door). Pure JS — no native deps — safe on Vercel serverless.
 
 import { Document, Page, Text, View, StyleSheet, Image, pdf } from "@react-pdf/renderer";
-import { itemCostForOrder } from "@/lib/invoices/value-breakdown";
+import { distributeItemCosts, itemCostForOrder } from "@/lib/invoices/value-breakdown";
 import { isEuDestination, merchantProductId, nonStandardisedManufacturerProductId, standardisedManufacturerProductId } from "@/lib/invoices/pid";
 
 const styles = StyleSheet.create({
@@ -161,10 +161,18 @@ export function CsbVCustomsInvoiceDocument({
   const showPid = isEuDestination(destCountry);
   const itemTableColCount = 9 + (showPid ? 3 : 0);
 
-  const itemDisplayValue = (i: CsbVPdfItem): number =>
-    isCsbV && invoice.value_percent != null ? itemCostForOrder(num(i.order_value_original), num(invoice.value_percent)) : num(i.order_value_original);
-
-  const totalValue = items.reduce((sum, i) => sum + itemDisplayValue(i), 0);
+  // Same rule as invoice-view.tsx: the saved COST figure is spread across the
+  // rows in proportion to each order's value (manual COST edits included), so
+  // the rows add up to the COST footer. Formula only when COST is blank.
+  const orderValues = items.map((i) => num(i.order_value_original));
+  const savedCost =
+    invoice.item_cost_total != null && Number.isFinite(Number(invoice.item_cost_total)) ? num(invoice.item_cost_total) : null;
+  const formulaAmounts =
+    isCsbV && invoice.value_percent != null
+      ? orderValues.map((v) => itemCostForOrder(v, num(invoice.value_percent)))
+      : orderValues;
+  const itemAmounts = savedCost != null ? distributeItemCosts(orderValues, savedCost) : formulaAmounts;
+  const totalValue = itemAmounts.reduce((sum, v) => sum + v, 0);
   const poNumbers = Array.from(new Set(items.map((i) => i.ref_no_base || i.ref_no))).join(", ");
   const packageLabels = Array.from({ length: Math.max(1, Number(invoice.no_of_packages) || 1) }, (_, idx) => `PACK-${idx + 1}`);
   const weightNum = num(invoice.weight_kg);
@@ -299,8 +307,8 @@ export function CsbVCustomsInvoiceDocument({
             <Text style={[styles.th, styles.tdRight]}>Rate ({displayCurrency})</Text>
             <Text style={[styles.th, styles.tdRight, { borderRightWidth: 0 }]}>Amount ({displayCurrency})</Text>
           </View>
-          {items.map((i) => {
-            const value = itemDisplayValue(i);
+          {items.map((i, itemIndex) => {
+            const value = itemAmounts[itemIndex] ?? 0;
             const qty = i.qty || 1;
             const rate = value / qty;
             return (

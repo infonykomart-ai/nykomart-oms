@@ -133,3 +133,24 @@ export function computeValueBreakdownAt(orderValueSum: number, valuePercent: num
 export function itemCostForOrder(orderValue: number, valuePercent: number): number {
   return round2(orderValue * (valuePercent / 100) * ITEM_COST_FRACTION);
 }
+
+/**
+ * 2026-12-30 — "manual kuch kar rahe hai to item cost alag aa ri hai":
+ * the invoice's COST figure is the source of truth for the item rows. Spread
+ * it across the rows in proportion to each order's own value, so the rows
+ * always add up to COST exactly — even after COST is edited by hand. Rounding
+ * remainder goes to the last row so the sum never drifts by a cent.
+ */
+export function distributeItemCosts(orderValues: number[], itemCostTotal: number): number[] {
+  if (orderValues.length === 0) return [];
+  const total = round2(itemCostTotal);
+  const positive = orderValues.map((v) => (Number.isFinite(v) && v > 0 ? v : 0));
+  const sum = positive.reduce((s, v) => s + v, 0);
+  let allocated = 0;
+  return positive.map((v, idx) => {
+    if (idx === positive.length - 1) return round2(total - allocated);
+    const share = round2(sum > 0 ? total * (v / sum) : total / positive.length);
+    allocated = round2(allocated + share);
+    return share;
+  });
+}
